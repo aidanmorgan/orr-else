@@ -367,6 +367,9 @@ describe('pi-experiment-isjk AC1/AC3/AC5: comprehensive banned-term scan — v2 
      *
      * These are read at test time — not hand-listed tool names — so any
      * injected banned term in a description: value will be caught.
+     *
+     * projectTools.ts is included for its inline description: literals
+     * (commandArgumentDescription, CWD description, MCP parameter descriptions).
      */
     const PLUGIN_SOURCE_FILES = [
       'src/plugins/bd.ts',
@@ -376,6 +379,7 @@ describe('pi-experiment-isjk AC1/AC3/AC5: comprehensive banned-term scan — v2 
       'src/plugins/meta.ts',
       'src/plugins/git.ts',
       'src/plugins/signaling.ts',
+      'src/plugins/projectTools.ts',
     ].map(f => path.resolve(f));
 
     /**
@@ -424,6 +428,40 @@ describe('pi-experiment-isjk AC1/AC3/AC5: comprehensive banned-term scan — v2 
         if (hits.length > 0) {
           violations.push(
             `${relPath}: banned terms [${hits.join(', ')}] in description: "${descValue.slice(0, 120)}"`
+          );
+        }
+      }
+    }
+
+    /**
+     * projectTools/constants.ts owns the harness-side model-facing text constants
+     * PROJECT_TOOL_MODEL_CONTRACT (string[]) and PROJECT_TOOL_DESCRIPTION_SUFFIX
+     * (string). These are bare `export const` declarations — not description: keys —
+     * so they are scanned separately by extracting all string literals from the file.
+     *
+     * Any future banned term injected into these constants will be caught here.
+     */
+    const constantsPath = path.resolve('src/plugins/projectTools/constants.ts');
+    const constantsSrc = fs.readFileSync(constantsPath, 'utf8');
+    const constantsRel = path.relative(path.resolve('.'), constantsPath);
+
+    // Extract every single-quoted, double-quoted, and template string literal from
+    // the file. This is intentionally broad for a pure-constants file: every string
+    // in this file is either model-facing text or an internal key/pattern, and the
+    // banned terms must not appear in any of them.
+    const CONST_SINGLE_RE = /'([^'\\]|\\.)*'/g;
+    const CONST_DOUBLE_RE = /"([^"\\]|\\.)*"/g;
+    const CONST_TEMPLATE_RE = /`([^`\\]|\\.)*`/gs;
+
+    for (const re of [CONST_SINGLE_RE, CONST_DOUBLE_RE, CONST_TEMPLATE_RE]) {
+      re.lastIndex = 0;
+      for (const match of constantsSrc.matchAll(re)) {
+        // Strip surrounding quote characters
+        const inner = match[0].slice(1, -1);
+        const hits = findBannedInString(inner);
+        if (hits.length > 0) {
+          violations.push(
+            `${constantsRel}: banned terms [${hits.join(', ')}] in string literal: "${inner.slice(0, 120)}"`
           );
         }
       }
