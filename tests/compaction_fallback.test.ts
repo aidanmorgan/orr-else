@@ -50,11 +50,12 @@
  *     - LOAD-BEARING: the fallback must use the compaction pointer, not a
  *       generic summary.
  *
- *   U7 (MANUAL HANDOFF: no compactionFallback → no restart from compaction policy):
- *     - State has NO compactionFallback but HAS global contextMonitor thresholds.
- *     - Fire SESSION_COMPACT up to (but not exceeding) global threshold.
- *     - Assert: legacy auto-restart fires (not evidence-aware), no warning event.
- *     - (Reuse of the existing auto-restart path — state without fallback config.)
+ *   U7 (no-backcompat: no compactionFallback → NO Orr Else restart, AC1/AC6):
+ *     - State has NO compactionFallback.
+ *     - Fire SESSION_COMPACT.
+ *     - Assert: NO CONTEXT_RESTART_REQUESTED posted; NO warning event.
+ *     - CONTEXT_COMPACTION_RECORDED still recorded (evidence preserved).
+ *     - SELF-VERIFY: re-adding the removed legacy triggerAutoRestart path causes this to fail.
  *
  * LINT — ConfigLoader startup validation (AC7):
  *
@@ -135,7 +136,7 @@ function fakePi() {
 // ---------------------------------------------------------------------------
 
 /** State with NO compactionFallback config (default no-op). */
-function noFallbackConfig(contextMonitorCount?: number): HarnessConfig {
+function noFallbackConfig(): HarnessConfig {
   return {
     settings: {
       maxConcurrentSlots: 2,
@@ -148,10 +149,7 @@ function noFallbackConfig(contextMonitorCount?: number): HarnessConfig {
       defaultProvider: 'anthropic',
       modelProviders: {},
       stateContextRotThreshold: 5,
-      harnessContextRotThreshold: 10,
-      ...(contextMonitorCount !== undefined ? {
-        contextMonitor: { autoRestartCompactionCount: contextMonitorCount }
-      } : {})
+      harnessContextRotThreshold: 10
     },
     scheduler: { weights: { waitTime: 1, executionTime: 1, progress: 1, penalty: 1 } },
     statechart: { terminalStates: ['completed'] },
@@ -371,7 +369,7 @@ describe('Compaction fallback — real SESSION_COMPACT handler (pi-experiment-6q
      */
     const { pi, fire } = fakePi();
     const record = vi.fn(async () => {});
-    const { teammate } = buildTeammate({ pi, config: noFallbackConfig(999), recordFn: record });
+    const { teammate } = buildTeammate({ pi, config: noFallbackConfig(), recordFn: record });
 
     await teammate.start();
     fire(PiEventName.SESSION_COMPACT);
@@ -620,29 +618,36 @@ describe('Compaction fallback — real SESSION_COMPACT handler (pi-experiment-6q
   });
 
   // -------------------------------------------------------------------------
-  // U7: State without fallback — legacy auto-restart fires (no warning)
+  // U7: State without fallback — NO Orr Else restart from compaction policy (AC1/AC6)
   // -------------------------------------------------------------------------
 
-  it('U7: state without compactionFallback + global contextMonitor → legacy auto-restart, no warning (AC6)', async () => {
+  it('U7: state without compactionFallback → SESSION_COMPACT produces NO Orr Else restart (AC1/AC6 no-backcompat)', async () => {
+    /**
+     * SELF-VERIFY: if the removed legacy triggerAutoRestart path is re-added for
+     * non-fallback states, postHarnessSignal would be called and this test would fail.
+     *
+     * AC1/AC6: Pi.dev autocompaction is the ONLY compaction behavior for states without
+     * compactionFallback.enabled:true. The harness posts NO CONTEXT_RESTART_REQUESTED.
+     */
     const { pi, fire } = fakePi();
     const record = vi.fn(async () => {});
-    // Legacy threshold at 1 compaction for the test
-    const config = noFallbackConfig(1);
+    const config = noFallbackConfig();
     const { teammate } = buildTeammate({ pi, config, recordFn: record });
 
     await teammate.start();
-    fire(PiEventName.SESSION_COMPACT); // count=1, reaches legacy threshold
+    fire(PiEventName.SESSION_COMPACT); // count=1
     await drainMicrotasks(30);
 
     // No CONTEXT_COMPACTION_WARNING (compactionFallback is absent)
     const warningCalls = record.mock.calls.filter(([n]) => n === DomainEventName.CONTEXT_COMPACTION_WARNING);
     expect(warningCalls).toHaveLength(0);
 
-    // Legacy auto-restart posted (no evidenceRefs on this path — generic summary)
-    expect(postHarnessSignal).toHaveBeenCalledTimes(1);
-    const signalArg = vi.mocked(postHarnessSignal).mock.calls[0]![0] as Record<string, unknown>;
-    // Legacy path does not include evidenceRefs
-    expect(signalArg['evidenceRefs']).toBeUndefined();
+    // NO restart signal — Pi.dev autocompaction is the only behavior (AC1/AC6)
+    expect(postHarnessSignal).not.toHaveBeenCalled();
+
+    // CONTEXT_COMPACTION_RECORDED still recorded (evidence preserved)
+    const compactionCalls = record.mock.calls.filter(([n]) => n === DomainEventName.CONTEXT_COMPACTION_RECORDED);
+    expect(compactionCalls).toHaveLength(1);
   });
 });
 
@@ -724,12 +729,20 @@ describe('Compaction fallback lint — ConfigLoader startup validation (AC7)', (
     expect(() => loader.load(p)).not.toThrow();
   });
 
-  it('L2: valid enabled:true with correct thresholds → loads', () => {
+  it('L2: valid enabled:true with correct thresholds + compactionSummary → loads', () => {
     const p = writeYaml('l2.yaml', minimalYaml(
-      'compactionFallback:\n      enabled: true\n      warnThreshold: 1\n      autoThreshold: 2'
+      'compactionSummary:\n      enabled: true\n      compactionRoute: SUCCESS\n    compactionFallback:\n      enabled: true\n      warnThreshold: 1\n      autoThreshold: 2'
     ));
     const loader = new ConfigLoader();
     expect(() => loader.load(p)).not.toThrow();
+  });
+
+  it('L2b: enabled:true without compactionSummary.enabled:true → startup-fatal (DEFECT2 fix)', () => {
+    const p = writeYaml('l2b.yaml', minimalYaml(
+      'compactionFallback:\n      enabled: true\n      warnThreshold: 1\n      autoThreshold: 2'
+    ));
+    const loader = new ConfigLoader();
+    expect(() => loader.load(p)).toThrow(/compactionSummary/);
   });
 
   it('L3: non-object compactionFallback → startup-fatal', () => {
@@ -749,32 +762,36 @@ describe('Compaction fallback lint — ConfigLoader startup validation (AC7)', (
   });
 
   it('L5: enabled:true + missing warnThreshold → startup-fatal', () => {
+    // Include compactionSummary so the new co-declaration lint passes and warnThreshold check fires.
     const p = writeYaml('l5.yaml', minimalYaml(
-      'compactionFallback:\n      enabled: true\n      autoThreshold: 2'
+      'compactionSummary:\n      enabled: true\n      compactionRoute: SUCCESS\n    compactionFallback:\n      enabled: true\n      autoThreshold: 2'
     ));
     const loader = new ConfigLoader();
     expect(() => loader.load(p)).toThrow(/warnThreshold is missing/);
   });
 
   it('L6: enabled:true + missing autoThreshold → startup-fatal', () => {
+    // Include compactionSummary so the new co-declaration lint passes and autoThreshold check fires.
     const p = writeYaml('l6.yaml', minimalYaml(
-      'compactionFallback:\n      enabled: true\n      warnThreshold: 1'
+      'compactionSummary:\n      enabled: true\n      compactionRoute: SUCCESS\n    compactionFallback:\n      enabled: true\n      warnThreshold: 1'
     ));
     const loader = new ConfigLoader();
     expect(() => loader.load(p)).toThrow(/autoThreshold is missing/);
   });
 
   it('L7: autoThreshold <= warnThreshold → startup-fatal', () => {
+    // Include compactionSummary so the new co-declaration lint passes and ordering check fires.
     const p = writeYaml('l7.yaml', minimalYaml(
-      'compactionFallback:\n      enabled: true\n      warnThreshold: 3\n      autoThreshold: 3'
+      'compactionSummary:\n      enabled: true\n      compactionRoute: SUCCESS\n    compactionFallback:\n      enabled: true\n      warnThreshold: 3\n      autoThreshold: 3'
     ));
     const loader = new ConfigLoader();
     expect(() => loader.load(p)).toThrow(/autoThreshold must be a positive integer.*greater than warnThreshold/);
   });
 
   it('L8: warnThreshold < 1 → startup-fatal', () => {
+    // Include compactionSummary so the new co-declaration lint passes and warnThreshold check fires.
     const p = writeYaml('l8.yaml', minimalYaml(
-      'compactionFallback:\n      enabled: true\n      warnThreshold: 0\n      autoThreshold: 1'
+      'compactionSummary:\n      enabled: true\n      compactionRoute: SUCCESS\n    compactionFallback:\n      enabled: true\n      warnThreshold: 0\n      autoThreshold: 1'
     ));
     const loader = new ConfigLoader();
     // Schema validation fires before ConfigLoader lint; catches warnThreshold < 1

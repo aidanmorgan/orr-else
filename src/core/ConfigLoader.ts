@@ -3116,6 +3116,19 @@ export class ConfigLoader {
       // disabled → no further checks needed.
       if (!cfObj['enabled']) continue;
 
+      // (e) compactionFallback.enabled:true requires compactionSummary.enabled:true.
+      // The evidence-aware fallback restart needs the deterministic compaction artifact
+      // produced by compactionSummary — fail-closed at startup (AC4 / DEFECT2 fix).
+      const stateForSummary = (config.states || {})[stateId] as { compactionSummary?: unknown } | undefined;
+      const cs = stateForSummary?.compactionSummary as Record<string, unknown> | undefined;
+      if (!cs || cs['enabled'] !== true) {
+        throw new Error(
+          `state "${stateId}" (${configPath}): compactionFallback.enabled is true but compactionSummary.enabled is not true. ` +
+          `The evidence-aware fallback restart requires the deterministic compaction artifact produced by compactionSummary. ` +
+          `Add compactionSummary: { enabled: true, compactionRoute: "<OUTCOME>" } to state "${stateId}".`
+        );
+      }
+
       // (c) warnThreshold: required when enabled:true, must be integer >= 1.
       if (cfObj['warnThreshold'] === undefined || cfObj['warnThreshold'] === null) {
         throw new Error(

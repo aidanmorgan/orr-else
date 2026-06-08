@@ -1594,10 +1594,6 @@ export const HandoverRequiredDefaults = {
 } as const;
 
 export const WorkerDefaults = {
-  // Safety net only. Telemetry shows this gate has not fired in real runs —
-  // LLM-initiated `request_context_restart` is the actual restart driver.
-  // Override per project via `settings.contextMonitor.autoRestartCompactionCount`.
-  AUTO_RESTART_COMPACTION_COUNT: 2,
   HEARTBEAT_INTERVAL_MS: 10 * TimeMs.SECOND,
   // The signaling server keeps an in-memory liveness snapshot fresh on every
   // heartbeat, but only persists a HEARTBEAT_RECORDED event this often per

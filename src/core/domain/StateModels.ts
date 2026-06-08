@@ -1254,9 +1254,6 @@ export interface HarnessConfig {
     stateContextRotThreshold: number;
     harnessContextRotThreshold: number;
     cycleCap?: number;
-    contextMonitor?: {
-      autoRestartCompactionCount?: number;
-    };
     observability?: {
       enabled: boolean;
       dir?: string;

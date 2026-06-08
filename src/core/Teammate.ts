@@ -237,39 +237,8 @@ export class Teammate {
         }
       }
 
-      // Legacy / global auto-restart (Pi.dev autocompaction path — no compactionFallback config).
-      // Only fires when compactionFallback is absent/disabled (AC6 no-op for states without config).
-      if (fallbackCfg?.enabled !== true) {
-        const thresholds = config.settings.contextMonitor || {
-          autoRestartCompactionCount: WorkerDefaults.AUTO_RESTART_COMPACTION_COUNT
-        };
-        if (compactionCount >= (thresholds.autoRestartCompactionCount || WorkerDefaults.AUTO_RESTART_COMPACTION_COUNT)) {
-          if (restartSignalSent) {
-            // Remote restart already in flight — record the compaction observation
-            // above (durable evidence) but suppress the redundant remote signal.
-            Logger.info(Component.TEAMMATE, 'Compaction threshold exceeded again; remote restart already requested', {
-              beadId,
-              compactionCount
-            });
-            return;
-          }
-
-          restartSignalSent = true;
-          Logger.info(Component.TEAMMATE, 'Compaction threshold reached. Programmatically triggering auto-restart to prevent implementation rot.', {
-            beadId,
-            compactionCount
-          });
-
-          if (this.ctx.hasUI) {
-            this.ctx.ui.notify('Context rot detected (too many compactions). Harness is programmatically recycling session.', 'warning');
-          }
-
-          // Trigger auto-restart handover logic
-          this.triggerAutoRestart(beadId, stateId, compactionCount).catch(error => {
-            Logger.error(Component.TEAMMATE, 'Failed to trigger programmatic auto-restart', { error: String(error) });
-          });
-        }
-      }
+      // AC1/AC6: states without compactionFallback.enabled:true receive NO harness-forced
+      // compaction restart. Pi.dev autocompaction is the only behavior (default).
     });
 
     return () => { active = false; };
@@ -359,7 +328,10 @@ export class Teammate {
    *
    * The compaction pointer is resolved from the bead's prior events
    * (COMPACTION_SUMMARY_RECORDED written by generateCompactionSummary).
-   * If no compaction pointer is found, falls back to triggerAutoRestart (legacy path).
+   * ConfigLoader lint guarantees compactionSummary.enabled:true is co-declared
+   * whenever compactionFallback.enabled:true — so a pointer is always present.
+   * If absent at runtime despite the lint, records a diagnostic and does NOT
+   * post any restart (fail-closed; never a generic one-line summary).
    *
    * AC5: duplicate suppression is enforced by the restartSignalSent guard in
    * setupCompactionMonitor — this method is called at most once per lifecycle.
@@ -370,13 +342,16 @@ export class Teammate {
     const compactionPointer = resolveCompactionPointer(priorEvents);
 
     if (!compactionPointer) {
-      // No compaction pointer available — fall back to the legacy auto-restart path.
-      Logger.warn(Component.TEAMMATE, 'Compaction fallback: no COMPACTION_SUMMARY_RECORDED found; using legacy auto-restart', {
+      // No compaction pointer available — AC4: never post a generic one-line restart.
+      // ConfigLoader lint (validateCompactionFallbackDeclarations) guarantees that
+      // compactionSummary.enabled:true is co-declared, so this branch is unreachable
+      // in valid configs. Record a diagnostic and do NOT post any restart signal.
+      Logger.error(Component.TEAMMATE, 'Compaction fallback: no COMPACTION_SUMMARY_RECORDED found; skipping restart (lint should have prevented this)', {
         beadId,
         stateId,
         compactionCount
       });
-      return this.triggerAutoRestart(beadId, stateId, compactionCount);
+      return;
     }
 
     // Build evidence refs from the compaction pointer (AC4: deterministic + non-generic).
@@ -427,39 +402,4 @@ export class Teammate {
     setTimeout(() => this.ctx.shutdown(), WorkerDefaults.SHUTDOWN_AFTER_RESTART_MS);
   }
 
-  private async triggerAutoRestart(beadId: string, stateId: string, compactionCount: number) {
-    const config = await this.configLoader.load();
-    const summary = `PROGRAMMATIC AUTO-RESTART: Compaction threshold reached (Count: ${compactionCount}). Teammate process was automatically recycled by the harness to prevent implementation rot caused by context pollution.`;
-    const event = {
-      type: TeammateEventType.CONTEXT_RESTART_REQUESTED,
-      beadId: beadId as BeadId,
-      workerId: this.workerContext.workerId,
-      stateId: stateId as StateId,
-      timestamp: Date.now(),
-      actionId: this.workerContext.actionId,
-      transitionEvent: config.settings.contextRestartEvent || EventName.CONTEXT_RESTART,
-      summary,
-      evidence: summary,
-      handover: `AUTO-RESTART: Too many compactions (${compactionCount}). Fresh session required for quality.`
-    } satisfies Omit<ContextRestartRequestedEvent, 'idempotencyKey'>;
-
-    const signal: ContextRestartRequestedEvent = {
-      ...event,
-      idempotencyKey: createTeammateEventIdempotencyKey(event)
-    };
-    await this.eventStore.record(DomainEventName.SIGNAL_INTENT_RECORDED, signal);
-    try {
-      await postHarnessSignal(signal);
-      await this.eventStore.record(DomainEventName.SIGNAL_ACKNOWLEDGED, signal);
-    } catch (error) {
-      await this.eventStore.record(DomainEventName.TEAMMATE_SIGNAL_FAILED, {
-        ...signal,
-        error: String(error)
-      }).catch(() => {});
-      throw error;
-    }
-    
-    // Allow a moment for the signal to propagate before shutting down
-    setTimeout(() => this.ctx.shutdown(), WorkerDefaults.SHUTDOWN_AFTER_RESTART_MS);
-  }
 }
