@@ -21,6 +21,9 @@
  *   S6: Tool descriptions for send_mailbox_message / check_mailbox use generic
  *      framework language, not "Team Lead" / "teammate" as framework defaults.
  *   S7: spawn tool description uses generic "state worker" language.
+ *   S8: Comprehensive full-surface scan — ALL harness.schema.json descriptions and
+ *      ALL registered v2 tool/param descriptions contain no banned role terms.
+ *      Load-bearing: reads real source files; not a hand-list.
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
@@ -224,5 +227,208 @@ describe('pi-experiment-isjk AC3: mailbox tool descriptions use generic framewor
     const recipientDesc = recipientProp?.description ?? '';
     // Must not expose 'TeamLead' as a hard-coded framework role example
     expect(recipientDesc).not.toMatch(/TeamLead/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// S7: spawn tool description uses generic "state worker" language (AC3)
+// ---------------------------------------------------------------------------
+describe('pi-experiment-isjk AC3: spawn_teammate tool description uses generic framework language', () => {
+  it('S7: spawn_teammate tool description in src/plugins/teammates.ts contains no banned role terms', () => {
+    // Read the actual source file that owns the spawn_teammate registration.
+    // This is load-bearing: if a banned term is injected into the description
+    // in that file, this assertion will fail.
+    const teammatesSource = fs.readFileSync(
+      path.resolve('src/plugins/teammates.ts'),
+      'utf8'
+    );
+    // Extract the description string for the spawn_teammate tool block.
+    // The tool is registered as: { name: PluginToolName.SPAWN_TEAMMATE, description: '...' }
+    // Assert none of the banned role terms appear as description values.
+    const bannedPatterns = [
+      /\bteammate\b/i,
+      /\bteam\s*lead\b/i,
+      /\bteamLead\b/,
+      /\bplanner\b/i,
+      /\bimplementer\b/i,
+      /\breviewer\b/i,
+      /\bsdlc\b/i,
+    ];
+
+    // Extract all description: '...' and description: "..." string literals
+    // from the tool registration block in teammates.ts.
+    const descMatches = [...teammatesSource.matchAll(/description:\s*['"`]([^'"`]+)['"`]/g)];
+    expect(descMatches.length).toBeGreaterThan(0); // sanity: file has descriptions
+
+    const failures: string[] = [];
+    for (const match of descMatches) {
+      const desc = match[1];
+      for (const pattern of bannedPatterns) {
+        if (pattern.test(desc)) {
+          failures.push(`Banned term matched by ${pattern} in description: "${desc}"`);
+        }
+      }
+    }
+    expect(failures, failures.join('\n')).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// S8: Comprehensive full-surface scan — ALL v2-admitted schema descriptions
+// and ALL registered v2 tool/param descriptions (AC1 / AC3 / AC5)
+//
+// SURFACE 1: harness.schema.json — walk every "description" field in the
+//   parsed JSON. Allowlist only fields that are explicitly rejected in v2
+//   (currently none have a description string with a banned term after fixes).
+//
+// SURFACE 2: plugin source files + extension.ts — extract every description:
+//   string literal from the tool/param registration source. This is load-bearing:
+//   the files are read at test time, so injecting a banned term into any
+//   description: string in these files will cause the test to fail.
+//
+// NOT scanned: bare `agent` — Pi platform legitimately uses "agent"/"subagent"
+//   as platform nouns; banning bare `agent` produces false positives.
+// ---------------------------------------------------------------------------
+describe('pi-experiment-isjk AC1/AC3/AC5: comprehensive banned-term scan — v2 schema + all registered tool descriptions', () => {
+  /**
+   * Banned role-term patterns for the v2 public surface.
+   * "agent" is intentionally excluded — Pi platform uses it as a platform noun.
+   */
+  const BANNED_PATTERNS: Array<{ label: string; re: RegExp }> = [
+    { label: 'teammate', re: /\bteammate\b/i },
+    { label: 'team lead / Team Lead / teamLead / team-lead', re: /\bteam[\s-]?lead\b/i },
+    { label: 'teamLead (camelCase)', re: /\bteamLead\b/ },
+    { label: 'planner', re: /\bplanner\b/i },
+    { label: 'implementer', re: /\bimplementer\b/i },
+    { label: 'reviewer', re: /\breviewer\b/i },
+    { label: 'sdlc', re: /\bsdlc\b/i },
+  ];
+
+  function findBannedInString(text: string): string[] {
+    return BANNED_PATTERNS.filter(({ re }) => re.test(text)).map(({ label }) => label);
+  }
+
+  // ── SURFACE 1: harness.schema.json description fields ───────────────────
+
+  it('S8a: harness.schema.json — all "description" field values contain no banned role terms', () => {
+    const schemaPath = path.resolve('harness.schema.json');
+    const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8')) as unknown;
+
+    /**
+     * Walk the JSON tree and collect (jsonPath, descriptionValue) pairs.
+     * We scan EVERY description string in the schema rather than trying to
+     * enumerate which fields are v2-admitted — it's safer to fix every
+     * survivor than to build a complex v2-admission predicate.
+     *
+     * Allowlist: fields whose description legitimately uses a banned term as
+     * a LABEL (not a framework concept). Currently empty — all survivors in
+     * the v2-admitted surface must be fixed rather than allowlisted.
+     */
+    const SCHEMA_ALLOWLIST = new Set<string>([
+      // Example (currently unneeded):
+      // 'properties.settings.properties.legacyMigrationNote'
+    ]);
+
+    const violations: string[] = [];
+
+    function walkSchema(node: unknown, jsonPath: string): void {
+      if (node === null || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        node.forEach((child, i) => walkSchema(child, `${jsonPath}[${i}]`));
+        return;
+      }
+      const obj = node as Record<string, unknown>;
+      if (typeof obj['description'] === 'string') {
+        const descPath = jsonPath;
+        if (!SCHEMA_ALLOWLIST.has(descPath)) {
+          const hits = findBannedInString(obj['description']);
+          if (hits.length > 0) {
+            violations.push(
+              `harness.schema.json @ ${descPath}: banned terms [${hits.join(', ')}] in description: "${obj['description']}"`
+            );
+          }
+        }
+      }
+      for (const [key, value] of Object.entries(obj)) {
+        walkSchema(value, jsonPath ? `${jsonPath}.${key}` : key);
+      }
+    }
+
+    walkSchema(schema, '');
+    expect(violations, `Banned role terms in schema descriptions:\n${violations.join('\n')}`).toHaveLength(0);
+  });
+
+  // ── SURFACE 2: registered v2 tool/param description strings ─────────────
+
+  it('S8b: registered v2 tool/param descriptions in plugin source files contain no banned role terms', () => {
+    /**
+     * Files that own model-facing tool + param description: string literals
+     * registered via pi.registerTool or RuntimePlugin.tools[].
+     *
+     * These are read at test time — not hand-listed tool names — so any
+     * injected banned term in a description: value will be caught.
+     */
+    const PLUGIN_SOURCE_FILES = [
+      'src/plugins/bd.ts',
+      'src/plugins/mailbox.ts',
+      'src/plugins/teammates.ts',
+      'src/plugins/quality.ts',
+      'src/plugins/meta.ts',
+      'src/plugins/git.ts',
+      'src/plugins/signaling.ts',
+    ].map(f => path.resolve(f));
+
+    /**
+     * extension.ts hosts tool registrations for built-in tools registered
+     * directly via pi.registerTool(). It is included in the scan.
+     */
+    const EXTENSION_SOURCE = path.resolve('src/extension.ts');
+
+    const allSourceFiles = [...PLUGIN_SOURCE_FILES, EXTENSION_SOURCE];
+
+    /**
+     * Regex to extract the string literal value from description: '...' or
+     * description: "..." or description: `...` patterns.
+     * Multi-line template literals are handled by a separate pass.
+     * Single/double-quoted strings are extracted with a simple non-greedy match
+     * (handles most cases; multi-line strings use template literals).
+     */
+    const DESC_SINGLE_RE = /description:\s*'([^'\\]|\\.)*'/g;
+    const DESC_DOUBLE_RE = /description:\s*"([^"\\]|\\.)*"/g;
+    const DESC_TEMPLATE_RE = /description:\s*`([^`\\]|\\.)*`/gs;
+
+    const violations: string[] = [];
+
+    for (const filePath of allSourceFiles) {
+      const src = fs.readFileSync(filePath, 'utf8');
+      const relPath = path.relative(path.resolve('.'), filePath);
+
+      // Collect all description: string matches from all quote styles
+      const allMatches: string[] = [];
+
+      for (const re of [DESC_SINGLE_RE, DESC_DOUBLE_RE, DESC_TEMPLATE_RE]) {
+        re.lastIndex = 0;
+        for (const match of src.matchAll(re)) {
+          // Strip the leading `description:` prefix and quotes
+          const raw = match[0];
+          const valueStart = raw.indexOf(':') + 1;
+          const valueRaw = raw.slice(valueStart).trim();
+          // Remove surrounding quote characters (', ", `)
+          const inner = valueRaw.slice(1, valueRaw.endsWith('`') ? -1 : -1);
+          allMatches.push(inner);
+        }
+      }
+
+      for (const descValue of allMatches) {
+        const hits = findBannedInString(descValue);
+        if (hits.length > 0) {
+          violations.push(
+            `${relPath}: banned terms [${hits.join(', ')}] in description: "${descValue.slice(0, 120)}"`
+          );
+        }
+      }
+    }
+
+    expect(violations, `Banned role terms in registered tool descriptions:\n${violations.join('\n')}`).toHaveLength(0);
   });
 });

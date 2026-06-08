@@ -753,7 +753,7 @@
         "cycleCap": {
           "type": "integer",
           "minimum": 1,
-          "description": "Maximum consecutive self-loop cycles before a blocked bead is escalated to the Team Lead."
+          "description": "Maximum consecutive self-loop cycles before a blocked bead is escalated to the coordinator."
         },
         "stateContextRotThreshold": {
           "type": "integer",
