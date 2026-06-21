@@ -439,11 +439,24 @@ function hasRuntimeBudget(config: HarnessConfig): boolean {
   return false;
 }
 
-/** True when any state declares verifiers. */
+/**
+ * True when any state declares verifiers.
+ *
+ * Two cerdiwen-compatible forms are recognized:
+ *   1. state.verifiers[]          — explicit verifier array (generic form).
+ *   2. state.requiredTools[{expectsVerify:true}] — cerdiwen-style verifier
+ *      declaration via the coordinator-gate expectsVerify flag.
+ * Either form means the VERIFIER_EXECUTION stage must be enabled.
+ */
 function hasVerifiers(config: HarnessConfig): boolean {
   const states = (config as any).states ?? {};
   for (const state of Object.values(states) as any[]) {
     if (Array.isArray((state as any)?.verifiers) && (state as any).verifiers.length > 0) return true;
+    if (Array.isArray((state as any)?.requiredTools)) {
+      for (const entry of (state as any).requiredTools as any[]) {
+        if (typeof entry === 'object' && entry !== null && entry.expectsVerify === true) return true;
+      }
+    }
   }
   return false;
 }

@@ -761,13 +761,9 @@ describe('Cerdiwen — pipeline stage mapping (read-only fixture)', () => {
         tools: (parsed['tools'] as any) ?? [],
       } as unknown as HarnessConfig;
 
-      // Verify cerdiwen has verifiers in at least one state (so we're testing the right thing)
+      // Cerdiwen uses requiredTools[{expectsVerify:true}] (not a verifiers[] array) to declare
+      // verifiers via the coordinator-gate expectsVerify flag. Verify the fixture confirms this.
       const states = (parsed['states'] ?? {}) as Record<string, { requiredTools?: any[] }>;
-      const statesWithVerifiers = Object.values(states).filter(
-        (s) => Array.isArray((s as any)?.verifiers) && (s as any).verifiers.length > 0
-      );
-      // Cerdiwen uses `requiredTools` with `expectsVerify: true` (not `verifiers` field directly)
-      // The verifier is identified by expectsVerify: true entries in requiredTools
       const statesWithExpectsVerify = Object.values(states).filter(
         (s) => Array.isArray((s as any)?.requiredTools) &&
           (s as any).requiredTools.some((t: any) => typeof t === 'object' && t?.expectsVerify === true)
@@ -776,13 +772,13 @@ describe('Cerdiwen — pipeline stage mapping (read-only fixture)', () => {
       // cerdiwen has states with expectsVerify tools — this confirms the test is meaningful
       expect(statesWithExpectsVerify.length).toBeGreaterThan(0);
 
-      // The manifest shows VERIFIER_EXECUTION as enabled when verifiers are configured
-      // (resolveEnabledStages uses the 'verifiers' array on states; cerdiwen uses
-      // requiredTools[{expectsVerify:true}] which the coordinator gate handles separately)
-      // The manifest reflects the structural presence, not the coordinator gate path.
+      // hasVerifiers() recognizes requiredTools[{expectsVerify:true}] so VERIFIER_EXECUTION
+      // must be enabled=true in the manifest for cerdiwen's real config.
       const manifest = buildPipelineManifest(cerdiwen);
       const verifierEntry = manifest.stages.find(s => s.stage === PipelineStage.VERIFIER_EXECUTION);
       expect(verifierEntry).toBeDefined();
+      // VERIFIER_EXECUTION is enabled because cerdiwen uses requiredTools[{expectsVerify:true}]
+      expect(verifierEntry!.enabled).toBe(true);
       // Verify the policyIds for VERIFIER_EXECUTION are correct
       expect(verifierEntry!.policyIds).toContain('VERIFIER_GATE');
       expect(verifierEntry!.policyIds).toContain('COORDINATOR_VERIFIER_GATE');
