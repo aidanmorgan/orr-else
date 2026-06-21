@@ -1,0 +1,114 @@
+# Generic in-repo conformance fixture for harness_schema_publish.test.ts (pi-experiment-qggd.3).
+#
+# This is a consumer-agnostic harness document that exercises the packaged schema's
+# core feature surface WITHOUT depending on any external consumer checkout.
+#
+# It is NOT a real harness for any project. It is designed to:
+#   - Validate against the packaged harness.schema.json at any time (always-on)
+#   - Exercise common fields: settings, scheduler, tools, states, validationGates, statechart
+#   - Stay free of any consumer-specific literals (tool names, backends, ports, states)
+
+settings:
+  maxConcurrentSlots: 2
+  handoverTemplate: generic-handover
+  defaultModel: claude-opus-4
+  startState: work
+  pi:
+    mcp:
+      allowToolCalls: true
+      blockedToolPatterns: []
+    workerExtensions:
+      - .pi/extensions/generic.ts
+  artifacts:
+    baseDir: .pi/artifacts
+    templates:
+      planContract: .pi/artifacts/{{beadId}}/plan-contract.json
+      sysArtifact:
+        path: .pi/artifacts/{{beadId}}/system.json
+        scope: project
+        writable: true
+        ensureDir: true
+  roots:
+    projectRoot: '{{projectRoot}}'
+    worktreeRoot: '{{worktreePath}}'
+  traceability:
+    requirePlanToBead: true
+    requireBeadToPlan: true
+    evidenceStore: eventStore
+    ownedBy: plan_contract
+
+scheduler:
+  weights:
+    waitTime: 1
+    executionTime: 0.5
+    progress: 2
+    penalty: 1
+    priority: 1
+    restart: 3
+    resume: 4
+
+tools:
+  - name: generic_tool
+    type: tsProjectTool
+    description: A generic project tool for conformance testing.
+    serialize: false
+    wrapperTimeoutMs: 300000
+    argumentPathScope:
+      root: worktree
+      virtualRoots:
+        - /workspace/worktrees/{{beadId}}
+      flags:
+        - --file
+    failureLimit:
+      maxFailuresPerState: 3
+      suggestedOutcome: BLOCKED
+      terminal: false
+      message: Too many failures; please check the tool.
+
+statechart:
+  terminalStates:
+    - done
+  advanceOutcomes:
+    - SUCCESS
+  failedOutcomes:
+    - FAILURE
+  blockedOutcomes:
+    - BLOCKED
+
+validationGates:
+  - id: foundation
+    description: Foundation gate
+    states:
+      - work
+    required: true
+    checklist: .pi/checklists/gate_foundation.yaml
+
+states:
+  work:
+    identity:
+      role: Worker
+      expertise: Generic implementation
+      constraints:
+        - Follow project guidelines
+    actions:
+      - id: a1
+        type: prompt
+        prompt: Do the work.
+    transitions:
+      SUCCESS: done
+      FAILURE: done
+      BLOCKED: done
+    requiredTools:
+      - generic_tool
+      - name: plan_contract
+        expectsVerify: true
+  done:
+    identity:
+      role: Worker
+      expertise: Generic implementation
+      constraints: []
+    actions:
+      - id: a2
+        type: prompt
+        prompt: Finalize.
+    transitions: {}
