@@ -313,8 +313,8 @@ export type { Registry };
 
 /**
  * Which class of evidence a tool produces.
- * Mirrors EvidenceClass in src/core/RtkContract.ts but is declared locally
- * here to keep contract.ts free of ./core imports (lean-imports invariant).
+ * Declared locally here to keep contract.ts free of ./core imports
+ * (lean-imports invariant).
  */
 export type ConformanceEvidenceClass =
   | 'VERIFIER_BACKED_SEMANTIC_ARTIFACT'
