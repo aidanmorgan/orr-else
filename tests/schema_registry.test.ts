@@ -28,6 +28,8 @@ import {
   schemaRegistry,
   SchemaId,
   REQUIRED_BOUNDARY_IDS,
+  lintSchemaRegistry,
+  assertSchemaRegistryValid,
   type SchemaRegistryEntry,
   type ReplayPolicy,
   type CompatibilityPolicy
@@ -492,5 +494,194 @@ describe('additive guard — EventStore is not imported by SchemaRegistry', () =
     for (const key of exportedKeys) {
       expect(key.toLowerCase()).not.toContain('eventstore');
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// dsm2.2: SchemaRegistry startup lint (Finding 5 of adversarial review)
+//
+// Tests for lintSchemaRegistry / assertSchemaRegistryValid:
+//   - OPEN_BY_ACCIDENT: additionalProperties:true without named_extension_map
+//   - INVENTORY_UNLISTED: registered schema not in any known inventory
+// ---------------------------------------------------------------------------
+
+describe('dsm2.2 SchemaRegistry startup lint — lintSchemaRegistry', () => {
+  function makeRegistry(): SchemaRegistry {
+    return new SchemaRegistry();
+  }
+
+  function closed(id: string): SchemaRegistryEntry {
+    return {
+      id,
+      version: '1.0.0',
+      owner: 'tests/schema_registry.test.ts',
+      replayPolicy: 'NONE',
+      compatibilityPolicy: 'ADDITIVE_ONLY',
+      unknownPropertyPolicy: 'closed',
+      jsonSchema: {
+        type: 'object',
+        required: ['x'],
+        additionalProperties: false,
+        properties: { x: { type: 'string' } }
+      },
+      positiveFixtures: [{ label: 'valid', value: { x: 'hello' } }],
+      negativeFixtures: [{ label: 'invalid', value: {} }],
+    };
+  }
+
+  // --- OPEN_BY_ACCIDENT ---
+
+  it('OPEN_BY_ACCIDENT: schema with additionalProperties:true and NO named_extension_map policy is flagged', () => {
+    const reg = makeRegistry();
+    reg.register({
+      id: 'harness.test.openAccident',
+      version: '1.0.0',
+      owner: 'tests/schema_registry.test.ts',
+      replayPolicy: 'NONE',
+      compatibilityPolicy: 'ADDITIVE_ONLY',
+      // No unknownPropertyPolicy — this is the policy violation
+      jsonSchema: {
+        type: 'object',
+        additionalProperties: true, // OPEN without policy
+        properties: { x: { type: 'string' } }
+      },
+      positiveFixtures: [{ label: 'valid', value: { x: 'hi', extra: 'allowed' } }],
+      negativeFixtures: [{ label: 'must reject something', value: 42 }],
+    });
+
+    const knownIds = new Set<string>(['harness.test.openAccident']);
+    const violations = lintSchemaRegistry(reg, knownIds);
+    expect(violations.some(v => v.kind === 'OPEN_BY_ACCIDENT' && v.schemaId === 'harness.test.openAccident')).toBe(true);
+  });
+
+  it('OPEN_BY_ACCIDENT: schema with additionalProperties:true AND named_extension_map policy is NOT flagged', () => {
+    const reg = makeRegistry();
+    reg.register({
+      id: 'harness.test.openByDesign',
+      version: '1.0.0',
+      owner: 'tests/schema_registry.test.ts',
+      replayPolicy: 'NONE',
+      compatibilityPolicy: 'ADDITIVE_ONLY',
+      // Properly declared named_extension_map — this is the ONLY acceptable open schema
+      unknownPropertyPolicy: { kind: 'named_extension_map', valueSchemaId: 'harness.test.openByDesign', replayImpact: 'NONE' },
+      jsonSchema: {
+        type: 'object',
+        additionalProperties: true, // unknownPropertyPolicy: named_extension_map
+        properties: { name: { type: 'string' } }
+      },
+      positiveFixtures: [
+        { label: 'valid with extra', value: { name: 'foo', extra: 'bar' } }
+      ],
+      negativeFixtures: [{ label: 'not an object', value: 42 }],
+    });
+
+    const knownIds = new Set<string>(['harness.test.openByDesign']);
+    const violations = lintSchemaRegistry(reg, knownIds);
+    const openViolations = violations.filter(v => v.kind === 'OPEN_BY_ACCIDENT');
+    expect(openViolations).toHaveLength(0);
+  });
+
+  it('OPEN_BY_ACCIDENT: schema with additionalProperties:false is NOT flagged', () => {
+    const reg = makeRegistry();
+    reg.register(closed('harness.test.closedSchema'));
+
+    const knownIds = new Set<string>(['harness.test.closedSchema']);
+    const violations = lintSchemaRegistry(reg, knownIds);
+    const openViolations = violations.filter(v => v.kind === 'OPEN_BY_ACCIDENT');
+    expect(openViolations).toHaveLength(0);
+  });
+
+  it('assertSchemaRegistryValid throws for OPEN_BY_ACCIDENT schema', () => {
+    const reg = makeRegistry();
+    reg.register({
+      id: 'harness.test.openThrows',
+      version: '1.0.0',
+      owner: 'tests/schema_registry.test.ts',
+      replayPolicy: 'NONE',
+      compatibilityPolicy: 'ADDITIVE_ONLY',
+      jsonSchema: {
+        type: 'object',
+        additionalProperties: true,
+        properties: {}
+      },
+      positiveFixtures: [{ label: 'valid', value: { anything: true } }],
+      negativeFixtures: [{ label: 'not object', value: 42 }],
+    });
+
+    const knownIds = new Set<string>(['harness.test.openThrows']);
+    expect(() => assertSchemaRegistryValid(reg, knownIds)).toThrow(/OPEN_BY_ACCIDENT/);
+    expect(() => assertSchemaRegistryValid(reg, knownIds)).toThrow(SchemaRegistryError);
+  });
+
+  // --- INVENTORY_UNLISTED ---
+
+  it('INVENTORY_UNLISTED: schema registered but NOT in knownInventoryIds is flagged', () => {
+    const reg = makeRegistry();
+    reg.register(closed('harness.test.unlisted'));
+
+    // Empty known inventory — the schema is not listed
+    const violations = lintSchemaRegistry(reg, new Set<string>());
+    expect(violations.some(v => v.kind === 'INVENTORY_UNLISTED' && v.schemaId === 'harness.test.unlisted')).toBe(true);
+  });
+
+  it('INVENTORY_UNLISTED: schema listed in knownInventoryIds is NOT flagged', () => {
+    const reg = makeRegistry();
+    reg.register(closed('harness.test.listed'));
+
+    const knownIds = new Set<string>(['harness.test.listed']);
+    const violations = lintSchemaRegistry(reg, knownIds);
+    const unlistedViolations = violations.filter(v => v.kind === 'INVENTORY_UNLISTED');
+    expect(unlistedViolations).toHaveLength(0);
+  });
+
+  it('assertSchemaRegistryValid throws for INVENTORY_UNLISTED schema', () => {
+    const reg = makeRegistry();
+    reg.register(closed('harness.test.unlistedThrows'));
+
+    expect(() => assertSchemaRegistryValid(reg, new Set<string>()))
+      .toThrow(/INVENTORY_UNLISTED/);
+    expect(() => assertSchemaRegistryValid(reg, new Set<string>()))
+      .toThrow(SchemaRegistryError);
+  });
+
+  it('assertSchemaRegistryValid does not throw when all schemas are listed and closed', () => {
+    const reg = makeRegistry();
+    reg.register(closed('harness.test.cleanA'));
+    reg.register(closed('harness.test.cleanB'));
+
+    const knownIds = new Set<string>(['harness.test.cleanA', 'harness.test.cleanB']);
+    expect(() => assertSchemaRegistryValid(reg, knownIds)).not.toThrow();
+  });
+
+  // --- Duplicate detection (already at registration time, but verify behavior) ---
+
+  it('duplicate id at same version is caught at registration (not lint) — lint never sees it', () => {
+    const reg = makeRegistry();
+    reg.register(closed('harness.test.dupLint'));
+    // Registration already throws — lint never gets the duplicate
+    expect(() => reg.register(closed('harness.test.dupLint'))).toThrow(SchemaRegistryError);
+    // The registry only has one entry for this id
+    expect(reg.ids().filter(id => id === 'harness.test.dupLint')).toHaveLength(1);
+  });
+
+  // --- Unversioned (caught at registration, not lint) ---
+
+  it('unversioned schema is rejected at registration time (not lint) — semver enforced', () => {
+    const reg = makeRegistry();
+    expect(() => reg.register({ ...closed('harness.test.unversioned'), version: 'NOT_SEMVER' }))
+      .toThrow(SchemaRegistryError);
+    expect(() => reg.register({ ...closed('harness.test.unversioned'), version: 'NOT_SEMVER' }))
+      .toThrow(/invalid version/i);
+  });
+
+  // --- Incompatible version downgrade (caught at registration, not lint) ---
+
+  it('version downgrade is rejected at registration time (not lint) — enforced by register()', () => {
+    const reg = makeRegistry();
+    reg.register({ ...closed('harness.test.downgradeLint'), version: '2.0.0' });
+    expect(() => reg.register({ ...closed('harness.test.downgradeLint'), version: '1.0.0' }))
+      .toThrow(SchemaRegistryError);
+    expect(() => reg.register({ ...closed('harness.test.downgradeLint'), version: '1.0.0' }))
+      .toThrow(/Version downgrade/i);
   });
 });

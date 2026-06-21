@@ -62,7 +62,7 @@ const piToolInventorySchema: SchemaRegistryEntry = {
         items: {
           type: 'object',
           required: ['name'],
-          additionalProperties: true,
+          additionalProperties: true, // unknownPropertyPolicy: named_extension_map — Pi host tools carry provider-specific metadata beyond the typed fields
           properties: {
             name:          { type: 'string', minLength: 1 },
             callable:      { type: 'boolean' },
@@ -124,14 +124,24 @@ const piToolInventorySchema: SchemaRegistryEntry = {
 
 schemaRegistry.register(piToolInventorySchema);
 
+/**
+ * Anti-drift boundary inventory for PiHostInventory schemas (dsm2.2).
+ * Mirrors REQUIRED_BOUNDARY_IDS in SchemaRegistry.ts but scoped to this module.
+ * Used by assertSchemaRegistryValid to confirm this schema is inventory-listed.
+ */
+export const PI_HOST_BOUNDARY_IDS: ReadonlySet<string> = new Set<string>([
+  PI_TOOL_INVENTORY_SCHEMA_ID,
+]);
+
 // ---------------------------------------------------------------------------
 // Typed inventory entry
 // ---------------------------------------------------------------------------
 
 /**
  * A single entry returned by the Pi host getAllTools() API.
- * Fields beyond `name` are optional in the raw response (schema: additionalProperties:true),
- * but the admission function applies strict business rules for required extension tools.
+ * Fields beyond `name` are optional in the raw response (unknownPropertyPolicy: named_extension_map;
+ * the item schema is open by design — Pi hosts carry provider-specific metadata), but the
+ * admission function applies strict business rules for required extension tools.
  */
 export interface PiToolInventoryEntry {
   name: string;
