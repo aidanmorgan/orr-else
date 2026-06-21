@@ -1,9 +1,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { BeadId } from '../types/index.js';
-import { Logger } from './Logger.js';
+import { Logger, type LoggerPort } from './Logger.js'
 import { EventStore } from './EventStore.js';
-import { Component, DomainEventName } from '../constants/index.js';
+import { resolveProjectFrom } from './Paths.js';
+import { DomainEventName } from '../constants/domain.js';
+import { Component, OperationalLogPath } from '../constants/infra.js';
 
 const readFileAsync = fs.promises.readFile;
 const appendFileAsync = fs.promises.appendFile;
@@ -11,19 +13,29 @@ const existsSync = fs.existsSync;
 
 export class WorklogManager {
   private readonly baseDir: string;
+  private readonly logger: LoggerPort;
 
+  /**
+   * Worklogs are an operational log artifact resolved against the injected
+   * PROJECT_ROOT (shared, coordinator-visible) — never via process.cwd() or a
+   * hard-coded directory literal. The directory name comes from the
+   * OperationalLogPath constant so there is a single source of truth.
+   */
   constructor(
     private readonly eventStore: EventStore,
-    baseDir: string = 'worklogs'
+    projectRoot: string,
+    baseDir: string = OperationalLogPath.WORKLOG_DIR,
+    logger?: LoggerPort
   ) {
-    this.baseDir = path.join(process.cwd(), baseDir);
+    this.logger = logger ?? Logger;
+    this.baseDir = path.isAbsolute(baseDir) ? baseDir : resolveProjectFrom(projectRoot, baseDir);
     if (!existsSync(this.baseDir)) {
       fs.mkdirSync(this.baseDir, { recursive: true });
     }
   }
 
   private getFilePath(beadId: BeadId): string {
-    return path.join(this.baseDir, `${beadId}.log.md`);
+    return path.join(this.baseDir, `${beadId}${OperationalLogPath.WORKLOG_FILE_SUFFIX}`);
   }
 
   public getWorklogPath(beadId: BeadId): string {
@@ -46,7 +58,7 @@ ${handover || 'N/A'}
     try {
       await appendFileAsync(filePath, entry);
     } catch (error) {
-      Logger.error(Component.WORKLOG, `Failed to write worklog for ${beadId}`, { error: String(error) });
+      this.logger.error(Component.WORKLOG, `Failed to write worklog for ${beadId}`, { error: String(error) });
       return;
     }
     await this.eventStore.record(DomainEventName.WORKLOG_ENTRY_APPENDED, {
@@ -71,7 +83,7 @@ ${handover || 'N/A'}
       const match = latest.match(/### Handover \/ Worklog\n([\s\S]*)/);
       return match ? match[1].trim() : undefined;
     } catch (error) {
-      Logger.error(Component.WORKLOG, `Failed to read worklog for ${beadId}`, { error: String(error) });
+      this.logger.error(Component.WORKLOG, `Failed to read worklog for ${beadId}`, { error: String(error) });
       return undefined;
     }
   }

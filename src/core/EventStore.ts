@@ -1,198 +1,216 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { createInterface } from 'readline';
 import { v7 as uuidv7 } from 'uuid';
-import { getProjectRoot, resolveProject } from './Paths.js';
+import { resolveProjectFrom } from './Paths.js';
 import { ConfigLoader } from './ConfigLoader.js';
-import { Logger } from './Logger.js';
-import {
-  ActionCompletionKey,
-  BeadStatus,
-  Component,
-  AgentFailureCode,
-  AgentFailureSummary,
-  DomainEventName,
-  EnvVars,
-  EVENT_STORE_ONLY_METADATA_KEYS,
-  EventName,
-  EventProjectionDefaults,
-  EventStoreDefaults,
-  MergeAndCommitStatus,
-  RestartKind
-} from '../constants/index.js';
+import { Logger, type LoggerPort } from './Logger.js'
+import { JsonlEventLog } from './JsonlEventLog.js';
+import { nodeRuntimeEnvironment, type RuntimeEnvironment } from './RuntimeEnvironment.js';
+import { systemClock, type Clock } from './Clock.js';
+import { isRecord } from './RecordUtils.js';
+import { isRestartTransition } from './EventUtils.js';
+import { DomainEventName, TeammateEventType } from '../constants/domain.js';
+import { Component, EnvVars, EventStoreDefaults } from '../constants/infra.js';
+import { asEventId, asSessionId, type BeadId, type StateId, type ActionId, type ToolName } from '../types/ids.js';
+import { BeadEventIndex } from './BeadEventIndex.js';
+import { BeadStateProjection } from './BeadStateProjection.js';
+import { DOMAIN_EVENT_SCHEMAS, DOMAIN_EVENT_SCHEMA_METADATA } from './DomainEventSchemas.js';
+
+// Re-export all public types so existing callers of EventStore remain unaffected.
+export type {
+  DomainEvent,
+  EventProjectionOptions,
+  LatestEventFilterOptions,
+  ProjectToolFailureLimitFilterOptions,
+  ProjectionCapableStore,
+  BeadStateTransitionProjection,
+  BeadStateChartProjection
+} from './EventStoreTypes.js';
+
+import type {
+  DomainEvent,
+  LatestEventFilterOptions,
+  ProjectToolFailureLimitFilterOptions,
+  ProjectionCapableStore,
+  EventProjectionOptions,
+  BeadStateChartProjection
+} from './EventStoreTypes.js';
+
 import type { HarnessBeadMetadata } from '../types/index.js';
 
 const existsSync = fs.existsSync;
-const appendFileAsync = fs.promises.appendFile;
-const readdirAsync = fs.promises.readdir;
 
-export interface DomainEvent {
-  id: string;
-  type: DomainEventName | string;
-  timestamp: string;
-  sessionId: string;
-  data: any;
+// ---------------------------------------------------------------------------
+// Production payload validation (pi-experiment-y2ax + pi-experiment-g0bi)
+// ---------------------------------------------------------------------------
+
+/**
+ * Required-field schemas for production domain events.
+ *
+ * Sourced from the canonical DomainEventSchemas registry (pi-experiment-g0bi).
+ * Previously this was a two-entry inline map (y2ax); now the full registry
+ * covering all replay-critical and startup-critical events is imported here.
+ *
+ * The validation logic below (validateProductionPayload, EventStoreValidationError)
+ * is unchanged — this const is the only thing that changed.
+ */
+const PRODUCTION_PAYLOAD_SCHEMAS: Readonly<Record<string, readonly string[]>> = DOMAIN_EVENT_SCHEMAS;
+
+/**
+ * Structured diagnostic attached to EventStoreValidationError as `.diagnostic`.
+ *
+ * pi-experiment-824i: added schemaVersion for deterministic diagnostics (AC4).
+ */
+export interface EventStoreValidationDiagnostic {
+  eventType: string;
+  schemaVersion: number | undefined;
+  missingFields: string[];
+  receivedKeys: string[];
 }
 
-export interface EventProjectionOptions {
-  includeDetails?: boolean;
+/**
+ * Thrown when a production event write fails required-field validation.
+ * Carries a structured `.diagnostic` for programmatic inspection.
+ */
+export class EventStoreValidationError extends Error {
+  public readonly diagnostic: EventStoreValidationDiagnostic;
+
+  constructor(diagnostic: EventStoreValidationDiagnostic) {
+    const missing = diagnostic.missingFields.join(', ');
+    const schemaRef = diagnostic.schemaVersion !== undefined ? ` (schema v${diagnostic.schemaVersion})` : '';
+    super(
+      `${diagnostic.eventType}${schemaRef}: missing required field(s) [${missing}] in production event payload. ` +
+      `Received keys: [${diagnostic.receivedKeys.join(', ')}]. ` +
+      `Use a TestEventStore (tests/helpers/TestEventStore.ts) for test/fixture writes.`
+    );
+    this.name = 'EventStoreValidationError';
+    this.diagnostic = diagnostic;
+  }
 }
 
-export interface LatestEventFilterOptions {
-  excludeTypes?: readonly string[];
-  excludeTeammateEventTypes?: readonly string[];
-  excludeToolNames?: readonly string[];
+/**
+ * Thrown when production EventStore.record() is called with data.synthetic === true.
+ *
+ * Synthetic events must go through TestEventStore (isolated test namespace).
+ * Writing synthetic events into the production store is rejected to ensure the
+ * production write path stays clean and no test artifact can pollute production
+ * replay/projection reads.
+ */
+export class EventStoreSyntheticRejectedError extends Error {
+  public readonly eventType: string;
+
+  constructor(eventType: string) {
+    super(
+      `${eventType}: production EventStore.record() rejects data.synthetic === true. ` +
+      `Use a TestEventStore (tests/helpers/TestEventStore.ts) to write fixture/synthetic events.`
+    );
+    this.name = 'EventStoreSyntheticRejectedError';
+    this.eventType = eventType;
+  }
 }
 
-export interface BeadStateTransitionProjection {
-  eventId: string;
-  sessionId: string;
-  timestamp: string;
-  fromState?: string;
-  toState?: string;
-  transitionEvent?: string;
-  actionId?: string;
-  summary?: string;
-  evidence?: string;
+/**
+ * Thrown when a production EventStore READ path encounters a record with
+ * data.synthetic === true on disk (pi-experiment-jxdk: fail-closed).
+ *
+ * Since pi-experiment-824i, the production write path rejects synthetic writes,
+ * so a synthetic record on disk indicates store corruption or a pre-824i legacy
+ * record.  Production reads MUST NOT silently drop it — they fail closed with
+ * this deterministic diagnostic so the caller can quarantine or surface the
+ * anomaly.
+ *
+ * Note: this reverses the y2ax decision that kept a silent read-layer filter.
+ * Per the owner's no-backcompat directive, the silent filter is removed.
+ * Real production event logs contain no synthetic records (824i rejects writes),
+ * so this error fires only if the store is corrupted or a pre-824i record is
+ * encountered.
+ */
+export class EventStoreSyntheticReadError extends Error {
+  public readonly eventType: string;
+  public readonly eventId: string | undefined;
+
+  constructor(eventType: string, eventId: string | undefined) {
+    super(
+      `${eventType}${eventId ? ` (id=${eventId})` : ''}: production EventStore encountered data.synthetic === true during a read. ` +
+      `Synthetic records must never appear in production event logs (pi-experiment-824i rejects synthetic writes). ` +
+      `Store may be corrupted or contain a pre-824i legacy record. ` +
+      `Use a TestEventStore (tests/support/TestEventStore.ts) for test/fixture data.`
+    );
+    this.name = 'EventStoreSyntheticReadError';
+    this.eventType = eventType;
+    this.eventId = eventId;
+  }
 }
 
-export interface BeadStateChartProjection {
-  beadId: string;
-  currentState?: string;
-  previousState?: string;
-  beadStatus?: string;
-  activeActionId?: string;
-  assignedTo?: string;
-  lease?: HarnessBeadMetadata['lease'];
-  leaseSessionId?: string;
-  worktreePath?: string;
-  handovers: Record<string, string>;
-  completedActionIds: string[];
-  compactionCount?: number;
-  checkedItems: Record<string, { checked: boolean; evidence?: string }>;
-  addedChecklistItems: Array<{ text?: string; mandatory?: boolean; type?: string; source?: string; stateId?: string; actionId?: string; timestamp: string }>;
-  checkpoints: Array<{ actionId?: string; summary?: string; evidence?: string; timestamp: string; sessionId: string }>;
-  transitions: BeadStateTransitionProjection[];
-  restartRequested?: boolean;
-  restartKind?: RestartKind | string;
-  restartEvent?: string;
-  restartFromState?: string;
-  restartTargetState?: string;
-  mergeAndCommit?: {
-    status: MergeAndCommitStatus;
-    branchName?: string;
-    targetBranch?: string;
-    message?: string;
-    error?: string;
-    timestamp: string;
-    sessionId: string;
+/**
+ * Validates the payload of a domain event before it is written to the
+ * production event store.
+ *
+ * Returns `null` when the payload is valid (or the event has no schema).
+ * Returns an `EventStoreValidationDiagnostic` when required fields are absent.
+ *
+ * NOTE: synthetic:true is no longer an escape hatch here — it is rejected
+ * before this function is called (see EventStore.record()).
+ */
+function validateProductionPayload(
+  eventType: string,
+  data: Record<string, unknown>
+): EventStoreValidationDiagnostic | null {
+  const requiredFields = PRODUCTION_PAYLOAD_SCHEMAS[eventType];
+  if (!requiredFields) return null;
+
+  const missingFields = requiredFields.filter(field => !(field in data) || data[field] === undefined);
+  if (missingFields.length === 0) return null;
+
+  const schemaVersion = DOMAIN_EVENT_SCHEMA_METADATA[eventType]?.version;
+  return {
+    eventType,
+    schemaVersion,
+    missingFields,
+    receivedKeys: Object.keys(data)
   };
-  lastEventId?: string;
-  lastUpdatedAt?: string;
 }
 
-export class EventStore {
-  private currentPath: string | null = null;
-  private sessionId = process.env[EnvVars.OBSERVABILITY_SESSION_ID] || uuidv7();
 
-  constructor(private readonly configLoader: ConfigLoader) {}
+interface EventStoreLocation {
+  dir: string;
+  path: string;
+}
+
+export class EventStore implements ProjectionCapableStore {
+  private currentLocation: EventStoreLocation | null | undefined;
+  private sessionId: string;
+
+  private readonly beadIndex: BeadEventIndex;
+  private readonly projection: BeadStateProjection;
+
+  private readonly logger: LoggerPort;
+
+  constructor(
+    private readonly configLoader: ConfigLoader,
+    private readonly eventLog: JsonlEventLog = new JsonlEventLog(),
+    private readonly env: RuntimeEnvironment = nodeRuntimeEnvironment,
+    private readonly projectRoot: string = process.cwd(),
+    private readonly clock: Clock = systemClock,
+    logger?: LoggerPort
+  ) {
+    this.logger = logger ?? Logger;
+    this.sessionId = this.env.env(EnvVars.OBSERVABILITY_SESSION_ID) || uuidv7();
+    this.beadIndex = new BeadEventIndex(this.eventLog, this.clock, undefined, this.logger);
+    this.projection = new BeadStateProjection();
+  }
 
   public setSessionId(sessionId: string): void {
     if (this.sessionId === sessionId) return;
     this.sessionId = sessionId;
-    this.currentPath = null;
   }
 
-  private isRecord(value: unknown): value is Record<string, any> {
-    return !!value && typeof value === 'object' && !Array.isArray(value);
-  }
-
-  private deepMerge(target: Record<string, any>, source: Record<string, any>): Record<string, any> {
-    const output = { ...target };
-    for (const key of Object.keys(source)) {
-      if (source[key] === undefined) {
-        delete output[key];
-      } else if (this.isRecord(source[key]) && this.isRecord(target[key])) {
-        output[key] = this.deepMerge(target[key], source[key]);
-      } else {
-        output[key] = source[key];
-      }
-    }
-    return output;
-  }
-
-  private compactMetadataPatch(patch: Record<string, any>): Record<string, any> {
-    const compacted = { ...patch };
-    for (const key of EVENT_STORE_ONLY_METADATA_KEYS) {
-      delete compacted[key];
-    }
-    return compacted;
-  }
-
-  private includeProjectionDetails(options?: EventProjectionOptions): boolean {
-    return options?.includeDetails !== false;
-  }
-
-  private truncateProjectionText(value: string, maxChars: number): string {
-    if (value.length <= maxChars) return value;
-    return `${value.slice(0, maxChars)}... [truncated; full value remains in the event store]`;
-  }
-
-  private lifecycleFailureSummary(value: string): string | undefined {
-    const normalized = value.toLowerCase();
-    if (
-      normalized.includes(AgentFailureCode.USAGE_LIMIT_REACHED)
-      || normalized.includes('usage limit has been reached')
-    ) {
-      return `${AgentFailureSummary.USAGE_LIMIT} ${AgentFailureSummary.EVENT_STORE_DETAILS}`;
-    }
-    if (
-      normalized.includes(AgentFailureCode.CONTEXT_LENGTH_EXCEEDED)
-      || normalized.includes('context length exceeded')
-      || normalized.includes('context window')
-    ) {
-      return `${AgentFailureSummary.CONTEXT_OVERFLOW} ${AgentFailureSummary.EVENT_STORE_DETAILS}`;
-    }
-    if (
-      normalized.includes(AgentFailureCode.WEBSOCKET_ERROR)
-      || normalized.includes(AgentFailureCode.WEBSOCKET_CLOSED)
-      || normalized.includes(AgentFailureCode.CONNECTION_RESET)
-      || normalized.includes(AgentFailureCode.NETWORK_ERROR)
-    ) {
-      return `${AgentFailureSummary.HARNESS_TRANSIENT} ${AgentFailureSummary.EVENT_STORE_DETAILS}`;
-    }
-    return undefined;
-  }
-
-  private compactProjectionHandover(value: string): string {
-    return this.lifecycleFailureSummary(value)
-      || this.truncateProjectionText(value, EventProjectionDefaults.HANDOVER_PREVIEW_CHARS);
-  }
-
-  private compactProjectionDetail(value: unknown): string | undefined {
-    if (typeof value !== 'string') return undefined;
-    return this.compactProjectionHandover(value);
-  }
-
-  private compactProjectionHandovers(handovers: Record<string, unknown>): Record<string, string> {
-    const compacted: Record<string, string> = {};
-    for (const [stateId, handover] of Object.entries(handovers)) {
-      if (typeof handover === 'string') compacted[stateId] = this.compactProjectionHandover(handover);
-    }
-    return compacted;
-  }
-
-  private beadIdFor(event: DomainEvent): string | undefined {
-    return event.data?.beadId || event.data?.id;
-  }
-
-  private compareEvents(a: DomainEvent, b: DomainEvent): number {
-    const byTime = Date.parse(a.timestamp) - Date.parse(b.timestamp);
-    return byTime !== 0 ? byTime : String(a.id || '').localeCompare(String(b.id || ''));
-  }
+  // ---------------------------------------------------------------------------
+  // Internal utilities
+  // ---------------------------------------------------------------------------
 
   private projectName(): string {
-    const basename = path.basename(getProjectRoot());
+    const basename = path.basename(this.projectRoot);
     const sanitized = basename.replace(/[^A-Za-z0-9._-]/g, '-').replace(/^-+|-+$/g, '');
     return sanitized || 'project';
   }
@@ -207,11 +225,13 @@ export class EventStore {
     return value.replace(/\{\{\s*projectName\s*\}\}/g, projectName);
   }
 
-  private async resolveLocation(): Promise<{ dir: string; path: string } | null> {
+  private async resolveLocation(): Promise<EventStoreLocation | null> {
+    if (this.currentLocation !== undefined) return this.currentLocation;
+
     const config = await this.configLoader.load();
     const eventStore = config.settings.eventStore;
     if (eventStore?.enabled === false) {
-      this.currentPath = null;
+      this.currentLocation = null;
       return null;
     }
 
@@ -223,600 +243,532 @@ export class EventStore {
 
     const expandedDir = this.expandProjectName(configuredDir, projectName);
     const expandedFileName = this.expandProjectName(configuredFileName, projectName);
-    const logDir = path.isAbsolute(expandedDir) ? expandedDir : resolveProject(expandedDir);
+    const logDir = path.isAbsolute(expandedDir) ? expandedDir : resolveProjectFrom(this.projectRoot, expandedDir);
     const fileName = path.basename(expandedFileName);
-    return { dir: logDir, path: path.join(logDir, fileName) };
+    this.currentLocation = { dir: logDir, path: path.join(logDir, fileName) };
+    return this.currentLocation;
   }
 
-  private async init(): Promise<string | null> {
+  private async init(): Promise<EventStoreLocation | null> {
     const location = await this.resolveLocation();
     if (!location) return null;
-
-    if (this.currentPath === location.path) return location.path;
 
     if (!existsSync(location.dir)) {
       fs.mkdirSync(location.dir, { recursive: true });
     }
 
-    this.currentPath = location.path;
-    return location.path;
+    return location;
   }
 
-  private async eventFilePaths(dir: string): Promise<string[]> {
-    return (await readdirAsync(dir))
-      .filter(file => file.endsWith('.jsonl'))
-      .sort()
-      .map(file => path.join(dir, file));
+  private isDomainEvent(value: unknown): value is DomainEvent {
+    return isRecord(value) && typeof value.type === 'string' && typeof value.timestamp === 'string';
+  }
+
+  /**
+   * Fail-closed guard for production reads (pi-experiment-jxdk).
+   *
+   * Since pi-experiment-824i the production write path rejects synthetic events,
+   * so a synthetic record on disk is unexpected.  Production reads MUST NOT
+   * silently drop it — they throw so the anomaly is surfaced deterministically.
+   *
+   * This reverses the y2ax decision (silent read-layer filter).  Real production
+   * event logs contain no synthetic records, so this throws only for corrupted
+   * or pre-824i stores.
+   */
+  private rejectSyntheticReadIfPresent(event: DomainEvent): void {
+    if (isRecord(event.data) && event.data.synthetic === true) {
+      throw new EventStoreSyntheticReadError(event.type, typeof event.id === 'string' ? event.id : undefined);
+    }
+  }
+
+  private beadIdFor(event: DomainEvent): string | undefined {
+    const data = event.data;
+    const beadId = typeof data.beadId === 'string' ? data.beadId : undefined;
+    const id = typeof data.id === 'string' ? data.id : undefined;
+    return beadId || id;
+  }
+
+  private compareEvents(a: DomainEvent, b: DomainEvent): number {
+    const byTime = Date.parse(a.timestamp) - Date.parse(b.timestamp);
+    return byTime !== 0 ? byTime : String(a.id || '').localeCompare(String(b.id || ''));
+  }
+
+  private jsonByteLength(value: unknown): number | undefined {
+    try {
+      return Buffer.byteLength(JSON.stringify(value));
+    } catch {
+      return undefined;
+    }
+  }
+
+  private compactEventRecordMetadata(entry: DomainEvent): Record<string, unknown> {
+    const data = isRecord(entry.data) ? entry.data : {};
+    const result = isRecord(data.result) ? data.result : undefined;
+    return {
+      eventId: entry.id,
+      sessionId: entry.sessionId,
+      beadId: this.beadIdFor(entry),
+      stateId: data.stateId || data.fromState || data.nextState,
+      actionId: data.actionId,
+      workerId: data.workerId,
+      tool: data.tool,
+      eventType: data.type,
+      resultStatus: result?.status,
+      outputBytes: data.outputBytes || result?.outputBytes,
+      // outputTruncated removed (obsolete — s3wp.30, forbidden per raw-output-contract.md)
+      dataBytes: this.jsonByteLength(data),
+      paramsBytes: this.jsonByteLength(data.params),
+      resultBytes: this.jsonByteLength(data.result),
+      dataKeys: Object.keys(data).sort()
+    };
   }
 
   private async scanEvents(visitor: (event: DomainEvent) => void): Promise<void> {
     const location = await this.resolveLocation();
     if (!location || !existsSync(location.dir)) return;
 
-    for (const filePath of await this.eventFilePaths(location.dir)) {
-      const lines = createInterface({
-        input: fs.createReadStream(filePath, { encoding: 'utf8' }),
-        crlfDelay: Infinity
+    for (const filePath of await this.eventLog.eventFilePaths(location.dir)) {
+      await this.eventLog.scan(filePath, value => {
+        if (!this.isDomainEvent(value)) return;
+        this.rejectSyntheticReadIfPresent(value); // fail-closed (jxdk)
+        visitor(value);
       });
-
-      for await (const line of lines) {
-        if (!line.trim()) continue;
-        try {
-          const parsed = JSON.parse(line) as DomainEvent;
-          if (parsed?.type && parsed?.timestamp) visitor(parsed);
-        } catch (error) {
-          Logger.warn(Component.CORE, 'Ignoring malformed event-store line', { filePath, error: String(error) });
-        }
-      }
     }
   }
 
-  public async record(event: DomainEventName | string, data: any) {
-    const logPath = await this.init();
-    
+  /**
+   * Scan all event files, yielding valid DomainEvents AND counting records that
+   * are present on disk as JSON objects but fail the domain-event shape check
+   * (missing type/timestamp strings).
+   *
+   * Used by HarnessEventQuery to surface a real skippedCount (AC5: malformed
+   * records are reported as counts, never hidden or inlined).
+   *
+   * Throws EventStoreSyntheticReadError if a synthetic record is encountered
+   * (pi-experiment-jxdk: fail-closed; synthetic records must not be silently
+   * ignored).
+   */
+  private async scanEventsWithCount(
+    visitor: (event: DomainEvent) => void
+  ): Promise<number> {
+    const location = await this.resolveLocation();
+    if (!location || !existsSync(location.dir)) return 0;
+
+    let skippedCount = 0;
+    for (const filePath of await this.eventLog.eventFilePaths(location.dir)) {
+      await this.eventLog.scan(filePath, value => {
+        if (!isRecord(value)) return; // not a JSON object — unparseable by ndjson already filtered
+        if (!this.isDomainEvent(value)) {
+          skippedCount++;
+          return;
+        }
+        this.rejectSyntheticReadIfPresent(value); // fail-closed (jxdk)
+        visitor(value);
+      });
+    }
+    return skippedCount;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Public API – record
+  // ---------------------------------------------------------------------------
+
+  public async record(event: DomainEventName | string, data: unknown): Promise<void> {
+    const normalized = isRecord(data) ? data : {};
+
+    // Production write path rejects synthetic events (y2ax redesign).
+    // Fixture/test writes must go through TestEventStore (tests/helpers/TestEventStore.ts).
+    if (normalized.synthetic === true) {
+      throw new EventStoreSyntheticRejectedError(event);
+    }
+
+    // Validate required payload fields before touching the store (y2ax).
+    const diagnostic = validateProductionPayload(event, normalized);
+    if (diagnostic) {
+      throw new EventStoreValidationError(diagnostic);
+    }
+
+    const location = await this.init();
+
     const entry: DomainEvent = {
-      id: uuidv7(),
+      id: asEventId(uuidv7()),
       type: event,
-      timestamp: new Date().toISOString(),
-      sessionId: this.sessionId,
-      data
+      timestamp: new Date(this.clock.now()).toISOString(),
+      sessionId: asSessionId(this.sessionId),
+      data: normalized
     };
 
-    if (logPath) {
-      await appendFileAsync(logPath, JSON.stringify(entry) + '\n');
+    if (location) {
+      await this.eventLog.append(location.path, entry);
+      const beadId = this.beadIdFor(entry);
+      if (beadId) {
+        await this.beadIndex.append(location, beadId, entry, location.path);
+      }
     }
-    
-    Logger.debug(Component.CORE, `Event recorded: ${event}`, { data });
+
+    this.logger.debug(Component.CORE, `Event recorded: ${event}`, this.compactEventRecordMetadata(entry));
   }
+
+  // ---------------------------------------------------------------------------
+  // Public API – read
+  // ---------------------------------------------------------------------------
 
   public async readAll(): Promise<DomainEvent[]> {
     const events: DomainEvent[] = [];
     await this.scanEvents(event => events.push(event));
-    return events.sort(this.compareEvents);
+    return events.sort(this.compareEvents.bind(this));
   }
 
-  public async eventsForBead(beadId: string): Promise<DomainEvent[]> {
+  /**
+   * Return the most-recent valid DomainEvent across all event log files using a
+   * bounded tail scan — O(tailBytes × files) rather than O(total_events).
+   *
+   * Strategy: read only the last `tailBytes` of each JSONL file, parse every
+   * complete record in that window, keep the chronologically latest valid event.
+   * The tail window is generous enough to contain dozens of recent events without
+   * scanning the whole store.
+   *
+   * If no event is found in the tail window (e.g. only very old files) the
+   * method returns undefined.
+   *
+   * Throws EventStoreSyntheticReadError if a synthetic record is encountered
+   * (pi-experiment-jxdk: fail-closed).
+   */
+  public async latestEvent(tailBytes = 65_536): Promise<DomainEvent | undefined> {
+    const location = await this.resolveLocation();
+    if (!location || !existsSync(location.dir)) return undefined;
+
+    let latest: DomainEvent | undefined;
+    let syntheticError: EventStoreSyntheticReadError | undefined;
+
+    for (const filePath of await this.eventLog.eventFilePaths(location.dir)) {
+      if (!existsSync(filePath)) continue;
+      // NOTE: scanTail swallows exceptions thrown from within the visitor
+      // callback (it catches JSON-parse errors broadly).  Track synthetic errors
+      // via a captured variable and re-throw after the scan (fail-closed, jxdk).
+      await this.eventLog.scanTail(filePath, tailBytes, value => {
+        if (!this.isDomainEvent(value)) return;
+        if (isRecord(value.data) && value.data.synthetic === true) {
+          syntheticError = new EventStoreSyntheticReadError(
+            value.type,
+            typeof value.id === 'string' ? value.id : undefined
+          );
+          return; // stop accumulating; error will be thrown below
+        }
+        if (!latest || this.compareEvents(latest, value) < 0) latest = value;
+      });
+      if (syntheticError) throw syntheticError; // fail-closed (jxdk)
+    }
+    return latest;
+  }
+
+  /**
+   * Read all valid domain events, also returning the count of records that were
+   * present on disk as JSON objects but failed the domain-event shape check.
+   *
+   * Throws EventStoreSyntheticReadError if a synthetic record is encountered
+   * (pi-experiment-jxdk: fail-closed).
+   *
+   * Used by HarnessEventQuery to surface a real skippedCount (AC5).
+   */
+  public async readAllRaw(): Promise<{ events: DomainEvent[]; skippedCount: number }> {
+    const events: DomainEvent[] = [];
+    const skippedCount = await this.scanEventsWithCount(event => events.push(event));
+    return { events: events.sort(this.compareEvents.bind(this)), skippedCount };
+  }
+
+  public async eventsForBead(beadId: BeadId): Promise<DomainEvent[]> {
     return (await this.eventsForBeads([beadId])).get(beadId) || [];
   }
 
-  public async eventsForBeads(beadIds: Iterable<string>): Promise<Map<string, DomainEvent[]>> {
+  public async eventsForBeads(beadIds: Iterable<BeadId>): Promise<Map<BeadId, DomainEvent[]>> {
     const requested = new Set([...beadIds].filter(Boolean));
-    const grouped = new Map<string, DomainEvent[]>();
+    const grouped = new Map<BeadId, DomainEvent[]>();
     for (const beadId of requested) grouped.set(beadId, []);
     if (requested.size === 0) return grouped;
 
     const location = await this.resolveLocation();
     if (!location || !existsSync(location.dir)) return grouped;
     const requestedIds = [...requested];
+    const missing = new Set<string>();
 
-    for (const filePath of await this.eventFilePaths(location.dir)) {
-      const lines = createInterface({
-        input: fs.createReadStream(filePath, { encoding: 'utf8' }),
-        crlfDelay: Infinity
-      });
+    const primaryFilePaths = await this.eventLog.eventFilePaths(location.dir);
 
-      for await (const line of lines) {
-        if (!line.trim()) continue;
-        if (!requestedIds.some(beadId => line.includes(beadId))) continue;
-        try {
-          const parsed = JSON.parse(line) as DomainEvent;
-          const beadId = this.beadIdFor(parsed);
-          if (!beadId || !requested.has(beadId)) continue;
-          grouped.get(beadId)!.push(parsed);
-        } catch (error) {
-          Logger.warn(Component.CORE, 'Ignoring malformed event-store line', { filePath, error: String(error) });
-        }
+    for (const beadId of requestedIds) {
+      const indexedEvents = await this.beadIndex.eventsForBead(
+        location,
+        beadId,
+        primaryFilePaths,
+        this.isDomainEvent.bind(this),
+        this.beadIdFor.bind(this),
+        this.compareEvents.bind(this)
+      );
+      if (indexedEvents === undefined) {
+        missing.add(beadId);
+      } else {
+        // Fail-closed: reject any synthetic record encountered in indexed reads (jxdk).
+        for (const e of indexedEvents) this.rejectSyntheticReadIfPresent(e);
+        grouped.set(beadId, indexedEvents);
       }
     }
 
+    if (missing.size === 0) return grouped;
+
+    for (const filePath of primaryFilePaths) {
+      await this.eventLog.scan(filePath, value => {
+        if (!this.isDomainEvent(value)) return;
+        this.rejectSyntheticReadIfPresent(value); // fail-closed (jxdk)
+        const beadId = this.beadIdFor(value) as BeadId | undefined;
+        if (!beadId || !missing.has(beadId)) return;
+        grouped.get(beadId)!.push(value);
+      });
+    }
+
     for (const events of grouped.values()) {
-      events.sort(this.compareEvents);
+      events.sort(this.compareEvents.bind(this));
     }
     return grouped;
   }
 
   public async latestEventsForBeads(
-    beadIds: Iterable<string>,
+    beadIds: Iterable<BeadId>,
     options: LatestEventFilterOptions = {}
-  ): Promise<Map<string, DomainEvent>> {
+  ): Promise<Map<BeadId, DomainEvent>> {
     const requested = new Set([...beadIds].filter(Boolean));
-    const latest = new Map<string, DomainEvent>();
+    const latest = new Map<BeadId, DomainEvent>();
     if (requested.size === 0) return latest;
 
     const excludedTypes = new Set(options.excludeTypes || []);
     const excludedTeammateEventTypes = new Set(options.excludeTeammateEventTypes || []);
     const excludedToolNames = new Set(options.excludeToolNames || []);
-    const location = await this.resolveLocation();
-    if (!location || !existsSync(location.dir)) return latest;
-    const requestedIds = [...requested];
 
-    for (const filePath of await this.eventFilePaths(location.dir)) {
-      const lines = createInterface({
-        input: fs.createReadStream(filePath, { encoding: 'utf8' }),
-        crlfDelay: Infinity
-      });
-
-      for await (const line of lines) {
-        if (!line.trim()) continue;
-        if (!requestedIds.some(beadId => line.includes(beadId))) continue;
-        try {
-          const parsed = JSON.parse(line) as DomainEvent;
-          const beadId = this.beadIdFor(parsed);
-          if (!beadId || !requested.has(beadId)) continue;
-          if (excludedTypes.has(String(parsed.type))) continue;
-          if (excludedTeammateEventTypes.has(String(parsed.data?.type))) continue;
-          if (excludedToolNames.has(String(parsed.data?.tool))) continue;
-          const current = latest.get(beadId);
-          if (!current || this.compareEvents(current, parsed) < 0) latest.set(beadId, parsed);
-        } catch (error) {
-          Logger.warn(Component.CORE, 'Ignoring malformed event-store line', { filePath, error: String(error) });
-        }
+    const grouped = await this.eventsForBeads(requested);
+    for (const [beadId, events] of grouped) {
+      for (const value of events) {
+        if (excludedTypes.has(String(value.type))) continue;
+        if (excludedTeammateEventTypes.has(String(value.data?.type))) continue;
+        if (excludedToolNames.has(String(value.data?.tool))) continue;
+        const current = latest.get(beadId);
+        if (!current || this.compareEvents(current, value) < 0) latest.set(beadId, value);
       }
     }
 
     return latest;
   }
 
-  public async projectBeadStateChart(beadId: string): Promise<BeadStateChartProjection> {
+  public async latestEventByType(type: DomainEventName | string): Promise<DomainEvent | undefined> {
+    let latest: DomainEvent | undefined;
+    await this.scanEvents(event => {
+      if (event.type !== type) return;
+      if (!latest || this.compareEvents(latest, event) < 0) latest = event;
+    });
+    return latest;
+  }
+
+  /**
+   * Resolve the LATEST tool-result event for one (beadId, stateId, actionId,
+   * tool) tuple. This is the COORDINATOR-side read the verifier gate uses to
+   * recover a tool's outputFile + run status: it must reflect a retry (the
+   * freshest event wins) and never a stale prior-run leaf.
+   *
+   * Two recorded shapes are reconciled here (see pi-experiment-0yt5.27):
+   *  - FLAT (command / MCP tools): PROJECT_TOOL_SUCCEEDED / PROJECT_TOOL_FAILED
+   *    carry top-level { beadId, stateId, actionId, tool, status, outputFile }.
+   *  - NESTED (wrapped plugin tools): TOOL_INVOCATION_SUCCEEDED /
+   *    TOOL_INVOCATION_FAILED carry top-level { beadId, stateId, actionId, tool }
+   *    plus a nested { toolResult: ToolResultBase }.
+   *
+   * Matching uses ONLY explicit canonical identity fields (beadId, stateId,
+   * actionId, tool). Events missing explicit stateId/actionId at the top level
+   * do NOT satisfy the query — path-layout parsing was removed (u7cl).
+   */
+  public async latestToolResultEvent(
+    beadId: BeadId,
+    stateId: StateId,
+    actionId: ActionId,
+    tool: ToolName
+  ): Promise<DomainEvent | undefined> {
+    if (!beadId || !tool) return undefined;
+    let latest: DomainEvent | undefined;
+    for (const event of await this.eventsForBead(beadId)) {
+      if (!this.toolResultEventMatches(event, beadId, stateId, actionId, tool)) continue;
+      if (!latest || this.compareEvents(latest, event) < 0) latest = event;
+    }
+    return latest;
+  }
+
+  private toolResultEventMatches(
+    event: DomainEvent,
+    beadId: string,
+    stateId: string,
+    actionId: string,
+    tool: string
+  ): boolean {
+    const data = isRecord(event.data) ? event.data : {};
+    if (data.beadId !== beadId) return false;
+
+    if (event.type === DomainEventName.PROJECT_TOOL_SUCCEEDED || event.type === DomainEventName.PROJECT_TOOL_FAILED) {
+      // FLAT shape — state/action/tool live at the top level of the event data.
+      return data.stateId === stateId && data.actionId === actionId && data.tool === tool;
+    }
+
+    if (event.type === DomainEventName.TOOL_INVOCATION_SUCCEEDED || event.type === DomainEventName.TOOL_INVOCATION_FAILED) {
+      // Canonical explicit-identity match (u7cl): stateId, actionId, and tool
+      // must all be present and correct at the top level of the event data.
+      // Events without explicit stateId/actionId do NOT match — path-layout
+      // parsing was removed (u7cl). Events missing these fields are rejected.
+      if (typeof data.stateId !== 'string' || typeof data.actionId !== 'string') return false;
+      return data.stateId === stateId && data.actionId === actionId && data.tool === tool;
+    }
+
+    return false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Public API – failure-limit queries
+  // ---------------------------------------------------------------------------
+
+  public async latestProjectToolFailureLimitEvent(
+    beadId: BeadId,
+    options: ProjectToolFailureLimitFilterOptions = {}
+  ): Promise<DomainEvent | undefined> {
+    if (!beadId) return undefined;
+    let latest: DomainEvent | undefined;
+    let terminalOutcomeAcknowledged = false;
+    for (const event of await this.eventsForBead(beadId)) {
+      const data = event.data || {};
+      if (this.isProjectToolFailureLimitWindowBoundary(event, options)) {
+        latest = undefined;
+        terminalOutcomeAcknowledged = false;
+        continue;
+      }
+      if (this.isProjectToolTerminalOutcomeAcknowledged(event, options)) {
+        terminalOutcomeAcknowledged = true;
+        continue;
+      }
+      if (terminalOutcomeAcknowledged && this.isProjectToolStateRunStart(event, options)) {
+        latest = undefined;
+        terminalOutcomeAcknowledged = false;
+        continue;
+      }
+      if (event.type !== DomainEventName.PROJECT_TOOL_FAILED) continue;
+      if (options.stateId && data.stateId !== options.stateId) continue;
+      if (options.actionId && data.actionId !== options.actionId) continue;
+      const result = isRecord(data.result) ? data.result : undefined;
+      const failureLimit = isRecord(result?.failureLimit) ? result.failureLimit : undefined;
+      if (!failureLimit) continue;
+      if (options.terminalOnly && failureLimit.terminal !== true) continue;
+      if (!latest || this.compareEvents(latest, event) < 0) latest = event;
+    }
+    return latest;
+  }
+
+  private isProjectToolFailureLimitWindowBoundary(
+    event: DomainEvent,
+    options: ProjectToolFailureLimitFilterOptions
+  ): boolean {
+    if (event.type !== DomainEventName.STATE_TRANSITION_APPLIED) return false;
+    const data = event.data || {};
+    if (isRestartTransition(data.transitionEvent)) return false;
+    if (options.stateId && data.fromState !== options.stateId && data.nextState !== options.stateId) return false;
+    if (options.actionId && data.actionId && data.actionId !== options.actionId) return false;
+    return true;
+  }
+
+  private isProjectToolTerminalOutcomeAcknowledged(
+    event: DomainEvent,
+    options: ProjectToolFailureLimitFilterOptions
+  ): boolean {
+    if (event.type !== DomainEventName.SIGNAL_ACKNOWLEDGED) return false;
+    const data = event.data || {};
+    if (
+      data.type !== TeammateEventType.STATE_FAILED
+      && data.type !== TeammateEventType.STATE_BLOCKED
+      && data.type !== TeammateEventType.STATE_TRANSITIONED
+    ) {
+      return false;
+    }
+    if (isRestartTransition(data.transitionEvent)) return false;
+    if (options.stateId && data.stateId !== options.stateId) return false;
+    if (options.actionId && data.actionId && data.actionId !== options.actionId) return false;
+    return true;
+  }
+
+  private isProjectToolStateRunStart(
+    event: DomainEvent,
+    options: ProjectToolFailureLimitFilterOptions
+  ): boolean {
+    if (event.type !== DomainEventName.STATE_RUN_INITIALIZED) return false;
+    const data = event.data || {};
+    if (options.stateId && data.stateId !== options.stateId) return false;
+    if (options.actionId && data.actionId && data.actionId !== options.actionId) return false;
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Internal helpers – projection
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Builds an advanceOutcomes Set from config for threading into BeadStateProjection.
+   * Returns undefined when no statechart block is present so the projection falls
+   * back to its own DEFAULT_ADVANCE_OUTCOMES (['SUCCESS']) — byte-identical to
+   * the old behaviour.
+   *
+   * No import of FlowManager or ConfigLoader constants — purely a Set<string>
+   * extracted from the already-loaded config object (layering-safe).
+   */
+  private advanceOutcomesFromConfig(config: { statechart?: { advanceOutcomes?: string[] } }): Set<string> | undefined {
+    const outcomes = config.statechart?.advanceOutcomes;
+    if (!outcomes) return undefined;
+    // Store upper-cased to match the predicate's .toUpperCase() comparison.
+    return new Set(outcomes.map(o => o.toUpperCase()));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Public API – projections
+  // ---------------------------------------------------------------------------
+
+  public async projectBeadStateChart(beadId: BeadId): Promise<BeadStateChartProjection> {
     const config = await this.configLoader.load();
-    return this.projectBeadStateChartFromEvents(
+    return this.projection.projectBeadStateChartFromEvents(
       beadId,
       await this.eventsForBead(beadId),
-      config.settings.workflowVersion
+      config.settings.workflowVersion,
+      {},
+      this.advanceOutcomesFromConfig(config)
     );
   }
 
-  private workflowActionPrefix(workflowVersion?: string): string | undefined {
-    const normalized = workflowVersion?.trim();
-    if (!normalized) return undefined;
-    return `${ActionCompletionKey.WORKFLOW_PREFIX}=${normalized}${ActionCompletionKey.FIELD_SEPARATOR}`;
-  }
-
-  private eventAppliesToWorkflow(data: Record<string, any>, workflowVersion?: string): boolean {
-    const prefix = this.workflowActionPrefix(workflowVersion);
-    if (!prefix) return true;
-    return typeof data.actionKey === 'string' && data.actionKey.startsWith(prefix);
-  }
-
-  private completedActionFromData(data: Record<string, any>, workflowVersion?: string): unknown {
-    if (!workflowVersion?.trim()) return data.actionKey || data.actionId;
-    return this.eventAppliesToWorkflow(data, workflowVersion) ? data.actionKey : undefined;
-  }
-
-  private projectBeadStateChartFromEvents(
-    beadId: string,
-    events: DomainEvent[],
-    workflowVersion?: string,
+  public async projectBead(
+    beadId: BeadId,
     options: EventProjectionOptions = {}
-  ): BeadStateChartProjection {
-    const includeDetails = this.includeProjectionDetails(options);
-    const projection: BeadStateChartProjection = {
-      beadId,
-      handovers: {},
-      completedActionIds: [],
-      checkedItems: {},
-      addedChecklistItems: [],
-      checkpoints: [],
-      transitions: []
-    };
-
-    const completeAction = (actionId: unknown): void => {
-      if (typeof actionId !== 'string' || !actionId) return;
-      projection.completedActionIds = [
-        ...new Set([...projection.completedActionIds, actionId])
-      ];
-    };
-
-    const applyRestart = (event: DomainEvent, kind: RestartKind): void => {
-      const data = event.data || {};
-      projection.restartRequested = true;
-      projection.restartKind = kind;
-      projection.restartEvent = data.transitionEvent;
-      projection.restartFromState = data.stateId;
-      projection.restartTargetState = data.targetState || data.stateId;
-      if (data.targetState) projection.currentState = data.targetState;
-      if (includeDetails) completeAction(this.completedActionFromData(data, workflowVersion));
-      if (includeDetails && this.eventAppliesToWorkflow(data, workflowVersion) && typeof data.handover === 'string' && data.stateId) {
-        projection.handovers[data.stateId] = this.compactProjectionHandover(data.handover);
-      }
-    };
-
-    for (const event of events) {
-      const data = event.data || {};
-      projection.lastEventId = event.id;
-      projection.lastUpdatedAt = event.timestamp;
-
-      switch (event.type) {
-        case DomainEventName.BEAD_CLAIMED:
-          projection.currentState = data.stateId || projection.currentState;
-          projection.assignedTo = data.owner || projection.assignedTo;
-          projection.lease = data.lease || projection.lease;
-          projection.leaseSessionId = data.lease ? event.sessionId : projection.leaseSessionId;
-          projection.restartRequested = data.restartRequested || false;
-          projection.restartKind = data.restartKind;
-          projection.restartEvent = data.restartEvent;
-          projection.restartFromState = data.restartFromState;
-          projection.restartTargetState = data.restartTargetState;
-          break;
-        case DomainEventName.STATE_RUN_INITIALIZED:
-          if (this.eventAppliesToWorkflow(data, workflowVersion)) {
-            projection.currentState = data.stateId || projection.currentState;
-            projection.activeActionId = data.actionId || projection.activeActionId;
-          }
-          break;
-        case DomainEventName.ACTION_COMPLETED:
-          if (includeDetails) completeAction(this.completedActionFromData(data, workflowVersion));
-          break;
-        case DomainEventName.TEAMMATE_SPAWNED:
-          projection.currentState = data.stateId || projection.currentState;
-          projection.worktreePath = data.worktreePath || projection.worktreePath;
-          break;
-        case DomainEventName.STATE_TRANSITION_APPLIED:
-          if (this.eventAppliesToWorkflow(data, workflowVersion)) {
-            projection.previousState = data.fromState || projection.currentState;
-            projection.currentState = data.nextState || projection.currentState;
-            projection.activeActionId = undefined;
-            if (includeDetails) {
-              projection.transitions.push({
-                eventId: event.id,
-                sessionId: event.sessionId,
-                timestamp: event.timestamp,
-                fromState: data.fromState,
-                toState: data.nextState,
-                transitionEvent: data.transitionEvent,
-                actionId: data.actionId,
-                summary: this.compactProjectionDetail(data.summary),
-                evidence: this.compactProjectionDetail(data.evidence)
-              });
-            }
-          }
-          if (includeDetails && this.eventAppliesToWorkflow(data, workflowVersion) && typeof data.handover === 'string' && data.fromState) {
-            projection.handovers[data.fromState] = this.compactProjectionHandover(data.handover);
-          }
-          if (includeDetails && data.transitionEvent === EventName.SUCCESS) completeAction(this.completedActionFromData(data, workflowVersion));
-          projection.restartRequested = false;
-          projection.restartKind = undefined;
-          projection.restartEvent = undefined;
-          projection.restartFromState = undefined;
-          projection.restartTargetState = undefined;
-          break;
-        case DomainEventName.CONTEXT_RESTART_REQUESTED:
-          applyRestart(event, RestartKind.CONTEXT);
-          break;
-        case DomainEventName.HARNESS_RESTART_REQUESTED:
-          applyRestart(event, RestartKind.HARNESS);
-          break;
-        case DomainEventName.CHECKLIST_ITEM_TICKED:
-          if (includeDetails && this.eventAppliesToWorkflow(data, workflowVersion) && typeof data.text === 'string') {
-            projection.checkedItems[data.text] = { checked: true, evidence: data.evidence };
-          }
-          break;
-        case DomainEventName.CHECKLIST_ITEM_ADDED:
-          if (includeDetails && this.eventAppliesToWorkflow(data, workflowVersion) && (data.item?.text || data.text)) {
-            const text = data.item?.text || data.text;
-            const existing = projection.addedChecklistItems.find(item =>
-              item.text === text &&
-              item.stateId === data.stateId &&
-              item.actionId === data.actionId
-            );
-            const nextItem = {
-              text,
-              mandatory: data.item?.mandatory ?? data.mandatory,
-              type: data.item?.type || data.type,
-              source: data.source,
-              stateId: data.stateId,
-              actionId: data.actionId,
-              timestamp: event.timestamp
-            };
-            if (existing) {
-              if (nextItem.mandatory === true) existing.mandatory = true;
-              existing.type = existing.type || nextItem.type;
-              existing.source = existing.source || nextItem.source;
-              existing.timestamp = nextItem.timestamp;
-            } else {
-              projection.addedChecklistItems.push(nextItem);
-            }
-          }
-          break;
-        case DomainEventName.CHECKPOINT_SUBMITTED:
-          if (includeDetails && this.eventAppliesToWorkflow(data, workflowVersion)) {
-            projection.checkpoints.push({
-              actionId: data.actionId,
-              summary: this.compactProjectionDetail(data.summary),
-              evidence: this.compactProjectionDetail(data.evidence),
-              timestamp: event.timestamp,
-              sessionId: event.sessionId
-            });
-          }
-          break;
-        case DomainEventName.CONTEXT_COMPACTION_RECORDED:
-          projection.compactionCount = data.compactionCount || projection.compactionCount;
-          break;
-        case DomainEventName.WORKTREE_CREATED:
-        case DomainEventName.WORKTREE_REUSED:
-        case DomainEventName.WORKTREE_PROVISIONED:
-          projection.worktreePath = data.path || data.worktreePath || projection.worktreePath;
-          break;
-        case DomainEventName.WORKTREE_REMOVED:
-          projection.worktreePath = undefined;
-          break;
-        case DomainEventName.MERGE_AND_COMMIT_STARTED:
-          projection.mergeAndCommit = {
-            status: MergeAndCommitStatus.STARTED,
-            branchName: data.branchName,
-            targetBranch: data.targetBranch,
-            message: data.message,
-            timestamp: event.timestamp,
-            sessionId: event.sessionId
-          };
-          break;
-        case DomainEventName.MERGE_AND_COMMIT_SUCCEEDED:
-          projection.mergeAndCommit = {
-            status: MergeAndCommitStatus.SUCCEEDED,
-            branchName: data.branchName,
-            targetBranch: data.targetBranch,
-            message: data.message,
-            timestamp: event.timestamp,
-            sessionId: event.sessionId
-          };
-          break;
-        case DomainEventName.MERGE_AND_COMMIT_FAILED:
-          projection.mergeAndCommit = {
-            status: MergeAndCommitStatus.FAILED,
-            targetBranch: data.targetBranch,
-            error: data.error,
-            timestamp: event.timestamp,
-            sessionId: event.sessionId
-          };
-          break;
-        case DomainEventName.BEAD_STATUS_UPDATED:
-          projection.beadStatus = data.status || projection.beadStatus;
-          break;
-        case DomainEventName.BEAD_CLOSED:
-          projection.beadStatus = BeadStatus.COMPLETED;
-          projection.currentState = projection.currentState || BeadStatus.COMPLETED;
-          projection.lease = undefined;
-          projection.leaseSessionId = undefined;
-          break;
-        case DomainEventName.BEAD_RELEASED:
-          projection.lease = undefined;
-          projection.leaseSessionId = undefined;
-          break;
-      }
-    }
-
-    return projection;
-  }
-
-  private projectBeadFromEvents(
-    beadId: string,
-    events: DomainEvent[],
-    workflowVersion?: string,
-    options: EventProjectionOptions = {}
-  ): Partial<HarnessBeadMetadata> {
-    const projection: Record<string, any> = {};
-    const includeDetails = this.includeProjectionDetails(options);
-    for (const event of events) {
-      const data = event.data || {};
-      projection.lastActivity = event.timestamp;
-      switch (event.type) {
-        case DomainEventName.BEAD_METADATA_MERGED:
-          Object.assign(
-            projection,
-            this.deepMerge(
-              projection,
-              includeDetails
-                ? data.patch || {}
-                : this.compactMetadataPatch(data.patch || {})
-            )
-          );
-          break;
-        case DomainEventName.BEAD_CLAIMED:
-          Object.assign(projection, this.deepMerge(projection, {
-            status: data.stateId,
-            assigned_to: data.owner,
-            lease: data.lease,
-            leaseSessionId: data.lease ? event.sessionId : undefined,
-            restartRequested: data.restartRequested,
-            restartKind: data.restartKind,
-            restartEvent: data.restartEvent,
-            restartFromState: data.restartFromState,
-            restartTargetState: data.restartTargetState
-          }));
-          break;
-        case DomainEventName.WORKTREE_CREATED:
-        case DomainEventName.WORKTREE_REUSED:
-        case DomainEventName.WORKTREE_PROVISIONED:
-          if (data.path || data.worktreePath) projection.worktree_path = data.path || data.worktreePath;
-          break;
-        case DomainEventName.WORKTREE_REMOVED:
-          delete projection.worktree_path;
-          break;
-        case DomainEventName.TEAMMATE_SPAWNED:
-          if (data.stateId) projection.status = data.stateId;
-          if (data.worktreePath) projection.worktree_path = data.worktreePath;
-          break;
-        case DomainEventName.STATE_RUN_INITIALIZED:
-          if (this.eventAppliesToWorkflow(data, workflowVersion) && data.stateId) projection.status = data.stateId;
-          break;
-        case DomainEventName.ACTION_COMPLETED:
-          {
-            const completedAction = this.completedActionFromData(data, workflowVersion);
-            if (!completedAction) break;
-            projection.completedActionIds = [
-              ...new Set([...(projection.completedActionIds || []), completedAction])
-            ];
-          }
-          break;
-        case DomainEventName.STATE_TRANSITION_APPLIED:
-          if (this.eventAppliesToWorkflow(data, workflowVersion) && data.nextState) projection.status = data.nextState;
-          if (includeDetails && this.eventAppliesToWorkflow(data, workflowVersion) && data.handover && data.fromState) {
-              projection.handovers = {
-                ...(projection.handovers || {}),
-                [data.fromState]: this.compactProjectionHandover(data.handover)
-              };
-            }
-          if (data.transitionEvent === EventName.SUCCESS) {
-            const completedAction = this.completedActionFromData(data, workflowVersion);
-            if (completedAction) {
-              projection.completedActionIds = [
-                ...new Set([...(projection.completedActionIds || []), completedAction])
-              ];
-            }
-          }
-          projection.restartRequested = false;
-          delete projection.restartKind;
-          delete projection.restartEvent;
-          delete projection.restartFromState;
-          delete projection.restartTargetState;
-          break;
-        case DomainEventName.CONTEXT_RESTART_REQUESTED:
-        case DomainEventName.HARNESS_RESTART_REQUESTED:
-          projection.restartRequested = true;
-          projection.restartKind = event.type === DomainEventName.CONTEXT_RESTART_REQUESTED ? RestartKind.CONTEXT : RestartKind.HARNESS;
-          projection.restartEvent = data.transitionEvent;
-          projection.restartFromState = data.stateId;
-          projection.restartTargetState = data.targetState || data.stateId;
-          if (data.targetState) projection.status = data.targetState;
-          break;
-        case DomainEventName.BEAD_RELEASED:
-          delete projection.lease;
-          delete projection.leaseSessionId;
-          break;
-        case DomainEventName.BEAD_STATUS_UPDATED:
-          if (data.status) projection.status = data.status;
-          break;
-        case DomainEventName.BEAD_CLOSED:
-          projection.status = BeadStatus.COMPLETED;
-          delete projection.lease;
-          delete projection.leaseSessionId;
-          break;
-        case DomainEventName.CHECKLIST_ITEM_TICKED:
-          if (includeDetails && this.eventAppliesToWorkflow(data, workflowVersion) && typeof data.text === 'string') {
-            projection.checklists = {
-              ...(projection.checklists || {}),
-              [data.text]: { checked: true, evidence: data.evidence }
-            };
-          }
-          break;
-        case DomainEventName.CONTEXT_COMPACTION_RECORDED:
-          if (typeof data.compactionCount === 'number') projection.compactionCount = data.compactionCount;
-          break;
-      }
-    }
-
-    const stateChart = this.projectBeadStateChartFromEvents(beadId, events, workflowVersion, options);
-    const workflowScoped = !!workflowVersion?.trim();
-    if (stateChart.currentState) projection.status = stateChart.currentState;
-    if (stateChart.beadStatus) projection.status = stateChart.beadStatus;
-    if (stateChart.worktreePath) projection.worktree_path = stateChart.worktreePath;
-    if (includeDetails && this.isRecord(projection.handovers)) {
-      projection.handovers = this.compactProjectionHandovers(projection.handovers);
-    }
-    if (includeDetails && (Object.keys(stateChart.handovers).length > 0 || workflowScoped)) projection.handovers = stateChart.handovers;
-    if (includeDetails && (stateChart.completedActionIds.length > 0 || workflowScoped)) projection.completedActionIds = stateChart.completedActionIds;
-    if (stateChart.compactionCount !== undefined) projection.compactionCount = stateChart.compactionCount;
-    if (includeDetails && (Object.keys(stateChart.checkedItems).length > 0 || workflowScoped)) projection.checklists = stateChart.checkedItems;
-    if (stateChart.assignedTo) projection.assigned_to = stateChart.assignedTo;
-    if (stateChart.lease) projection.lease = stateChart.lease;
-    if (stateChart.leaseSessionId) projection.leaseSessionId = stateChart.leaseSessionId;
-    if (stateChart.restartRequested !== undefined) projection.restartRequested = stateChart.restartRequested;
-    projection.restartKind = stateChart.restartKind;
-    projection.restartEvent = stateChart.restartEvent;
-    projection.restartFromState = stateChart.restartFromState;
-    projection.restartTargetState = stateChart.restartTargetState;
-
-    if (includeDetails) {
-      const dynamicChecklists = workflowScoped ? {} : { ...(projection.dynamicChecklists || {}) };
-      for (const item of stateChart.addedChecklistItems) {
-        if (!item.text || !item.stateId || !item.actionId) continue;
-        const runKey = `${item.stateId}/${item.actionId}`;
-        const existingRun = dynamicChecklists[runKey] || {};
-        const existingItems = Array.from(
-          new Map(
-            (Array.isArray(existingRun.items) ? existingRun.items : [])
-              .filter((candidate: any) => candidate?.text)
-              .map((candidate: any) => [candidate.text, candidate])
-          ).values()
-        );
-        const existingItem = existingItems.find((candidate: any) => candidate?.text === item.text);
-        const projectedItem = {
-          text: item.text,
-          mandatory: item.mandatory,
-          type: item.type,
-          metadata: { source: item.source }
-        };
-        const items = existingItem
-          ? existingItems.map((candidate: any) => {
-              if (candidate?.text !== item.text) return candidate;
-              return {
-                ...candidate,
-                mandatory: candidate.mandatory === true || item.mandatory === true,
-                type: candidate.type || item.type,
-                metadata: {
-                  ...(candidate.metadata || {}),
-                  source: candidate.metadata?.source || item.source
-                }
-              };
-            })
-          : [...existingItems, projectedItem];
-        dynamicChecklists[runKey] = {
-          ...existingRun,
-          updatedAt: item.timestamp,
-          items
-        };
-      }
-      if (Object.keys(dynamicChecklists).length > 0 || workflowScoped) {
-        projection.dynamicChecklists = dynamicChecklists;
-      }
-    }
-
-    return projection as Partial<HarnessBeadMetadata>;
-  }
-
-  public async projectBead(beadId: string): Promise<Partial<HarnessBeadMetadata>> {
+  ): Promise<Partial<HarnessBeadMetadata>> {
     const config = await this.configLoader.load();
-    return this.projectBeadFromEvents(
+    return this.projection.projectBeadFromEvents(
       beadId,
       await this.eventsForBead(beadId),
-      config.settings.workflowVersion
+      config.settings.workflowVersion,
+      options,
+      this.advanceOutcomesFromConfig(config)
     );
   }
 
   public async projectBeads(
-    beadIds: Iterable<string>,
+    beadIds: Iterable<BeadId>,
     options: EventProjectionOptions = {}
-  ): Promise<Map<string, Partial<HarnessBeadMetadata>>> {
+  ): Promise<Map<BeadId, Partial<HarnessBeadMetadata>>> {
     const ids = [...new Set([...beadIds].filter(Boolean))];
-    const projections = new Map<string, Partial<HarnessBeadMetadata>>();
+    const projections = new Map<BeadId, Partial<HarnessBeadMetadata>>();
     if (ids.length === 0) return projections;
 
     const config = await this.configLoader.load();
+    const advanceOutcomes = this.advanceOutcomesFromConfig(config);
     const groupedEvents = await this.eventsForBeads(ids);
     for (const beadId of ids) {
       projections.set(
         beadId,
-        this.projectBeadFromEvents(beadId, groupedEvents.get(beadId) || [], config.settings.workflowVersion, options)
+        this.projection.projectBeadFromEvents(beadId, groupedEvents.get(beadId) || [], config.settings.workflowVersion, options, advanceOutcomes)
       );
     }
     return projections;

@@ -1,46 +1,50 @@
 import { Type } from "@earendil-works/pi-ai";
-import { 
-  TeammateEvent, 
-  TeammateEventType, 
-  createTeammateEventIdempotencyKey 
-} from '../core/TeammateEvents.js';
-import { Logger } from '../core/Logger.js';
-import { ApiPath, BuiltInToolName, Component, EnvVars, Defaults, EventName, HttpHeader, HttpMethod } from '../constants/index.js';
+import type { TeammateEvent } from '../core/TeammateEvents.js';
+import { postHarnessSignal, CoordinatorRejectionError } from '../core/HarnessApiClient.js';
+import { BuiltInToolName } from '../constants/domain.js';
+import type { RuntimePlugin, RuntimeTool } from '../core/RuntimeServices.js';
 
-const API_PORT = process.env[EnvVars.API_PORT] || Defaults.API_PORT;
-const API_BASE = process.env[EnvVars.API_BASE] || `http://${Defaults.API_HOST}:${API_PORT}`;
-
-async function apiRequest(path: string, method: string, body?: any) {
-  Logger.debug(Component.SIGNALING, `API Request: ${method} ${path}`, { body });
-  const response = await fetch(`${API_BASE}${path}`, {
-    method,
-    headers: { [HttpHeader.CONTENT_TYPE]: HttpHeader.APPLICATION_JSON },
-    body: body !== undefined ? JSON.stringify(body) : undefined
-  });
-  const text = await response.text();
-  if (!response.ok) {
-    Logger.error(Component.SIGNALING, `API Request failed: ${response.status}`, { path, text });
-    throw new Error(`API Error: ${response.status} ${text}`);
+/**
+ * Build a human-readable required-evidence hint for a coordinator rejection.
+ * Names the rule and, when the gate verdict is present, includes the reject message.
+ */
+function coordinatorRejectionEvidence(err: CoordinatorRejectionError): string {
+  if (err.rule === 'timedOut') {
+    return 'The coordinator gate handler timed out. Retry the signal; if the gate consistently times out, contact the platform operator.';
   }
-  if (!text || response.status === 204) return null;
-  return JSON.parse(text);
+  if (err.rule === 'blocked') {
+    const gate = err.gate as { rejectMessage?: string; failures?: unknown[] } | undefined;
+    const msg = gate?.rejectMessage;
+    return msg
+      ? `Gate blocked: ${msg}. Resolve all gate failures before retrying signal_completion.`
+      : 'The coordinator gate blocked the signal. Resolve all verifier gate failures before retrying signal_completion.';
+  }
+  return 'The coordinator response was malformed or missing the ok field. Retry the signal; if the problem persists, check coordinator health.';
 }
 
-function normalizeStatusToEventType(status: string): TeammateEventType {
-  const upper = status.toUpperCase();
-  if (upper === EventName.FAILURE) return TeammateEventType.STATE_FAILED;
-  if (upper === EventName.BLOCKED) return TeammateEventType.STATE_BLOCKED;
-  return TeammateEventType.STATE_TRANSITIONED;
-}
-
-export const signalingPlugin = {
+export const signalingPlugin: RuntimePlugin = {
   name: 'harness-signaling',
   tools: [
     {
       name: BuiltInToolName.SIGNAL_COMPLETION,
       description: 'Signal task completion or phase transition to the coordinator.',
       parameters: Type.Object({}, { additionalProperties: true }),
-      execute: async (event: TeammateEvent) => await apiRequest(ApiPath.SIGNAL, HttpMethod.POST, event)
+      execute: async (params: unknown) => {
+        try {
+          return await postHarnessSignal(params as TeammateEvent);
+        } catch (err) {
+          if (err instanceof CoordinatorRejectionError) {
+            // Coordinator explicitly rejected — return a structured diagnostic so
+            // the caller can remediate rather than receiving an opaque throw.
+            return {
+              ok: false,
+              rule: err.rule,
+              requiredEvidence: coordinatorRejectionEvidence(err)
+            };
+          }
+          throw err;
+        }
+      }
     }
-  ]
+  ] satisfies RuntimeTool[]
 };
