@@ -31,7 +31,7 @@ import type { ContractRegistrySet } from '../../../src/core/ContractRegistrySet.
 // ---------------------------------------------------------------------------
 
 /**
- * The 5 namespaced projection keys registered by the real cerdiwen extension.
+ * The 11 namespaced projection keys registered by the real cerdiwen extension.
  * Format: "<artifactId>:<name>" (matches projections.register() call keys).
  */
 export const CERDIWEN_PROJECTION_KEYS: readonly string[] = [
@@ -40,6 +40,12 @@ export const CERDIWEN_PROJECTION_KEYS: readonly string[] = [
   'requirementsAnalysis:traceability',
   'requirementsAnalysis:completenessGaps',
   'requirementsAnalysis:clarificationQuestions',
+  'planContract:writeSet',
+  'planContract:verifierObligations',
+  'planContract:riskList',
+  'requirementsAnalysis:referenceCitations',
+  'contextCompactionSummary:nextAction',
+  'contextCompactionSummary:evidenceRefs',
 ] as const;
 
 /**
@@ -99,6 +105,30 @@ const PROJECTION_DEFS: Record<string, ProjectionDef> = {
   'requirementsAnalysis:clarificationQuestions': {
     selectors: ['clarificationQuestions'],
     description: 'Clarification questions (cerdiwen requirementsAnalysis schema)',
+  },
+  'planContract:writeSet': {
+    selectors: ['writeSet'],
+    description: 'Approved write set (file paths the plan is allowed to modify)',
+  },
+  'planContract:verifierObligations': {
+    selectors: ['verifierObligations'],
+    description: 'Verifier obligations from the cerdiwen planContract artifact',
+  },
+  'planContract:riskList': {
+    selectors: ['riskList'],
+    description: 'Risk list from the cerdiwen planContract artifact',
+  },
+  'requirementsAnalysis:referenceCitations': {
+    selectors: ['referenceDocsEvidence', 'returnedRuleReferences'],
+    description: 'Reference-citation evidence from the cerdiwen requirementsAnalysis artifact',
+  },
+  'contextCompactionSummary:nextAction': {
+    selectors: ['nextActionHint', 'nextAction'],
+    description: 'Next-action hint from the cerdiwen contextCompactionSummary artifact',
+  },
+  'contextCompactionSummary:evidenceRefs': {
+    selectors: ['evidenceRefs'],
+    description: 'Evidence references from the cerdiwen contextCompactionSummary artifact',
   },
 };
 
