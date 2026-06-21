@@ -1,0 +1,22 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/main.ts",
+    "src/contract.type-tests.ts",
+    "src/core/branded_ids.type-tests.ts",
+    "src/tools/trash_cli.ts",
+    "src/tools/run_checks_cli.ts",
+    "scripts/e2e/*.mjs",
+    "tests/**/*.test.ts",
+    "tests/fixtures/coordinator-gate/verify-extension.ts",
+    "tests/fixtures/cap-guardrails/project-tools/cleanTool.ts"
+  ],
+  "ignoreDependencies": [
+    "@earendil-works/pi-agent-core"
+  ],
+  "ignoreBinaries": [
+    "bd",
+    "security",
+    "tmux"
+  ]
+}
