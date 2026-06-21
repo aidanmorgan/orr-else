@@ -101,3 +101,23 @@ describe('dead-code gate (amq0.18 scope: files + dependencies + devDependencies)
     ).toHaveLength(0);
   });
 });
+
+// ── manifest cleanliness: removed deps must not linger in package.json ───────
+
+describe('manifest cleanliness: removed dependencies must not appear in package.json', () => {
+  function readPkg(): Record<string, unknown> {
+    return JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8')) as Record<string, unknown>;
+  }
+
+  it('xstate is absent from dependencies (was removed; dist-grep alone misses zombie manifest entries)', () => {
+    // The dist-grep cerdiwen acceptance command (grep "from xstate") gives a false-positive
+    // PASS when xstate remains in package.json dependencies/bundleDependencies but is not
+    // statically imported. This assertion directly checks the manifest so a zombie entry
+    // cannot slip through.
+    const pkg = readPkg();
+    const deps = Object.keys((pkg['dependencies'] ?? {}) as Record<string, string>);
+    const bundled = ((pkg['bundledDependencies'] ?? pkg['bundleDependencies'] ?? []) as string[]);
+    expect(deps, 'xstate must not appear in dependencies').not.toContain('xstate');
+    expect(bundled, 'xstate must not appear in bundleDependencies').not.toContain('xstate');
+  });
+});
