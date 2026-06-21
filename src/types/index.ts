@@ -1,4 +1,5 @@
-import { BeadStatus, EventName, RestartKind, TeammateEventType } from '../constants/domain.js';
+import type { BeadStatus, EventName, RestartKind} from '../constants/domain.js';
+import { TeammateEventType } from '../constants/domain.js';
 import type { BeadId } from './ids.js';
 
 export type {

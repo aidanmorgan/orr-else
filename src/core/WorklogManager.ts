@@ -1,8 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { BeadId } from '../types/index.js';
+import type { BeadId } from '../types/index.js';
 import { Logger, type LoggerPort } from './Logger.js'
-import { EventStore } from './EventStore.js';
+import type { EventStore } from './EventStore.js';
 import { resolveProjectFrom } from './Paths.js';
 import { DomainEventName } from '../constants/domain.js';
 import { Component, OperationalLogPath } from '../constants/infra.js';

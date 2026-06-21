@@ -160,7 +160,7 @@ export class ContractRegistrySet {
 export function buildRegistryPort<Fn>(label: string): RegistryPort<Fn> {
   const entries = new Map<string, Fn>();
   let logger: { warn(msg: string): void } = {
-    warn(msg: string) { console.warn(msg); } // eslint-disable-line no-console
+    warn(msg: string) { console.warn(msg); }  
   };
 
   const port: RegistryPort<Fn> = {

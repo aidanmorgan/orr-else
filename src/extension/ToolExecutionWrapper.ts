@@ -553,7 +553,7 @@ export function wrapPluginTool(
       // Reset each iteration of the retry loop alongside currentInvocationId.
       let capturedOutputFile: string | undefined;
 
-      // eslint-disable-next-line no-constant-condition
+       
       while (true) {
         // Rebuild tracedExecute each attempt so span attributes and all closures
         // capture the current toolInvocationId (pi-experiment-t6gw retry loop).

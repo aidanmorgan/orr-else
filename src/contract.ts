@@ -212,7 +212,7 @@ export interface ContractLogger {
 
 const defaultLogger: ContractLogger = {
   warn(message: string): void {
-    // eslint-disable-next-line no-console
+     
     console.warn(message);
   }
 };

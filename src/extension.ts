@@ -45,9 +45,11 @@ import { resolveProviderName } from './core/ConfigLoader.js';
 import { SignalingServer, type SignalAck } from './core/SignalingServer.js';
 import { loadCoordinatorWorkerExtensions } from './core/CoordinatorExtensionLoader.js';
 import { evaluateCoordinatorGate, validateRequiredToolVerifiers } from './core/CoordinatorVerifierGate.js';
-import { Bead, BeadId, asBeadId, asStateId, asWorkerId, asActionId } from './types/index.js';
+import type { Bead, BeadId} from './types/index.js';
+import { asBeadId, asStateId, asWorkerId, asActionId } from './types/index.js';
+import type {
+  TeammateEvent} from './core/TeammateEvents.js';
 import {
-  TeammateEvent,
   createTeammateEventIdempotencyKey,
   decideTeammateEventProcessing,
   findAppliedTeammateSignal,
@@ -60,14 +62,16 @@ import { buildTurnUsageRecord } from './core/TokenUsage.js';
 import { registerClaudeCodeLiveLogin } from './plugins/claudeCodeAuth.js';
 import { postHarnessSignal } from './core/HarnessApiClient.js';
 import { Logger } from './core/Logger.js';
-import { Observability, type SpanAttributes, type SpanContext } from './core/Observability.js';
+import type { Observability} from './core/Observability.js';
+import { type SpanAttributes, type SpanContext } from './core/Observability.js';
 // SpanStatusValue, SpanCompletion moved to ./extension/ToolExecutionWrapper.ts
 import type { ChecklistItem } from './core/ProtocolParser.js';
 import { deriveChecklistItems, mergeChecklistItems, missingMandatoryChecklistItems, resolveChecklistTickText } from './core/ChecklistRequirements.js';
 import { ProgressManager } from './core/ProgressManager.js';
 import { WorklogManager } from './core/WorklogManager.js';
 import type { DomainEvent } from './core/EventStore.js';
-import { SDLCState, TeammateAction, RequiredTool } from './core/domain/StateModels.js';
+import type { SDLCState} from './core/domain/StateModels.js';
+import { TeammateAction, RequiredTool } from './core/domain/StateModels.js';
 import { ActionCompletionKey, ActionContextMode, ActionRunContext, ActionType, App, BeadStatus, BuiltInToolName, ChecklistItemType, CliOption, DomainEventName, EventName, ExtensionCommandAction, LLMProviderName, PluginToolName, ProjectToolType, RestartKind, ReviewArtifactKind, ReviewArtifactStore, TeammateEventDecisionAction, TeammateEventType, ToolEvidenceSource, ToolResultStatus } from './constants/domain.js';
 // ToolValidationCondition moved to ./extension/ToolExecutionWrapper.ts
 // ToolDefaults moved to ./extension/ToolExecutionWrapper.ts
@@ -91,7 +95,8 @@ import { resolvePromptProvenance, detectStaleProvenanceEntries, computeCurrentSt
 import { admitPiBasePrompt, PiBasePromptRuleCode } from './core/PiBasePromptAdmission.js';
 import { computePromptSizing, evaluatePromptBudgetAdmission } from './core/PromptBudgetAdmission.js';
 // evaluateToolPayloadBudget moved to ./extension/ToolExecutionWrapper.ts
-import { RuntimeBudgetTracker, createRuntimeBudgetTracker, resolveRuntimeBudgetPolicy } from './core/RuntimeBudgetTracker.js';
+import type { RuntimeBudgetTracker} from './core/RuntimeBudgetTracker.js';
+import { createRuntimeBudgetTracker, resolveRuntimeBudgetPolicy } from './core/RuntimeBudgetTracker.js';
 import { LoopDetector } from './core/LoopDetector.js';
 import { computeRequestSizing } from './core/ProviderBudgetPreflight.js';
 import { systemClock } from './core/Clock.js';

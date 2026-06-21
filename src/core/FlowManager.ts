@@ -1,8 +1,8 @@
-import { SDLCState } from "./domain/StateModels.js";
-import { Bead } from "../types/index.js";
+import type { SDLCState } from "./domain/StateModels.js";
+import type { Bead } from "../types/index.js";
 import { BeadStatus, EventName, RestartKind } from '../constants/domain.js';
 import { HarnessConfig, type ResolvedHarnessConfig } from "./ConfigLoader.js";
-import { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // ── Typed fail-closed outcome model (1elr.2) ─────────────────────────────────
 

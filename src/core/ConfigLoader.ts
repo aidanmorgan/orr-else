@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { ResolvedLLMConfig, HarnessConfig, type ResolvedHarnessConfig, type RawHarnessConfig } from './domain/StateModels.js';
+import type { ResolvedLLMConfig, HarnessConfig} from './domain/StateModels.js';
+import { type ResolvedHarnessConfig, type RawHarnessConfig } from './domain/StateModels.js';
 import { resolveProjectFrom } from './Paths.js';
 import { Logger, type LoggerPort } from './Logger.js'
 import { getPackagedSchemaPath } from './SchemaRegistry.js';

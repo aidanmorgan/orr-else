@@ -30,8 +30,8 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from '@earendil-works/pi-ai';
 import type { ToolSurfaceCatalog } from '../../core/ToolSurfaceCatalog.js';
-import { EventStore } from '../../core/EventStore.js';
-import { ToolCallPathFactory } from '../../core/ToolCallPathFactory.js';
+import type { EventStore } from '../../core/EventStore.js';
+import type { ToolCallPathFactory } from '../../core/ToolCallPathFactory.js';
 import type { RuntimeEnvironment } from '../../core/RuntimeEnvironment.js';
 import type { ResolvedHarnessConfig } from '../../core/ConfigLoader.js';
 import { ProjectToolType } from '../../constants/domain.js';

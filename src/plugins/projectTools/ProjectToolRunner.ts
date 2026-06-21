@@ -27,8 +27,8 @@
  */
 
 import { mkdir } from 'fs/promises';
-import { EventStore } from '../../core/EventStore.js';
-import { ToolCallPathFactory } from '../../core/ToolCallPathFactory.js';
+import type { EventStore } from '../../core/EventStore.js';
+import type { ToolCallPathFactory } from '../../core/ToolCallPathFactory.js';
 import type { RuntimeEnvironment } from '../../core/RuntimeEnvironment.js';
 import { DomainEventName, ProjectToolType, ToolResultStatus } from '../../constants/domain.js';
 import { ProjectToolDefaults } from '../../constants/infra.js';

@@ -1,5 +1,5 @@
-import { ChecklistItem } from '../ProtocolParser.js';
-import { ActionContextMode, ActionRunContext, ActionType, CwdMode, ProjectToolType, StateContextPolicy, ThinkingLevel, ToolValidationCondition } from '../../constants/domain.js';
+import type { ChecklistItem } from '../ProtocolParser.js';
+import type { ActionContextMode, ActionRunContext, ActionType, CwdMode, ProjectToolType, StateContextPolicy, ThinkingLevel, ToolValidationCondition } from '../../constants/domain.js';
 import type { ProjectToolBuiltinRootKind } from '../../constants/domain.js';
 import type { RtkCancellationPolicy, RtkIdempotencyClass } from '../RtkContract.js';
 

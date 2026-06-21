@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'node:crypto';
 import { Logger, type LoggerPort } from './Logger.js'
-import { JsonlEventLog } from './JsonlEventLog.js';
+import type { JsonlEventLog } from './JsonlEventLog.js';
 import { Component, EventStoreDefaults } from '../constants/infra.js';
 import { systemClock, type Clock } from './Clock.js';
 import { systemUniqueId, type UniqueId } from './UniqueId.js';

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { BeadId, WorkerId, StateId } from '../types/ids.js';
-import { DomainEventName, EventName, TeammateEventDecisionAction, TeammateEventType } from '../constants/domain.js';
+import type { BeadId, WorkerId, StateId } from '../types/ids.js';
+import type { EventName} from '../constants/domain.js';
+import { DomainEventName, TeammateEventDecisionAction, TeammateEventType } from '../constants/domain.js';
 import { EventProjectionDefaults } from '../constants/infra.js';
 import { validateHandoffPayload, HandoffSchemaId } from './HandoffSchemas.js';
 

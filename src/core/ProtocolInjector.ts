@@ -1,4 +1,4 @@
-import { HarnessConfig, SDLCState } from './domain/StateModels.js';
+import type { HarnessConfig, SDLCState } from './domain/StateModels.js';
 import { BuiltInToolName, PluginToolName, ProjectToolType } from '../constants/domain.js';
 import { NativePiToolName, NativeReadPolicyDefaults, OperationalArtifactPath, OperationalLogPath } from '../constants/infra.js';
 

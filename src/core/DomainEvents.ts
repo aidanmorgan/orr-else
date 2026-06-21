@@ -1,4 +1,4 @@
-import { EventStore } from './EventStore.js';
+import type { EventStore } from './EventStore.js';
 import { Logger, type LoggerPort } from './Logger.js'
 import { DomainEventName } from '../constants/domain.js';
 import { Component } from '../constants/infra.js';

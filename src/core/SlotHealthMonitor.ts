@@ -13,13 +13,14 @@
 
 import { asBeadId } from '../types/index.js';
 import { Logger, type LoggerPort } from './Logger.js'
-import { SignalingServer } from './SignalingServer.js';
+import type { SignalingServer } from './SignalingServer.js';
 import { BeadStatus, DomainEventName, EventName, PluginToolName, QuarantineReason, TERMINAL_BEAD_STATUSES, TeammateEventType } from '../constants/domain.js';
 import { AgentFailureSummary, Component, SupervisorDefaults } from '../constants/infra.js';
 import { detectFinalBlockedState, ScanCategory } from './PaneTranscriptScanner.js';
 import { deriveRestartId } from './RestartCorrelation.js';
+import type {
+  routeFailure} from './FailureTaxonomy.js';
 import {
-  routeFailure,
   compactDescriptor,
   FailureClass,
   LifecyclePhase,

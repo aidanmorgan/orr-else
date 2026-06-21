@@ -12,7 +12,8 @@ import { createHash } from 'node:crypto';
 import type { HarnessConfig, ResolvedHarnessConfig } from '../core/ConfigLoader.js';
 import type { ChecklistItem } from '../core/ProtocolParser.js';
 import type { Bead } from '../types/index.js';
-import { SDLCState, TeammateAction, type StateContextPolicyConfig } from '../core/domain/StateModels.js';
+import type { SDLCState, TeammateAction} from '../core/domain/StateModels.js';
+import { type StateContextPolicyConfig } from '../core/domain/StateModels.js';
 import { outcomeCategory } from '../core/FlowManager.js';
 import { ActionCompletionKey, ActionContextMode, ActionRunContext, ActionType, BeadStatus, StateContextPolicy, TeammateEventType } from '../constants/domain.js';
 

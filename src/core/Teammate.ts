@@ -1,13 +1,14 @@
-import { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { BeadId, WorkerId, StateId, ActionId } from '../types/index.js';
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { BeadId, WorkerId, StateId, ActionId } from '../types/index.js';
 import { Logger, type LoggerPort } from './Logger.js'
-import { Observability } from './Observability.js';
-import { EventStore } from './EventStore.js';
+import type { Observability } from './Observability.js';
+import type { EventStore } from './EventStore.js';
 import { postHarnessSignal } from './HarnessApiClient.js';
 import { BuiltInToolName, DomainEventName, EventName, PluginToolName, TeammateEventType } from '../constants/domain.js';
 import { Component, PiEventName, WorkerDefaults } from '../constants/infra.js';
-import { FlowManager } from './FlowManager.js';
-import { ConfigLoader, type HarnessConfig } from './ConfigLoader.js';
+import type { FlowManager } from './FlowManager.js';
+import type { ConfigLoader} from './ConfigLoader.js';
+import { type HarnessConfig } from './ConfigLoader.js';
 import { createTeammateEventIdempotencyKey, type ContextRestartRequestedEvent } from './TeammateEvents.js';
 import { getConfiguredPiToolNames } from './WorkerResourceResolver.js';
 import { resolveActiveToolSet } from './ActiveToolSetResolver.js';

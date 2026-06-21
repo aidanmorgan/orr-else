@@ -399,8 +399,11 @@ function isStageEnabled(descriptor: PipelineStageDescriptor, config: HarnessConf
       if (policies.has('COORDINATOR_VERIFIER_GATE') && hasVerifiers(config)) return true;
       return false;
 
-    default:
-      // Non-optional stages always pass through; optional stages not handled above default to disabled.
+    case PipelineStage.STARTUP_PREFLIGHT:
+    case PipelineStage.TOOL_CALL_ADMISSION:
+    case PipelineStage.TOOL_RESULT_REDUCTION:
+    case PipelineStage.TRANSITION_ADMISSION:
+      // Non-optional stages always pass through; they are not guarded by config checks.
       return false;
   }
 }

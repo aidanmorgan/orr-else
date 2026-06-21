@@ -31,8 +31,11 @@
     "prepare": "npm run build",
     "start": "node dist/bin/init.js",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.tests.json",
-    "dead-code": "knip --include files,dependencies,devDependencies,binaries --no-progress"
+    "typecheck": "tsc -p tsconfig.strict.json --noEmit",
+    "lint": "eslint src --max-warnings 321",
+    "dead-code": "knip --include files,dependencies,devDependencies,binaries --no-progress",
+    "architecture": "vitest run tests/architecture_gates.test.ts",
+    "check": "npm run typecheck && npm run lint && npm run dead-code && npm run architecture && npm test"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
@@ -51,6 +54,7 @@
     "@earendil-works/pi-agent-core": "^0.74.0",
     "@earendil-works/pi-ai": "^0.74.0",
     "@earendil-works/pi-coding-agent": "^0.74.0",
+    "@eslint/js": "^9.28.0",
     "@types/express": "^5.0.6",
     "@types/lodash.mergewith": "^4.6.9",
     "@types/ndjson": "^2.0.4",
@@ -59,8 +63,11 @@
     "@types/shell-quote": "^1.7.5",
     "@types/yaml": "^1.9.6",
     "@vitest/coverage-v8": "^4.1.5",
+    "eslint": "^9.28.0",
     "knip": "^6.17.1",
+    "madge": "^8.0.0",
     "typescript": "^6.0.3",
+    "typescript-eslint": "^8.34.0",
     "winston-transport": "^4.9.0",
     "vitest": "^4.1.5"
   },
