@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { v7 as uuidv7 } from 'uuid';
 import { resolveProjectFrom } from './Paths.js';
-import { ConfigLoader } from './ConfigLoader.js';
+import type { ConfigLoader } from './ConfigLoader.js';
 import { Logger, type LoggerPort } from './Logger.js'
 import { JsonlEventLog } from './JsonlEventLog.js';
 import { nodeRuntimeEnvironment, type RuntimeEnvironment } from './RuntimeEnvironment.js';

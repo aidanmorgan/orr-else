@@ -475,4 +475,116 @@ tools:
     expect(recordedPath).toMatch(/quality-checker-result\.json$/);
     expect(fs.existsSync(recordedPath)).toBe(true);
   });
+
+  // ── 6q0y.13: project-tool owningFile accepted when evidenceHandle is validated ──
+  //
+  // LOAD-BEARING: proves that a tsProjectTool-style tool emitting a ToolEvidenceHandle
+  // with rtkSummary.owningFile pointing to the project-tool TS file (not src/tools/...)
+  // is correctly admitted by executeConfiguredProjectTool. The project-tool file must
+  // exist at .pi/project-tools/<toolName>.ts and the owningFile must end with <toolName>.ts.
+  // Removing the 6q0y.13 project-tool owningFile branch in validateRtkSummary would cause
+  // the canonical validation to reject this handle (EVIDENCE_HANDLE_INVALID).
+
+  it('6q0y.13: tsProjectTool with project-tool owningFile (not src/tools/) is admitted by executeConfiguredProjectTool', async () => {
+    const toolName = 'quality_checker';
+    const piDir = path.join(tempRoot, '.pi', 'project-tools');
+    fs.mkdirSync(piDir, { recursive: true });
+    const toolScriptPath = path.join(piDir, `${toolName}.ts`);
+    const projectToolRelPath = `.pi/project-tools/${toolName}.ts`;
+
+    // Write the project-tool TypeScript script. It emits a ToolEvidenceHandle with
+    // rtkSummary.owningFile = '.pi/project-tools/quality_checker.ts' (project-tool path).
+    fs.writeFileSync(toolScriptPath, `
+const fs = require('fs');
+const path = require('path');
+const outputDir = process.env['PI_TOOL_OUTPUT_DIR'];
+const outputRoot = path.join(process.env['PI_PROJECT_ROOT'], '.pi/tool-output');
+const artifactPath = path.join(outputDir, 'quality-report-6q0y13.json');
+fs.writeFileSync(artifactPath, JSON.stringify({ ok: true, bead: '6q0y13' }));
+const handle = {
+  schemaVersion: '${TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION}',
+  toolName: '${toolName}',
+  invocationId: 'inv-6q0y13-project-tool-001',
+  runStatus: 'PASSED',
+  semanticArtifactPath: artifactPath,
+  semanticArtifactBytes: fs.statSync(artifactPath).size,
+  semanticArtifactSha256: 'sha256:' + 'f'.repeat(64),
+  toolOutputRoot: outputRoot,
+  summaryMode: 'summary',
+  rtkSummary: {
+    schemaTypeName: 'QualityCheckerRtkSummary',
+    owningFile: '${projectToolRelPath}',
+    summarySchemaVersion: '1.0.0',
+    schemaHash: 'sha256:' + 'e'.repeat(64),
+    deterministicSummaryVersion: '1.0.0',
+    inputArtifactSchemaId: 'quality-checker-result',
+    inputArtifactSchemaVersion: '1.0.0',
+    maximumCounts: { checks: 100 },
+    omissionSemantics: 'checks beyond maximumCounts.checks are omitted',
+    summary: { ok: true, bead: '6q0y13' },
+  },
+  admittedHarnessFingerprint: 'sha256:6q0y13-project-tool-test',
+  admittedExecutionBoundary: 'bead:bd-6q0y11/state:Planning/action:a1',
+};
+process.stdout.write(JSON.stringify({ evidenceHandle: handle, status: 'PASSED' }));
+`);
+
+    // Update harness.yaml to declare quality_checker as a tsProjectTool.
+    fs.writeFileSync(path.join(tempRoot, 'harness.yaml'), `
+settings:
+  startState: Planning
+  eventStore:
+    enabled: true
+  worktreePolicy:
+    default: always
+statechart:
+  terminalStates: [completed]
+  advanceOutcomes: [SUCCESS]
+  failedOutcomes: [FAILURE]
+  blockedOutcomes: [BLOCKED]
+states:
+  Planning:
+    identity: { role: "Planner", expertise: "Planning", constraints: [] }
+    baseInstructions: "Plan"
+    actions:
+      - id: a1
+        type: prompt
+    transitions: { SUCCESS: "completed", FAILURE: "Planning" }
+tools:
+  - name: ${toolName}
+    type: tsProjectTool
+`);
+
+    configLoader.reset();
+    const config = configLoader.load();
+    const expandedTool = (config.tools || []).find(t => t.name === toolName);
+    expect(expandedTool).toBeDefined();
+
+    const result = await executeConfiguredProjectTool(
+      eventStore, toolCallPathFactory, expandedTool!,
+      { beadId: 'bd-6q0y11', stateId: 'Planning', actionId: 'a1' },
+      {} as any, undefined, new Map()
+    );
+
+    // The tool PASSES — project-tool owningFile is admitted (6q0y.13).
+    expect(result.status).toBe(ToolResultStatus.PASSED);
+    // No canonical evidence errors: the project-tool owningFile was accepted.
+    expect((result as any).canonicalEvidenceErrors).toBeUndefined();
+
+    const events = await eventStore.eventsForBead('bd-6q0y11');
+    const succeeded = events.find(
+      e => e.type === DomainEventName.PROJECT_TOOL_SUCCEEDED && e.data?.tool === toolName
+    );
+    expect(succeeded).toBeDefined();
+    const recordedPath = succeeded!.data!.semanticArtifactPath as string;
+    expect(typeof recordedPath).toBe('string');
+    expect(recordedPath).toMatch(/quality-report-6q0y13\.json$/);
+    expect(fs.existsSync(recordedPath)).toBe(true);
+
+    // Verify the evidenceHandle on the event has the project-tool owningFile.
+    const handle = succeeded!.data!.evidenceHandle as Record<string, unknown>;
+    expect(handle).toBeDefined();
+    const rtkSummary = handle['rtkSummary'] as Record<string, unknown>;
+    expect(rtkSummary?.['owningFile']).toBe(projectToolRelPath);
+  });
 });

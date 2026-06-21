@@ -1,6 +1,6 @@
 import { Type } from "@earendil-works/pi-ai";
 import { NativeMailbox } from '../core/Mailbox.js';
-import { EventStore } from '../core/EventStore.js';
+import type { EventStore } from '../core/EventStore.js';
 import { MailboxMessageType, PluginToolName } from '../constants/domain.js';
 import { EnvVars, MailboxDefaults } from '../constants/infra.js';
 import { nodeRuntimeEnvironment, type RuntimeEnvironment } from '../core/RuntimeEnvironment.js';

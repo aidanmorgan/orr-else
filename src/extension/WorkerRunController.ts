@@ -12,7 +12,12 @@
 import type { ResolvedHarnessConfig } from '../core/ConfigLoader.js';
 import type { DomainEvent } from '../core/EventStore.js';
 import type { Observability } from '../core/Observability.js';
-import type { RuntimeServices } from '../core/RuntimeServices.js';
+import type { RuntimeServices, ProjectToolBackpressure } from '../core/RuntimeServices.js';
+import type { ConfigLoader } from '../core/ConfigLoader.js';
+import type { EventStore } from '../core/EventStore.js';
+import type { LoggerPort } from '../core/Logger.js';
+import type { ToolCallPathFactory } from '../core/ToolCallPathFactory.js';
+import type { ArtifactPaths } from '../core/ArtifactPaths.js';
 import { asStateId, asActionId, asBeadId, asToolName } from '../types/ids.js';
 import { Logger } from '../core/Logger.js';
 import { missingMandatoryChecklistItems } from '../core/ChecklistRequirements.js';
@@ -30,6 +35,24 @@ import {
 } from '../core/VerifierGate.js';
 import type { ActiveRun } from './SessionTypes.js';
 import { RequiredToolAuditState } from '../core/vocabulary.js';
+
+// ── Narrow dependency surface for worker-run lifecycle functions ─────────────
+//
+// initializeWorkerRun and runParentSequenceActionsBeforeActive receive this
+// instead of the broad RuntimeServices bag so the architecture gate can verify
+// they stay narrowly focused (pi-experiment-amq0.6).
+//
+// RuntimeServices['plugins'] is a narrow projection and acceptable here.
+export interface WorkerRunDeps {
+  configLoader: ConfigLoader;
+  eventStore: EventStore;
+  toolCallPathFactory: ToolCallPathFactory;
+  projectRoot: string;
+  logger: LoggerPort;
+  artifactPaths: ArtifactPaths;
+  projectToolBackpressure: ProjectToolBackpressure;
+  plugins: RuntimeServices['plugins'];
+}
 
 // 0yt5.33: resultIndicatesSuccess / resultIndicatesFailure are NO LONGER imported
 // here. The pre_signal_audit + evaluateGateReadiness required-tool readiness
@@ -62,7 +85,7 @@ export function terminalFailureLimitDataFromResult(result: unknown): Record<stri
   };
 }
 
-export function scanTerminalFailureLimit(run: ActiveRun, services: RuntimeServices): Promise<DomainEvent | undefined> {
+export function scanTerminalFailureLimit(run: ActiveRun, services: Pick<RuntimeServices, 'eventStore'>): Promise<DomainEvent | undefined> {
   return services.eventStore.latestProjectToolFailureLimitEvent(run.beadId, {
     stateId: asStateId(run.stateId),
     actionId: asActionId(run.action.id),
@@ -70,7 +93,7 @@ export function scanTerminalFailureLimit(run: ActiveRun, services: RuntimeServic
   });
 }
 
-export function preloadTerminalFailureLimit(run: ActiveRun, services: RuntimeServices): void {
+export function preloadTerminalFailureLimit(run: ActiveRun, services: Pick<RuntimeServices, 'eventStore'>): void {
   if (run.terminalFailureLimitScanned || run.terminalFailureLimitScan) return;
   run.terminalFailureLimitScan = scanTerminalFailureLimit(run, services)
     .then(event => {
@@ -361,7 +384,8 @@ async function auditRequiredToolsArtifactPresence(
     stateId: asStateId(activeRun.stateId),
     actionId: asActionId(actionId),
     writeSet,
-    artifacts
+    artifacts,
+    projectRoot: services.projectRoot
   };
 
   const gate = await runVerifierGate(ctx, toolNames, services.eventStore);

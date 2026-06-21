@@ -1,6 +1,6 @@
-import { Bead } from '../types/index.js';
-import { ConfigLoader } from './ConfigLoader.js';
-import { FlowManager } from './FlowManager.js';
+import type { Bead } from '../types/index.js';
+import type { ConfigLoader } from './ConfigLoader.js';
+import type { FlowManager } from './FlowManager.js';
 import { Logger, type LoggerPort } from './Logger.js'
 import { App, BeadStatus } from '../constants/domain.js';
 import { Component, SchedulerDefaults } from '../constants/infra.js';

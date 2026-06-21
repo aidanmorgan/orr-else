@@ -45,9 +45,11 @@ import { resolveProviderName } from './core/ConfigLoader.js';
 import { SignalingServer, type SignalAck } from './core/SignalingServer.js';
 import { loadCoordinatorWorkerExtensions } from './core/CoordinatorExtensionLoader.js';
 import { evaluateCoordinatorGate, validateRequiredToolVerifiers } from './core/CoordinatorVerifierGate.js';
-import { Bead, BeadId, asBeadId, asStateId, asWorkerId, asActionId } from './types/index.js';
+import type { Bead, BeadId} from './types/index.js';
+import { asBeadId, asStateId, asWorkerId, asActionId } from './types/index.js';
+import type {
+  TeammateEvent} from './core/TeammateEvents.js';
 import {
-  TeammateEvent,
   createTeammateEventIdempotencyKey,
   decideTeammateEventProcessing,
   findAppliedTeammateSignal,
@@ -60,14 +62,16 @@ import { buildTurnUsageRecord } from './core/TokenUsage.js';
 import { registerClaudeCodeLiveLogin } from './plugins/claudeCodeAuth.js';
 import { postHarnessSignal } from './core/HarnessApiClient.js';
 import { Logger } from './core/Logger.js';
-import { Observability, type SpanAttributes, type SpanContext } from './core/Observability.js';
+import type { Observability} from './core/Observability.js';
+import { type SpanAttributes, type SpanContext } from './core/Observability.js';
 // SpanStatusValue, SpanCompletion moved to ./extension/ToolExecutionWrapper.ts
 import type { ChecklistItem } from './core/ProtocolParser.js';
 import { deriveChecklistItems, mergeChecklistItems, missingMandatoryChecklistItems, resolveChecklistTickText } from './core/ChecklistRequirements.js';
 import { ProgressManager } from './core/ProgressManager.js';
 import { WorklogManager } from './core/WorklogManager.js';
 import type { DomainEvent } from './core/EventStore.js';
-import { SDLCState, TeammateAction, RequiredTool } from './core/domain/StateModels.js';
+import type { SDLCState} from './core/domain/StateModels.js';
+import { TeammateAction, RequiredTool } from './core/domain/StateModels.js';
 import { ActionCompletionKey, ActionContextMode, ActionRunContext, ActionType, App, BeadStatus, BuiltInToolName, ChecklistItemType, CliOption, DomainEventName, EventName, ExtensionCommandAction, LLMProviderName, PluginToolName, ProjectToolType, RestartKind, ReviewArtifactKind, ReviewArtifactStore, TeammateEventDecisionAction, TeammateEventType, ToolEvidenceSource, ToolResultStatus } from './constants/domain.js';
 // ToolValidationCondition moved to ./extension/ToolExecutionWrapper.ts
 // ToolDefaults moved to ./extension/ToolExecutionWrapper.ts
@@ -84,14 +88,22 @@ import { Teammate, type WorkerContext } from './core/Teammate.js';
 // resolveActiveToolSet moved to ./extension/WorkerContextResolver.ts
 import { nodeRuntimeEnvironment } from './core/RuntimeEnvironment.js';
 import { getConfiguredPiToolNames, getObservedPiToolNames, resolvePiSkillPaths, resolvePiSkillPathsForState } from './core/WorkerResourceResolver.js';
-import { buildToolSurfaceCatalog, assertCatalogValid, type ToolSurfaceCatalog } from './core/ToolSurfaceCatalog.js';
+import { buildToolSurfaceCatalog, assertCatalogValid, assertRegistrationManifestValid, assertManifestIdempotency, assertToolSchemaContractsValid, ToolSurfaceCatalog } from './core/ToolSurfaceCatalog.js';
+import type { HostSurface } from './core/ToolSurfaceCatalog.js';
+import { schemaRegistry, REQUIRED_BOUNDARY_IDS, TOOL_SCHEMA_BOUNDARY_IDS, assertSchemaRegistryValid } from './core/SchemaRegistry.js';
+// dsm2.2: import owning modules so canonical schema ids are registered before startup lint.
+import './core/ToolEvidenceHandle.js';
+import './plugins/projectTools/ProjectToolRegistrar.js';
+import { HANDOFF_BOUNDARY_IDS } from './core/HandoffSchemas.js';
+import { PI_HOST_BOUNDARY_IDS } from './core/PiHostInventory.js';
 import { resolvePromptProvenance, detectStaleProvenanceEntries, computeCurrentStateConfigHash, type PromptProvenanceEntry } from './core/PromptProvenanceService.js';
 // resolvePiSkillPathsForState moved to ./extension/WorkerContextResolver.ts
 // digestStableBlock / StableBootstrapInputs moved to ./extension/WorkerContextResolver.ts
 import { admitPiBasePrompt, PiBasePromptRuleCode } from './core/PiBasePromptAdmission.js';
 import { computePromptSizing, evaluatePromptBudgetAdmission } from './core/PromptBudgetAdmission.js';
 // evaluateToolPayloadBudget moved to ./extension/ToolExecutionWrapper.ts
-import { RuntimeBudgetTracker, createRuntimeBudgetTracker, resolveRuntimeBudgetPolicy } from './core/RuntimeBudgetTracker.js';
+import type { RuntimeBudgetTracker} from './core/RuntimeBudgetTracker.js';
+import { createRuntimeBudgetTracker, resolveRuntimeBudgetPolicy } from './core/RuntimeBudgetTracker.js';
 import { LoopDetector } from './core/LoopDetector.js';
 import { computeRequestSizing } from './core/ProviderBudgetPreflight.js';
 import { systemClock } from './core/Clock.js';
@@ -186,7 +198,8 @@ import {
   type GateReadiness,
   type RequiredToolAuditEntry,
   type TerminalFailureLimitAudit,
-  type TerminalFailureLimitContext
+  type TerminalFailureLimitContext,
+  type WorkerRunDeps
 } from './extension/WorkerRunController.js';
 import {
   actionRunContext,
@@ -213,6 +226,7 @@ import {
   transition,
   type LifecycleMachineState,
 } from './core/PiLifecycleStateMachine.js';
+import { buildPipelineManifest } from './core/HarnessPipeline.js';
 
 /**
  * Orr Else Extension
@@ -682,7 +696,7 @@ function normalizeChecklistItem(raw: Record<string, unknown>): ChecklistItem | n
 // nextSequencedAction, appendCompletedActionId, dynamicChecklistItemsForRun
 // are imported from ./extension/CoordinatorController.js
 
-async function addChecklistItem(rawItem: Record<string, unknown>, source: string, services: RuntimeServices, session: ExtensionSession): Promise<Record<string, unknown>> {
+async function addChecklistItem(rawItem: Record<string, unknown>, source: string, services: WorkerRunDeps, session: ExtensionSession): Promise<Record<string, unknown>> {
   const operation = session.checklistMutationQueue.then(
     () => addChecklistItemInner(rawItem, source, services, session),
     () => addChecklistItemInner(rawItem, source, services, session)
@@ -691,7 +705,7 @@ async function addChecklistItem(rawItem: Record<string, unknown>, source: string
   return operation;
 }
 
-async function addChecklistItemInner(rawItem: Record<string, unknown>, source: string, services: RuntimeServices, session: ExtensionSession): Promise<Record<string, unknown>> {
+async function addChecklistItemInner(rawItem: Record<string, unknown>, source: string, services: WorkerRunDeps, session: ExtensionSession): Promise<Record<string, unknown>> {
   const activeRun = session.activeRun;
   if (!activeRun) return { status: ToolResultStatus.REJECTED, message: 'No active run.' };
 
@@ -851,7 +865,7 @@ async function executeFrameworkToolCall(
   toolCall: { tool: string; arguments?: Record<string, unknown> },
   source: string,
   runtimeObservability: Observability,
-  services: RuntimeServices,
+  services: WorkerRunDeps,
   session: ExtensionSession
 ): Promise<Record<string, unknown>> {
   if (toolCall.tool !== BuiltInToolName.ADD_CHECKLIST_ITEM) {
@@ -869,7 +883,7 @@ async function runParentSequenceActionsBeforeActive(
   config: HarnessConfig,
   ctx: ExtensionContext,
   runtimeObservability: Observability,
-  services: RuntimeServices,
+  services: WorkerRunDeps,
   session: ExtensionSession
 ): Promise<void> {
   const run = session.activeRun;
@@ -986,7 +1000,7 @@ function seedCompletedActionToolEvidence(
   }
 }
 
-async function initializeWorkerRun(runtimeObservability: Observability, services: RuntimeServices, session: ExtensionSession): Promise<void> {
+async function initializeWorkerRun(runtimeObservability: Observability, services: WorkerRunDeps, session: ExtensionSession): Promise<void> {
   const beadId = process.env[EnvVars.BEAD_ID] as BeadId | undefined;
   const stateId = process.env[EnvVars.STATE_ID];
   if (!beadId || !stateId) return;
@@ -2722,6 +2736,16 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
     const startupObservedPiToolNames = getObservedPiToolNames(startupConfig);
     const startupCatalog = buildToolSurfaceCatalog(startupConfig, startupPiToolNames, startupObservedPiToolNames);
     assertCatalogValid(startupCatalog);
+    // dsm2.2: fail-closed schema registry lint — detect open-by-accident and inventory-unlisted schemas.
+    const knownSchemaInventory = new Set<string>([
+      ...REQUIRED_BOUNDARY_IDS,
+      ...TOOL_SCHEMA_BOUNDARY_IDS,
+      ...HANDOFF_BOUNDARY_IDS,
+      ...PI_HOST_BOUNDARY_IDS,
+    ]);
+    assertSchemaRegistryValid(schemaRegistry, knownSchemaInventory);
+    // dsm2.2: fail-closed schema contract lint — every callable tool must have registered schema ids.
+    assertToolSchemaContractsValid(startupCatalog, schemaRegistry);
     const surfaceFingerprint = startupCatalog.computeSurfaceFingerprint();
     const toolCount = startupCatalog.getToolEntries().length;
     const commandCount = startupCatalog.getCommandEntries().length;
@@ -3416,6 +3440,7 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
         }).catch(() => {});
         // AC3: store the harness fingerprint for inclusion in STATE_RUN_INITIALIZED
         // and STATE_PROMPT_ASSEMBLED events (pi-experiment-1elr.9).
+        // pi-experiment-1elr.7: manifest fingerprint is folded in below after the catalog is built.
         session.admittedHarnessFingerprint = computeHarnessFingerprint(workerProvenance);
       }
     }
@@ -3430,7 +3455,30 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
     const observedPiToolNamesFromConfig = getObservedPiToolNames(config);
     const catalog = buildToolSurfaceCatalog(config, piToolNamesFromConfig, observedPiToolNamesFromConfig);
     assertCatalogValid(catalog);
+    // dsm2.2: fail-closed schema contract lint — every callable tool must have registered schema ids.
+    assertToolSchemaContractsValid(catalog, schemaRegistry);
     session.toolSurfaceCatalog = catalog;
+
+    // pi-experiment-1elr.7: fold manifest fingerprint into admittedHarnessFingerprint.
+    // Any change to the manifest surface (kind/name/lifecycleRegistrationSite/owner/prompt)
+    // alters the admitted fingerprint, so the value is always manifest-aware.
+    if (session.admittedHarnessFingerprint !== undefined) {
+      const manifestFp = catalog.computeManifestFingerprint();
+      session.admittedHarnessFingerprint = `${session.admittedHarnessFingerprint}|manifest:${manifestFp}`;
+    }
+
+    // pi-experiment-6q0y.47: Emit pipeline manifest — compact, deterministic
+    // descriptor of enabled stages + policy IDs for the loaded config (AC6).
+    // Fire-and-forget: startup continues regardless of record() outcome.
+    // ADDITIVE ONLY — no existing control flow is changed (AC3).
+    const pipelineManifest = buildPipelineManifest(config);
+    services.logger.info(Component.ORR_ELSE, 'pipeline-manifest', {
+      stages: pipelineManifest.stages.map(s => ({
+        stage: s.stage,
+        enabled: s.enabled,
+        policyCount: s.policyIds.length,
+      })),
+    });
 
     // Derive the observed Pi tool set FROM the catalog (single source of truth).
     // Replaces the ad-hoc wrappedToolNames + getObservedPiToolNames + getNativePiExtensionProjectToolNames combo.
@@ -4460,68 +4508,53 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
       execute: async () => flowStatus(services, session)
     }));
 
-    // ── pi-experiment-amq0.8: registration-manifest vs host-surface check ────
+    // ── pi-experiment-amq0.8 + pi-experiment-1elr.7: registration-manifest vs host-surface check ────
     // Pi may suffix-rename a duplicate tool/command (e.g. `tick_items` → `tick_items_1`)
     // if another extension registers the same name first.  This check catches a
     // suffix-rename BEFORE any token spend by comparing the catalog's expected
     // callable tool names against the Pi host's actual getAllTools() surface.
     //
+    // pi-experiment-1elr.7 extends this with:
+    //   - assertRegistrationManifestValid(): full catalog-vs-host lint (MISSING_TOOL,
+    //     COMMAND_IN_ACTIVE_TOOLS, DEPRECATED_HIDDEN_TOOL).
+    //   - assertManifestIdempotency(): lifecycle-state-machine-driven check that the
+    //     host-registered surface does not GROW across repeated SESSION_START/reload/restart.
+    //
     // getAllTools() is an OPTIONAL Pi host API (only present on real Pi hosts and
     // test fakes that model it); the check is best-effort and does NOT hard-fail
     // the session when the host lacks getAllTools().  Hard-fail would break
     // environments that legitimately omit it (e.g. minimal test fakes).
-    //
-    // The check focuses on BUILTIN_TOOL + PLUGIN_TOOL names — the hardcoded tools
-    // that must never be duplicated regardless of project config.
-    if (session.toolSurfaceCatalog && typeof (pi as unknown as { getAllTools?: () => unknown[] }).getAllTools === 'function') {
-      const getAllToolsFn = (pi as unknown as { getAllTools: () => unknown[] }).getAllTools;
-      try {
-        const hostTools = getAllToolsFn.call(pi);
-        if (Array.isArray(hostTools)) {
-          // Collect actual tool names from the host surface
-          const hostToolNames = new Set<string>(
-            hostTools
-              .map((t: unknown) => (t && typeof t === 'object' && 'name' in t && typeof (t as { name: unknown }).name === 'string')
-                ? (t as { name: string }).name
-                : null)
-              .filter((n): n is string => n !== null)
+    if (session.toolSurfaceCatalog) {
+      const hostSurface = ToolSurfaceCatalog.buildHostSurface(pi);
+      if (hostSurface !== null) {
+        try {
+          // pi-experiment-1elr.7: full manifest lint (MISSING_TOOL, COMMAND_IN_ACTIVE_TOOLS, etc.)
+          assertRegistrationManifestValid(session.toolSurfaceCatalog, hostSurface);
+
+          // pi-experiment-1elr.7: lifecycle idempotency assertion
+          // session.manifestIdempotencySnapshot holds the previous snapshot (if any).
+          const newSnapshot = assertManifestIdempotency(
+            session.toolSurfaceCatalog,
+            hostSurface,
+            session.lifecycleMachine.currentState,
+            (session as unknown as { manifestIdempotencySnapshot?: { phaseKey: import('./core/PiLifecycleStateMachine.js').PiLifecycleState; names: ReadonlySet<string> } }).manifestIdempotencySnapshot ?? null
           );
-          // Catalog tool names that must appear on the host surface verbatim
-          // (BUILTIN_TOOL + PLUGIN_TOOL only — PROJECT_TOOL may legitimately differ by config).
-          const catalogEntries = session.toolSurfaceCatalog.entries;
-          const suffixRenamed: string[] = [];
-          for (const entry of catalogEntries) {
-            if (entry.kind !== 'BUILTIN_TOOL' && entry.kind !== 'PLUGIN_TOOL') continue;
-            if (!entry.callable) continue;
-            if (!hostToolNames.has(entry.name)) {
-              // Tool expected by catalog is absent or suffix-renamed on the host surface.
-              suffixRenamed.push(entry.name);
-            }
+          (session as unknown as { manifestIdempotencySnapshot: typeof newSnapshot }).manifestIdempotencySnapshot = newSnapshot;
+        } catch (manifestError) {
+          // Re-throw manifest lint errors fail-closed.
+          // If getAllTools() itself threw (host bug), log and continue.
+          if (
+            manifestError instanceof Error && (
+              manifestError.message.startsWith('Registration manifest lint failed') ||
+              manifestError.message.startsWith('Manifest idempotency violation')
+            )
+          ) {
+            throw manifestError;
           }
-          if (suffixRenamed.length > 0) {
-            // FAIL-CLOSED: a suffix-rename indicates duplicate registration.
-            // Throw before token spend so the operator sees the problem immediately.
-            throw new Error(
-              `orrElseExtension: registration-manifest vs host-surface mismatch — ` +
-              `the following tools were registered by the catalog but are absent or ` +
-              `suffix-renamed on the Pi host surface (likely caused by duplicate extension loading): ` +
-              `${suffixRenamed.join(', ')}. ` +
-              `Ensure only ONE activation path loads the orr-else extension on this Pi host.`
-            );
-          }
+          Logger.warn(Component.ORR_ELSE, 'Registration manifest lint failed (getAllTools error) — proceeding', {
+            error: String(manifestError),
+          });
         }
-      } catch (hostSurfaceError) {
-        // If the check itself throws (e.g. we threw above), re-throw to fail closed.
-        // If getAllTools() threw (host bug), log and continue.
-        if (
-          hostSurfaceError instanceof Error &&
-          hostSurfaceError.message.startsWith('orrElseExtension: registration-manifest')
-        ) {
-          throw hostSurfaceError;
-        }
-        Logger.warn(Component.ORR_ELSE, 'Host-surface duplicate-name check failed (getAllTools error) — proceeding', {
-          error: String(hostSurfaceError),
-        });
       }
     }
 

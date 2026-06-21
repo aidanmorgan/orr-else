@@ -1,7 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { EventStore } from './EventStore.js';
-import { DomainEventName, FeatureStatus } from '../constants/domain.js';
+import type { EventStore } from './EventStore.js';
+import type { FeatureStatus } from '../constants/domain.js';
+import { DomainEventName } from '../constants/domain.js';
 import { Component } from '../constants/infra.js';
 import { Logger, type LoggerPort } from './Logger.js'
 

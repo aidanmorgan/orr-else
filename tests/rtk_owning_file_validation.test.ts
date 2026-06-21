@@ -518,3 +518,111 @@ describe('6q0y.12 — AC6: RTK summary must be tool-owned, no LLM or generic sum
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// 6q0y.13 — project-tool owningFile accepted when expectedToolName is also set
+// ---------------------------------------------------------------------------
+
+describe('6q0y.13 — project-tool owningFile accepted with expectedToolName when file exists on disk', () => {
+  it('accepts a project-tool owningFile ending in <toolName>.ts when expectedToolName is set and file exists', () => {
+    // LOAD-BEARING: the 6q0y.13 fix allows project-tool owning files (outside src/)
+    // to be accepted alongside expectedToolName when the file ends with <toolName>.ts
+    // and exists under projectRoot. Without this fix, the affirmative check would
+    // require exactly src/tools/cerdiwen_tool.ts and reject a project-tool path.
+    const relPath = '.pi/project-tools/cerdiwen_tool.ts';
+    createProjectToolFile(tmpProjectRoot, relPath);
+
+    const handle = makeProjectToolHandle(relPath);
+    const opts: ValidateToolEvidenceHandleOptions = {
+      expectedToolName: 'cerdiwen_tool',
+      projectRoot: tmpProjectRoot,
+    };
+    const result = validateToolEvidenceHandle(handle, opts);
+
+    expect(
+      result.valid,
+      `validator errors: ${!result.valid ? (result as { valid: false; errors: string[] }).errors.join('; ') : ''}`
+    ).toBe(true);
+    if (result.valid) {
+      expect(result.handle.rtkSummary?.owningFile).toBe(relPath);
+    }
+  });
+
+  it('accepts a project-tool owningFile in a custom dir ending in <toolName>.ts with expectedToolName', () => {
+    const relPath = '.pi/tools/run_quality_checks.ts';
+    createProjectToolFile(tmpProjectRoot, relPath);
+
+    const handleRecord = makeProjectToolHandle(relPath) as Record<string, unknown>;
+    (handleRecord['rtkSummary'] as Record<string, unknown>)['schemaTypeName'] = 'RunQualityChecksRtkSummary';
+    handleRecord['toolName'] = 'run_quality_checks';
+
+    const opts: ValidateToolEvidenceHandleOptions = {
+      expectedToolName: 'run_quality_checks',
+      projectRoot: tmpProjectRoot,
+    };
+    const result = validateToolEvidenceHandle(handleRecord, opts);
+
+    expect(
+      result.valid,
+      `validator errors: ${!result.valid ? (result as { valid: false; errors: string[] }).errors.join('; ') : ''}`
+    ).toBe(true);
+  });
+
+  it('rejects a project-tool owningFile that does NOT end in <toolName>.ts when expectedToolName is set', () => {
+    // LOAD-BEARING: even when the file exists, the naming convention must be respected.
+    const relPath = '.pi/project-tools/some_other_module.ts';
+    createProjectToolFile(tmpProjectRoot, relPath);
+
+    const handle = makeProjectToolHandle(relPath);
+    const opts: ValidateToolEvidenceHandleOptions = {
+      expectedToolName: 'cerdiwen_tool',
+      projectRoot: tmpProjectRoot,
+    };
+    const result = validateToolEvidenceHandle(handle, opts);
+
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.errors.some(e =>
+        e.includes('owningFile') && (e.includes('cerdiwen_tool.ts') || e.includes('6q0y.13') || e.includes('project-tool'))
+      )).toBe(true);
+    }
+  });
+
+  it('rejects a project-tool owningFile that ends in <toolName>.ts but does NOT exist on disk', () => {
+    // LOAD-BEARING: disk existence check applies even when expectedToolName is set.
+    const relPath = '.pi/project-tools/cerdiwen_tool.ts';
+    // File NOT created on disk.
+
+    const handle = makeProjectToolHandle(relPath);
+    const opts: ValidateToolEvidenceHandleOptions = {
+      expectedToolName: 'cerdiwen_tool',
+      projectRoot: tmpProjectRoot,
+    };
+    const result = validateToolEvidenceHandle(handle, opts);
+
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.errors.some(e =>
+        e.includes('owningFile') && (e.includes('does not exist') || e.includes('6q0y.12'))
+      )).toBe(true);
+    }
+  });
+
+  it('accepts a project-tool owningFile ending in <toolName>.ts without projectRoot (no disk check)', () => {
+    // Without projectRoot, no disk check — just the naming check applies.
+    const relPath = '.pi/project-tools/cerdiwen_tool.ts';
+    // File NOT created — should still pass without projectRoot.
+
+    const handle = makeProjectToolHandle(relPath);
+    const opts: ValidateToolEvidenceHandleOptions = {
+      expectedToolName: 'cerdiwen_tool',
+      // No projectRoot — disk existence check is skipped.
+    };
+    const result = validateToolEvidenceHandle(handle, opts);
+
+    expect(
+      result.valid,
+      `validator errors: ${!result.valid ? (result as { valid: false; errors: string[] }).errors.join('; ') : ''}`
+    ).toBe(true);
+  });
+});

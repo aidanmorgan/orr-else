@@ -68,6 +68,7 @@ import {
   ToolEvidenceSummaryMode as ToolEvidenceSummaryModeVocab,
   parseToolEvidenceSummaryMode
 } from './vocabulary.js';
+import { schemaRegistry, ToolSchemaId, type SchemaRegistryEntry } from './SchemaRegistry.js';
 
 // ---------------------------------------------------------------------------
 // Schema version
@@ -768,14 +769,39 @@ function validateRtkSummary(rtkSummary: unknown, errors: string[], expectedToolN
     );
   } else if (expectedToolName !== undefined) {
     // Affirmative tool-local check (zog2.7): owningFile must be the tool's own module.
-    // Convention: src/tools/<toolName>.ts
-    const expectedFile = expectedOwningFileForTool(expectedToolName);
-    if (s['owningFile'] !== expectedFile) {
-      errors.push(
-        `rtkSummary.owningFile: expected "${expectedFile}" for tool "${expectedToolName}" ` +
-        `(affirmative tool-local check, zog2.7); got "${s['owningFile']}". ` +
-        'The summary owningFile must be the tool\'s own TypeScript module.'
-      );
+    // Convention: src/tools/<toolName>.ts for harness tools.
+    // Exception (6q0y.13): project-tool files (not under src/) that end with <toolName>.ts
+    // and exist on disk under projectRoot are also accepted — project tools live outside
+    // the harness src/ tree (e.g. .pi/project-tools/<toolName>.ts).
+    const owningFile = s['owningFile'] as string;
+    const isProjectTool = isProjectToolOwningFile(owningFile);
+    if (isProjectTool) {
+      // Project-tool path: must end with <toolName>.ts (affirmative naming check).
+      if (!owningFile.endsWith(`${expectedToolName}.ts`)) {
+        errors.push(
+          `rtkSummary.owningFile: project-tool owningFile "${owningFile}" does not end with ` +
+          `"${expectedToolName}.ts" (affirmative project-tool naming check, 6q0y.13). ` +
+          `The owning file must correspond to the tool\'s own project-tool TypeScript module.`
+        );
+      } else if (projectRoot !== undefined && !projectToolFileExists(path.join(projectRoot, owningFile))) {
+        // When projectRoot is provided, the file must exist on disk (6q0y.12).
+        errors.push(
+          `rtkSummary.owningFile: project-tool file "${owningFile}" does not exist at ` +
+          `"${path.join(projectRoot, owningFile)}" (6q0y.12). The declared owning TS file must exist as a real ` +
+          'project-tool TypeScript file under the project root. ' +
+          'Check that the file is committed and the path matches exactly.'
+        );
+      }
+    } else {
+      // Harness src/ path: must be exactly src/tools/<toolName>.ts.
+      const expectedFile = expectedOwningFileForTool(expectedToolName);
+      if (owningFile !== expectedFile) {
+        errors.push(
+          `rtkSummary.owningFile: expected "${expectedFile}" for tool "${expectedToolName}" ` +
+          `(affirmative tool-local check, zog2.7); got "${owningFile}". ` +
+          'The summary owningFile must be the tool\'s own TypeScript module.'
+        );
+      }
     }
   } else if (projectRoot !== undefined && isProjectToolOwningFile(s['owningFile'] as string)) {
     // Project-tool owning file validation (6q0y.12): when projectRoot is provided and the
@@ -914,3 +940,108 @@ export interface MigrationDebtHandle {
   readonly semanticArtifactBytes?: number;
   readonly toolOutputRoot: string;
 }
+
+// ---------------------------------------------------------------------------
+// dsm2.2: canonical ToolEvidenceHandle schema registration
+//
+// Registered on module import so that ToolSurfaceCatalog entries and the
+// tool_schema_contract.test.ts conformance test can resolve this id.
+// Owner: this file (ToolEvidenceHandle.ts) — the single source of truth for
+// the evidence handle shape.
+// ---------------------------------------------------------------------------
+
+(function registerEvidenceHandleSchema(): void {
+  // Avoid double-registration on repeated import (ES module singleton guarantee
+  // handles this, but guard defensively).
+  if (schemaRegistry.has(ToolSchemaId.EVIDENCE_HANDLE)) return;
+
+  const evidenceHandleSchema: SchemaRegistryEntry = {
+    id: ToolSchemaId.EVIDENCE_HANDLE,
+    version: '1.0.0',
+    owner: 'src/core/ToolEvidenceHandle.ts',
+    replayPolicy: 'CRITICAL',
+    compatibilityPolicy: 'ADDITIVE_ONLY',
+    unknownPropertyPolicy: 'closed',
+    jsonSchema: TOOL_EVIDENCE_HANDLE_SCHEMA as unknown as Record<string, unknown>,
+    positiveFixtures: [
+      {
+        label: 'minimal PASSED handle with summaryMode:none',
+        value: {
+          schemaVersion: '1.0.0',
+          toolName: 'my_tool',
+          invocationId: 'inv-001',
+          runStatus: 'PASSED',
+          semanticArtifactPath: '/project/.pi/tool-output/my_tool/out.json',
+          toolOutputRoot: '/project/.pi/tool-output',
+          summaryMode: 'none',
+          noSummaryReason: 'no summary required',
+          admittedHarnessFingerprint: 'sha256:abc123',
+          admittedExecutionBoundary: 'bead:B1/state:S1/action:A1',
+        }
+      },
+      {
+        label: 'REJECTED handle with failureCategory',
+        value: {
+          schemaVersion: '1.0.0',
+          toolName: 'my_tool',
+          invocationId: 'inv-002',
+          runStatus: 'REJECTED',
+          failureCategory: 'TIMEOUT',
+          toolOutputRoot: '/project/.pi/tool-output',
+          summaryMode: 'none',
+          noSummaryReason: 'tool was rejected',
+          admittedHarnessFingerprint: 'sha256:abc123',
+          admittedExecutionBoundary: 'bead:B1/state:S1/action:A1',
+        }
+      }
+    ],
+    negativeFixtures: [
+      {
+        label: 'missing required schemaVersion',
+        value: {
+          toolName: 'my_tool',
+          invocationId: 'inv-001',
+          runStatus: 'PASSED',
+          semanticArtifactPath: '/project/.pi/tool-output/my_tool/out.json',
+          toolOutputRoot: '/project/.pi/tool-output',
+          summaryMode: 'none',
+          noSummaryReason: 'no summary required',
+          admittedHarnessFingerprint: 'sha256:abc123',
+          admittedExecutionBoundary: 'bead:B1/state:S1/action:A1',
+        }
+      },
+      {
+        label: 'invalid runStatus value',
+        value: {
+          schemaVersion: '1.0.0',
+          toolName: 'my_tool',
+          invocationId: 'inv-001',
+          runStatus: 'UNKNOWN_STATUS',
+          toolOutputRoot: '/project/.pi/tool-output',
+          summaryMode: 'none',
+          noSummaryReason: 'no summary required',
+          admittedHarnessFingerprint: 'sha256:abc123',
+          admittedExecutionBoundary: 'bead:B1/state:S1/action:A1',
+        }
+      },
+      {
+        label: 'extra unknown field (additionalProperties:false)',
+        value: {
+          schemaVersion: '1.0.0',
+          toolName: 'my_tool',
+          invocationId: 'inv-001',
+          runStatus: 'PASSED',
+          semanticArtifactPath: '/project/.pi/tool-output/my_tool/out.json',
+          toolOutputRoot: '/project/.pi/tool-output',
+          summaryMode: 'none',
+          noSummaryReason: 'no summary required',
+          admittedHarnessFingerprint: 'sha256:abc123',
+          admittedExecutionBoundary: 'bead:B1/state:S1/action:A1',
+          rawOutput: 'forbidden field',
+        }
+      }
+    ]
+  };
+
+  schemaRegistry.register(evidenceHandleSchema);
+})();

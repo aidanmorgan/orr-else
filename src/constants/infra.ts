@@ -239,7 +239,12 @@ export const EnvVars = {
   // routinely exceed the 5-minute default TTL; a 1-hour write costs 2× base
   // input but breaks even on a single subsequent read. Default-on for the
   // teammate spawn so multi-hour bead sessions benefit.
-  ENABLE_PROMPT_CACHING_1H: 'ENABLE_PROMPT_CACHING_1H'
+  ENABLE_PROMPT_CACHING_1H: 'ENABLE_PROMPT_CACHING_1H',
+  // Optional override for the consumer harness.yaml path used in schema
+  // conformance tests. When set, conformance tests read this path instead of
+  // the default cerdiwen location. If the path does not exist, cerdiwen-specific
+  // conformance tests are skipped (opt-in/skip-if-absent pattern).
+  CONFORMANCE_CONFIG: 'ORR_ELSE_CONFORMANCE_CONFIG'
 } as const;
 
 export const ProcessFlag = {
@@ -475,7 +480,6 @@ export const EventLogDefaults = {
 
 export const TransactionalStateDefaults = {
   PLAN_CONTRACT_ARTIFACT_ID: 'planContract',
-  PRE_PLAN_CONTRACT_STATE_IDS: ['RequirementsAnalysis'],
   GIT_HEAD_REF: 'HEAD',
   GIT_CHECK_IGNORE_SUBCOMMAND: 'check-ignore',
   GIT_QUIET_OPTION: '--quiet',

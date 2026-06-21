@@ -67,6 +67,7 @@ export function createRuntimeServices(
   // createGitPlugin via a closure so that auto-remove can gate on live panes without
   // importing TeammateFactory into the plugin layer.  The closure is safe because
   // teammateFactory is assigned before any tool execute() call can run.
+  // eslint-disable-next-line prefer-const -- intentional deferred assignment: closure captures ref before factory is available
   let teammateFactoryRef: TeammateFactory | undefined;
   const getLiveTeammateBeadIds = () =>
     teammateFactoryRef

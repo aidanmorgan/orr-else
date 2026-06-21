@@ -1,6 +1,6 @@
 {
   "name": "orr-else",
-  "version": "1.0.1-local.4",
+  "version": "1.0.1-local.7",
   "description": "An opinionated pi.dev orchestration harness with obsessive, rehearsed resilience (Orr Else).",
   "main": "./dist/extension.js",
   "type": "module",
@@ -30,7 +30,12 @@
     "build": "tsc",
     "prepare": "npm run build",
     "start": "node dist/bin/init.js",
-    "test": "vitest run"
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.strict.json --noEmit",
+    "lint": "eslint src --max-warnings 321",
+    "dead-code": "knip --include files,dependencies,devDependencies,binaries --no-progress",
+    "architecture": "vitest run tests/architecture_gates.test.ts",
+    "check": "npm run typecheck && npm run lint && npm run dead-code && npm run architecture && npm test"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
@@ -49,17 +54,21 @@
     "@earendil-works/pi-agent-core": "^0.74.0",
     "@earendil-works/pi-ai": "^0.74.0",
     "@earendil-works/pi-coding-agent": "^0.74.0",
+    "@eslint/js": "^9.28.0",
     "@types/express": "^5.0.6",
     "@types/lodash.mergewith": "^4.6.9",
     "@types/ndjson": "^2.0.4",
     "@types/node": "^25.6.2",
     "@types/proper-lockfile": "^4.1.4",
     "@types/shell-quote": "^1.7.5",
-    "@types/supertest": "^7.2.0",
     "@types/yaml": "^1.9.6",
     "@vitest/coverage-v8": "^4.1.5",
-    "supertest": "^7.2.2",
+    "eslint": "^9.28.0",
+    "knip": "^6.17.1",
+    "madge": "^8.0.0",
     "typescript": "^6.0.3",
+    "typescript-eslint": "^8.34.0",
+    "winston-transport": "^4.9.0",
     "vitest": "^4.1.5"
   },
   "dependencies": {
@@ -85,7 +94,6 @@
     "uuid": "^14.0.0",
     "winston": "^3.19.0",
     "winston-daily-rotate-file": "^5.0.0",
-    "xstate": "^5.31.1",
     "yaml": "^2.8.4",
     "zod": "^4.4.3"
   },
@@ -112,7 +120,6 @@
     "uuid",
     "winston",
     "winston-daily-rotate-file",
-    "xstate",
     "yaml",
     "zod"
   ],

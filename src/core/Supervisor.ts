@@ -1,11 +1,12 @@
-import { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Bead, BeadId, asBeadId, asStateId, type StateId } from '../types/index.js';
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Bead} from '../types/index.js';
+import { BeadId, asBeadId, asStateId, type StateId } from '../types/index.js';
 import { Logger, type LoggerPort } from './Logger.js';
-import { Observability } from './Observability.js';
-import { SignalingServer } from './SignalingServer.js';
+import type { Observability } from './Observability.js';
+import type { SignalingServer } from './SignalingServer.js';
 import { DomainEventName, EventName, QuarantineReason, RestartKind, TERMINAL_BEAD_STATUSES, TeammateEventDecisionAction, TeammateEventType } from '../constants/domain.js';
 import { Component, Defaults, SupervisorDefaults } from '../constants/infra.js';
-import { Orchestrator } from './Orchestrator.js';
+import type { Orchestrator } from './Orchestrator.js';
 import type { ScoredBead } from './Scheduler.js';
 import type { DomainEvent, ProjectionCapableStore } from './EventStore.js';
 import type { BeadsPort, WorktreePort, TeammateSpawner } from './OrchestrationPorts.js';
@@ -23,7 +24,7 @@ import type { EventStore } from './EventStore.js';
 import { BeadSpawnCoordinator } from './BeadSpawnCoordinator.js';
 import { SupervisorRecoveryService } from './SupervisorRecoveryService.js';
 import { SlotHealthMonitor } from './SlotHealthMonitor.js';
-import { RetentionScheduler } from './RetentionScheduler.js';
+import type { RetentionScheduler } from './RetentionScheduler.js';
 import type { McpBridgeHealth } from './McpTransportPreflight.js';
 
 // ---------------------------------------------------------------------------

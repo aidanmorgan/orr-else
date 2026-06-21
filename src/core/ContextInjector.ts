@@ -1,4 +1,4 @@
-import { BeadId } from '../types/index.js';
+import type { BeadId } from '../types/index.js';
 import * as path from 'path';
 import { digestStableBlock, type StableBootstrapInputs, type StableBlockDigest } from './BootstrapDigest.js';
 

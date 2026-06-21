@@ -116,6 +116,24 @@ export type ReplayPolicy = 'CRITICAL' | 'BEST_EFFORT' | 'NONE';
 export type CompatibilityPolicy = 'ADDITIVE_ONLY' | 'FULL_COMPATIBLE' | 'BREAKING_EXPLICIT';
 
 /**
+ * Policy for unknown (additional) properties in a schema (dsm2.2).
+ *
+ *   'closed'               — additionalProperties:false; unknown keys are REJECTED.
+ *   named_extension_map    — unknownPropertyPolicy: named_extension_map — additionalProperties:true is
+ *                            PERMITTED only as a named extension map: a typed value schema + replay
+ *                            impact + a negative fixture proving an untyped extra key is rejected
+ *                            (or that the extra-key semantics are explicitly documented).
+ *                            The ONLY acceptable use for open schemas; requires unknownPropertyPolicy.
+ *
+ * When omitted, the schema defaults to 'closed' (the safe default).
+ * Every schema with unknownPropertyPolicy: named_extension_map in its jsonSchema MUST declare
+ * named_extension_map; the conformance test enforces this (AC4).
+ */
+export type UnknownPropertyPolicy =
+  | 'closed'
+  | { readonly kind: 'named_extension_map'; readonly valueSchemaId: string; readonly replayImpact: ReplayPolicy };
+
+/**
  * A negative fixture: a JSON value that MUST be rejected by this schema's validator.
  * Used in conformance tests to verify the validator catches bad payloads.
  */
@@ -168,6 +186,16 @@ export interface SchemaRegistryEntry {
    * At least one negative fixture is required for conformance.
    */
   readonly negativeFixtures: readonly NegativeFixture[];
+  /**
+   * Policy for unknown (additional) properties (dsm2.2).
+   *
+   * Omit (or set 'closed') for schemas with additionalProperties:false.
+   * Schemas with additionalProperties:true MUST declare named_extension_map
+   * to pass the conformance lint (assertToolSchemaContractsValid + AC4 grep).
+   *
+   * Default: 'closed'.
+   */
+  readonly unknownPropertyPolicy?: UnknownPropertyPolicy;
 }
 
 // ---------------------------------------------------------------------------
@@ -462,11 +490,15 @@ const commandToolSchema: SchemaRegistryEntry = {
   owner: 'src/core/domain/StateModels.ts',
   replayPolicy: 'NONE',
   compatibilityPolicy: 'ADDITIVE_ONLY',
+  // Command tool config is an open envelope: harness.yaml may carry provider-specific
+  // fields (tsProjectTool argumentPathScope, sideEffectContract, failureLimit, etc.)
+  // that are not enumerated here. Declared as named_extension_map (dsm2.2).
+  unknownPropertyPolicy: { kind: 'named_extension_map', valueSchemaId: 'harness.tool.commandTool', replayImpact: 'NONE' }, // unknownPropertyPolicy: named_extension_map
   jsonSchema: {
     $schema: 'http://json-schema.org/draft-07/schema#',
     type: 'object',
     required: ['name', 'type', 'command'],
-    additionalProperties: true,
+    additionalProperties: true, // unknownPropertyPolicy: named_extension_map — open config envelope by design
     properties: {
       name:    { type: 'string', pattern: '^[A-Za-z0-9_]+$' },
       type:    { type: 'string', const: 'command' },
@@ -1231,6 +1263,60 @@ export const SchemaId = {
 export type SchemaId = typeof SchemaId[keyof typeof SchemaId];
 
 // ---------------------------------------------------------------------------
+// dsm2.2: Per-tool schema boundary IDs
+//
+// Canonical schema ids for tool invocation boundaries (call args, result/handle,
+// summary, artifact, manifest). These are registered by their owning modules at
+// import time (not by SchemaRegistry.ts itself) and are NOT in REQUIRED_BOUNDARY_IDS
+// (to avoid the anti-drift check failing when SchemaRegistry.ts is imported alone).
+//
+// The tool_schema_contract.test.ts conformance test validates these by importing
+// the owning modules (ToolEvidenceHandle.ts, ProjectToolRegistrar.ts) and checking
+// each registered id is reachable and has negative fixtures.
+// ---------------------------------------------------------------------------
+
+/**
+ * Canonical schema ids for the per-tool invocation boundary contracts (dsm2.2).
+ *
+ * These schemas are registered by their owning modules when imported:
+ *   EVIDENCE_HANDLE — registered by ToolEvidenceHandle.ts
+ *   TS_PROJECT_TOOL_CALL_ARGS — registered by ProjectToolRegistrar.ts
+ *
+ * Use these ids in ToolSurfaceEntry schema-id fields and the startup lint.
+ */
+export const ToolSchemaId = {
+  /** Canonical ToolEvidenceHandle result/artifact/manifest schema. Registered by ToolEvidenceHandle.ts. */
+  EVIDENCE_HANDLE: 'harness.tool.evidenceHandle',
+  /** Generic call-args schema for tsProjectTool (command/MCP) invocations. Registered by ProjectToolRegistrar.ts. */
+  TS_PROJECT_TOOL_CALL_ARGS: 'harness.tool.tsProjectToolCallArgs',
+  /**
+   * Marker: this entry does not participate in summary validation
+   * (e.g. COMMAND entries, NATIVE_PI_TOOL, OBSERVE_ONLY).
+   */
+  SUMMARY_MODE_NONE: 'summaryMode:none',
+  /**
+   * Marker: schema is not required for this entry kind
+   * (e.g. COMMAND entries that are not model-callable tools).
+   */
+  NOT_CALLABLE: 'notCallable:marker',
+} as const;
+
+export type ToolSchemaId = typeof ToolSchemaId[keyof typeof ToolSchemaId];
+
+/**
+ * The set of per-tool schema ids that are registered by the owning modules
+ * at import time (dsm2.2). The tool_schema_contract.test.ts conformance test
+ * validates every id in this set is reachable in schemaRegistry.
+ *
+ * NOTE: Marker values (SUMMARY_MODE_NONE, NOT_CALLABLE) are excluded — they are
+ * not real schema ids and are not registered in schemaRegistry.
+ */
+export const TOOL_SCHEMA_BOUNDARY_IDS: ReadonlySet<string> = new Set<string>([
+  ToolSchemaId.EVIDENCE_HANDLE,
+  ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
+]);
+
+// ---------------------------------------------------------------------------
 // Anti-drift boundary inventory
 //
 // Every boundary id listed here MUST have a registry entry in schemaRegistry.
@@ -1267,3 +1353,128 @@ export const REQUIRED_BOUNDARY_IDS: ReadonlySet<string> = new Set<string>([
   SchemaId.TOOL_PAYLOAD,
   SchemaId.ROUTE_EVENT_EMITTED,
 ]);
+
+// ---------------------------------------------------------------------------
+// dsm2.2: SchemaRegistry startup lint
+//
+// Detects AC-required violation kinds at startup:
+//   - OPEN_BY_ACCIDENT: schema uses open property policy without declaring
+//     unknownPropertyPolicy: named_extension_map.
+//   - INVENTORY_UNLISTED: schema registered in the registry but not listed in
+//     any known inventory set (REQUIRED_BOUNDARY_IDS or TOOL_SCHEMA_BOUNDARY_IDS).
+//     Extra inventories can be passed in via the extraInventoryIds parameter.
+//
+// NOTE: duplicate and incompatible violations are already caught at registration
+// time by SchemaRegistry.register() and cannot reach the lint phase. Unversioned
+// schemas are also rejected at registration time (isValidSemver check). These are
+// therefore not separate lint kinds — they are startup-fail-closed already.
+// ---------------------------------------------------------------------------
+
+/**
+ * Kind of violation detected by the SchemaRegistry startup lint (dsm2.2).
+ *
+ *   OPEN_BY_ACCIDENT     — schema has an open property schema (jsonSchema.additionalProperties
+ *                          === true) but lacks unknownPropertyPolicy named_extension_map.
+ *                          This is a policy violation; open schemas must be explicitly
+ *                          declared with the named_extension_map policy.
+ *   INVENTORY_UNLISTED   — schema is registered in the registry but not listed in
+ *                          any inventory set (REQUIRED_BOUNDARY_IDS, TOOL_SCHEMA_BOUNDARY_IDS,
+ *                          or caller-supplied extraInventoryIds). Catches schemas
+ *                          registered without a corresponding inventory entry.
+ */
+export type RegistryLintViolationKind = 'OPEN_BY_ACCIDENT' | 'INVENTORY_UNLISTED';
+
+/**
+ * A single violation from the SchemaRegistry startup lint.
+ */
+export interface RegistryLintViolation {
+  readonly kind: RegistryLintViolationKind;
+  readonly schemaId: string;
+  readonly message: string;
+}
+
+/**
+ * Lint every registered schema for policy violations (dsm2.2).
+ *
+ * Checks:
+ *   1. OPEN_BY_ACCIDENT — schema has an open top-level property schema without a
+ *      named_extension_map unknownPropertyPolicy declaration.
+ *   2. INVENTORY_UNLISTED — schema id is not listed in any known inventory.
+ *
+ * The `knownInventoryIds` parameter must include all registered ids that are
+ * legitimately known to the caller. Pass REQUIRED_BOUNDARY_IDS ∪ TOOL_SCHEMA_BOUNDARY_IDS
+ * and any other per-module inventories (e.g. HANDOFF_BOUNDARY_IDS).
+ *
+ * Returns violations (empty array if all schemas are lint-clean).
+ */
+export function lintSchemaRegistry(
+  registry: SchemaRegistry,
+  knownInventoryIds: ReadonlySet<string>,
+): ReadonlyArray<RegistryLintViolation> {
+  const violations: RegistryLintViolation[] = [];
+
+  for (const entry of registry.entries()) {
+    // 1. OPEN_BY_ACCIDENT: open property schema without named_extension_map policy
+    if (hasTopLevelAdditionalPropertiesTrue(entry.jsonSchema)) {
+      const policy = entry.unknownPropertyPolicy;
+      const hasNamedExtensionMap =
+        typeof policy === 'object' && policy !== null && policy.kind === 'named_extension_map';
+      if (!hasNamedExtensionMap) {
+        violations.push({
+          kind: 'OPEN_BY_ACCIDENT',
+          schemaId: entry.id,
+          message:
+            `Schema "${entry.id}" (v${entry.version}) has an open jsonSchema ` +
+            `(additionalProperties open) but does NOT declare unknownPropertyPolicy` +
+            ` named_extension_map. Either close the schema or declare ` +
+            `unknownPropertyPolicy: { kind: 'named_extension_map', ... }.`,
+        });
+      }
+    }
+
+    // 2. INVENTORY_UNLISTED: schema registered but not in any known inventory
+    if (!knownInventoryIds.has(entry.id)) {
+      violations.push({
+        kind: 'INVENTORY_UNLISTED',
+        schemaId: entry.id,
+        message:
+          `Schema "${entry.id}" (v${entry.version}) is registered in schemaRegistry but is NOT ` +
+          `listed in any known inventory (REQUIRED_BOUNDARY_IDS or TOOL_SCHEMA_BOUNDARY_IDS). ` +
+          `Add the id to the appropriate inventory set or remove the registration.`,
+      });
+    }
+  }
+
+  return violations;
+}
+
+/**
+ * Fail-closed SchemaRegistry startup lint (dsm2.2).
+ *
+ * Runs lintSchemaRegistry and throws if any violations are found.
+ * Pass the union of all known inventory id sets as knownInventoryIds.
+ */
+export function assertSchemaRegistryValid(
+  registry: SchemaRegistry,
+  knownInventoryIds: ReadonlySet<string>,
+): void {
+  const violations = lintSchemaRegistry(registry, knownInventoryIds);
+  if (violations.length > 0) {
+    const messages = violations.map(v => `[${v.kind}] ${v.message}`).join('\n');
+    throw new SchemaRegistryError(
+      `SchemaRegistry startup lint failed (${violations.length} violation(s)):\n${messages}`
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Private helpers for lintSchemaRegistry
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns true if the top-level jsonSchema object has additionalProperties === true.
+ * Only checks the top level (not nested $defs or sub-schemas).
+ */
+function hasTopLevelAdditionalPropertiesTrue(jsonSchema: Record<string, unknown>): boolean {
+  return jsonSchema.additionalProperties === true;
+}

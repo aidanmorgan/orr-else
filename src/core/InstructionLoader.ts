@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import fg from 'fast-glob';
-import { SDLCState } from './domain/StateModels.js';
+import type { SDLCState } from './domain/StateModels.js';
 import { resolveInstall, resolveProjectFrom } from './Paths.js';
 import type { HarnessConfig } from './ConfigLoader.js';
 

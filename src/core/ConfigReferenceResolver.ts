@@ -12,13 +12,13 @@ import { createHash } from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'yaml';
-import {
+import type {
   HarnessConfig,
   ToolProfileConfig,
   ProjectCommandToolConfig,
   V2PromptFileProvenance
 } from './domain/StateModels.js';
-import { ChecklistItem } from './ProtocolParser.js';
+import type { ChecklistItem } from './ProtocolParser.js';
 import { resolveProjectFrom } from './Paths.js';
 import { isRecord } from './RecordUtils.js';
 

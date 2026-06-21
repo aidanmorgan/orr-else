@@ -51,6 +51,21 @@ import type { ToolResultBase } from '../contract.js';
 import type { TeammateEvent, TeammateEventType } from '../core/TeammateEvents.js';
 
 // ────────────────────────────────────────────────────────────────────────────
+// Narrow dependency surface (pi-experiment-amq0.6)
+// ────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Narrow dependency surface for tool-wrapping consumers.
+ * Replaces the broad RuntimeServices bag for wrapPluginTool consumers.
+ * This is the target type; currently ToolExecutionWrapperPorts/RuntimeServices
+ * are used instead (pending narrowing in future beads).
+ */
+export interface ToolWrapperDeps {
+  configLoader: import('../core/ConfigLoader.js').ConfigLoader;
+  eventStore: import('../core/EventStore.js').EventStore;
+}
+
+// ────────────────────────────────────────────────────────────────────────────
 // Injected ports
 // ────────────────────────────────────────────────────────────────────────────
 
@@ -553,7 +568,7 @@ export function wrapPluginTool(
       // Reset each iteration of the retry loop alongside currentInvocationId.
       let capturedOutputFile: string | undefined;
 
-      // eslint-disable-next-line no-constant-condition
+       
       while (true) {
         // Rebuild tracedExecute each attempt so span attributes and all closures
         // capture the current toolInvocationId (pi-experiment-t6gw retry loop).

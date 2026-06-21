@@ -33,6 +33,7 @@ settings:
   transactionalState:
     enabled: true
     requireWriteSet: true
+    prePlanContractStates: [RequirementsAnalysis]
   artifacts:
     baseDir: .pi/artifacts
     templates:
@@ -136,6 +137,7 @@ settings:
   transactionalState:
     enabled: true
     requireWriteSet: true
+    prePlanContractStates: [RequirementsAnalysis]
     autoRestoreUnapprovedPaths:
       - uv.lock
   artifacts:
@@ -237,5 +239,95 @@ states:
     expect(metadata?.stateId).toBe('Implementation');
     expect(typeof metadata?.error).toBe('string');
     expect((metadata?.error as string)).toContain('store unavailable');
+  });
+
+  it('classifies a differently-named pre-plan state via config (no hardcoded literal)', async () => {
+    // Use a state named 'Discovery' declared in prePlanContractStates; plan
+    // contract contains an ignored path that would otherwise block success.
+    fs.writeFileSync(path.join(tempRoot, 'harness.yaml'), `
+settings:
+  startState: Discovery
+  transactionalState:
+    enabled: true
+    requireWriteSet: true
+    prePlanContractStates: [Discovery]
+  artifacts:
+    baseDir: .pi/artifacts
+    templates:
+      planContract: .pi/artifacts/{{beadId}}/plan-contract.json
+  worktreePolicy:
+    default: always
+statechart:
+  terminalStates: [completed]
+  advanceOutcomes: [SUCCESS]
+  failedOutcomes: [FAILURE]
+  blockedOutcomes: [BLOCKED]
+states:
+  Discovery:
+    identity: { role: "Discoverer", expertise: "Discovery", constraints: [] }
+    baseInstructions: "Discover"
+    actions:
+      - id: a1
+        type: prompt
+    transitions: { SUCCESS: "completed", FAILURE: "Discovery" }
+`);
+    configLoader.reset();
+    // Plan contract has an ignored path that would normally block success.
+    fs.writeFileSync(path.join(tempRoot, '.pi/artifacts/bd-1/plan-contract.json'), JSON.stringify({
+      writeSet: [{ path: 'ignored-tests/new_test.py' }]
+    }));
+
+    const result = await guard.validateSuccess('bd-1' as any, 'Discovery', worktreePath);
+
+    expect(result.passed).toBe(true);
+    expect(result.ignoredWriteSetPaths).toBeUndefined();
+
+    const events = await eventStore.readAll();
+    expect(events.some(event => event.type === DomainEventName.TRANSACTIONAL_STATE_REJECTED)).toBe(false);
+  });
+
+  it('a state NOT listed in prePlanContractStates is gated (proves hardcoded literal is gone)', async () => {
+    // prePlanContractStates is omitted entirely — RequirementsAnalysis gets no special treatment.
+    fs.writeFileSync(path.join(tempRoot, 'harness.yaml'), `
+settings:
+  startState: RequirementsAnalysis
+  transactionalState:
+    enabled: true
+    requireWriteSet: true
+  artifacts:
+    baseDir: .pi/artifacts
+    templates:
+      planContract: .pi/artifacts/{{beadId}}/plan-contract.json
+  worktreePolicy:
+    default: always
+statechart:
+  terminalStates: [completed]
+  advanceOutcomes: [SUCCESS]
+  failedOutcomes: [FAILURE]
+  blockedOutcomes: [BLOCKED]
+states:
+  RequirementsAnalysis:
+    identity: { role: "Analyst", expertise: "Analysis", constraints: [] }
+    baseInstructions: "Analyse"
+    actions:
+      - id: a1
+        type: prompt
+    transitions: { SUCCESS: "completed", FAILURE: "RequirementsAnalysis" }
+`);
+    configLoader.reset();
+    // Plan contract with an ignored write set path — would pass if state were
+    // pre-plan-contract but must now run validation and fail.
+    fs.writeFileSync(path.join(tempRoot, '.pi/artifacts/bd-1/plan-contract.json'), JSON.stringify({
+      writeSet: [{ path: 'ignored-tests/new_test.py' }]
+    }));
+
+    const result = await guard.validateSuccess('bd-1' as any, 'RequirementsAnalysis', worktreePath);
+
+    // Without the hardcoded literal, validation runs and finds the ignored write-set path.
+    expect(result.passed).toBe(false);
+    expect(result.ignoredWriteSetPaths).toEqual(['ignored-tests/new_test.py']);
+
+    const events = await eventStore.readAll();
+    expect(events.some(event => event.type === DomainEventName.TRANSACTIONAL_STATE_REJECTED)).toBe(true);
   });
 });

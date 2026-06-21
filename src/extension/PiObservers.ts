@@ -33,7 +33,8 @@ import { type Observability, SpanStatusValue } from '../core/Observability.js';
 import type { RuntimeServices } from '../core/RuntimeServices.js';
 import type { HarnessConfig } from '../core/ConfigLoader.js';
 import type { TeammateEvent } from '../core/TeammateEvents.js';
-import { App, DomainEventName, TeammateEventType, ToolResultStatus } from '../constants/domain.js';
+import type { TeammateEventType} from '../constants/domain.js';
+import { App, DomainEventName, ToolResultStatus } from '../constants/domain.js';
 import { Component, EnvVars, OtelAttr, PiEventName, SpanName } from '../constants/infra.js';
 import {
   isRecord,
@@ -55,6 +56,18 @@ import { handleAgentLifecycleFailure } from './AgentLifecycleController.js';
 import type { ActiveRun } from './SessionTypes.js';
 import { ToolResultRecorder } from '../core/ToolResultRecorder.js';
 import { v7 as uuidv7 } from 'uuid';
+
+// ── Narrow dependency surface (pi-experiment-amq0.6) ─────────────────────────
+//
+// Target narrow type for the Pi-event-observer registration functions.
+// registerPiToolObservers and registerAgentLifecycleObservers currently receive
+// the full RuntimeServices bag (allowlisted in the architecture gate); this
+// interface defines the narrowed surface they should converge to in future beads.
+export interface PiObserverDeps {
+  eventStore: import('../core/EventStore.js').EventStore;
+  configLoader: import('../core/ConfigLoader.js').ConfigLoader;
+  observability: import('../core/Observability.js').Observability;
+}
 
 // ── context bags passed from extension.ts ────────────────────────────────────
 

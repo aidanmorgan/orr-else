@@ -212,13 +212,13 @@ export interface ContractLogger {
 
 const defaultLogger: ContractLogger = {
   warn(message: string): void {
-    // eslint-disable-next-line no-console
+     
     console.warn(message);
   }
 };
 
 // ---------------------------------------------------------------------------
-// (5) The two module-level singleton registries.
+// (5) The three module-level singleton registries.
 //
 // A generic last-wins registry: a second registration of the same name
 // REPLACES the prior callback and LOGS the override (it does NOT throw).
@@ -301,3 +301,370 @@ export const projections = new Registry<ProjectionDef>('projections');
 
 /** Exported for tests that need to assert registry behaviour generically. */
 export type { Registry };
+
+// ---------------------------------------------------------------------------
+// (6) Conformance Fixture interfaces, validator, and registry (qggd.1).
+//
+// Three generic fixture shapes — ToolClassificationFixture, BackendManifestFixture,
+// SchemaExampleFixture — declared locally (NO imports) so contract.ts stays lean.
+// Consumers call conformanceFixtures.register* at extension load; harness/tests
+// read via the getters. The harness ships ZERO consumer fixtures here.
+// ---------------------------------------------------------------------------
+
+/**
+ * Which class of evidence a tool produces.
+ * Mirrors EvidenceClass in src/core/RtkContract.ts but is declared locally
+ * here to keep contract.ts free of ./core imports (lean-imports invariant).
+ */
+export type ConformanceEvidenceClass =
+  | 'VERIFIER_BACKED_SEMANTIC_ARTIFACT'
+  | 'CONTROL_PLANE_ACK'
+  | 'PRESENCE_ONLY';
+
+/**
+ * Who owns the verify() callback for a tool, from the conformance perspective.
+ * Declared locally here (no ./core import).
+ */
+export type ConformanceVerifyOwner = 'harness' | 'consumer-extension' | 'none';
+
+/**
+ * Generic per-tool evidence-class classification fixture.
+ *
+ * Consumers register one entry per required tool to describe how the harness
+ * should classify its evidence. The harness embeds NO consumer tool names —
+ * fixtures are registered by the consumer extension at load.
+ */
+export interface ToolClassificationFixture {
+  /** Tool name as declared in the consumer's harness.yaml requiredTools. */
+  toolName: string;
+  /** Which class of evidence this tool produces. */
+  evidenceClass: ConformanceEvidenceClass;
+  /** Whether the consumer declares expectsVerify:true for this tool. */
+  expectsVerify: boolean;
+  /** Whether a verify() callback is registered for this tool. */
+  hasVerifyCallback: boolean;
+  /** Who owns the verify() callback. */
+  verifyOwner: ConformanceVerifyOwner;
+  /** Optional rationale note. */
+  notes?: string;
+}
+
+/**
+ * One backend entry in a backend readiness manifest fixture.
+ * Mirrors BackendEntry in src/core/BackendReadiness.ts but declared locally.
+ */
+export interface BackendManifestFixtureEntry {
+  /** Unique service identifier. */
+  name: string;
+  /** Hostname to probe. Defaults to "localhost" when omitted. */
+  host?: string;
+  /** TCP port to probe (integer 1..65535). */
+  port: number;
+  /** Whether a missing backend is a fatal startup failure. */
+  required: boolean;
+  /** Human-readable remediation hint. */
+  remediation: string;
+  /** Optional human-readable description. */
+  description?: string;
+}
+
+/**
+ * Generic backend readiness manifest fixture.
+ *
+ * Consumers register one manifest describing their required backend services.
+ * The harness embeds NO consumer backend names — fixtures are registered by
+ * the consumer extension at load.
+ */
+export interface BackendManifestFixture {
+  /** Non-empty list of backend entries to probe. */
+  backends: BackendManifestFixtureEntry[];
+}
+
+/**
+ * One schema example (positive or negative) within a SchemaExampleFixture.
+ */
+export interface SchemaExampleEntry {
+  /** Optional human-readable label for the example. */
+  label?: string;
+  /** The example value (any JSON-compatible value). */
+  value: unknown;
+}
+
+/**
+ * Generic schema example fixture.
+ *
+ * Consumers register positive + negative examples for each schema they own.
+ * The harness embeds NO consumer schema ids — fixtures are registered by the
+ * consumer extension at load.
+ */
+export interface SchemaExampleFixture {
+  /** The schema id this fixture covers. */
+  schemaId: string;
+  /** One or more valid examples (must have at least one). */
+  positiveFixtures: SchemaExampleEntry[];
+  /** One or more invalid examples (must have at least one). */
+  negativeFixtures: SchemaExampleEntry[];
+}
+
+/**
+ * Thrown by the pure structural validators when a conformance fixture is
+ * malformed. Consumers catch this at registration time to surface clear errors.
+ */
+export class ConformanceFixtureValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConformanceFixtureValidationError';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pure structural validators (no AJV, no imports, no side effects).
+// Each validator throws ConformanceFixtureValidationError on malformed input.
+// ---------------------------------------------------------------------------
+
+const VALID_EVIDENCE_CLASSES: readonly ConformanceEvidenceClass[] = [
+  'VERIFIER_BACKED_SEMANTIC_ARTIFACT',
+  'CONTROL_PLANE_ACK',
+  'PRESENCE_ONLY',
+];
+
+const VALID_VERIFY_OWNERS: readonly ConformanceVerifyOwner[] = [
+  'harness',
+  'consumer-extension',
+  'none',
+];
+
+/** Validate a ToolClassificationFixture. Throws ConformanceFixtureValidationError on failure. */
+export function validateToolClassificationFixture(f: unknown): asserts f is ToolClassificationFixture {
+  if (typeof f !== 'object' || f === null) {
+    throw new ConformanceFixtureValidationError('ToolClassificationFixture must be a non-null object');
+  }
+  const obj = f as Record<string, unknown>;
+  if (typeof obj['toolName'] !== 'string' || (obj['toolName'] as string).length === 0) {
+    throw new ConformanceFixtureValidationError('ToolClassificationFixture.toolName must be a non-empty string');
+  }
+  if (!VALID_EVIDENCE_CLASSES.includes(obj['evidenceClass'] as ConformanceEvidenceClass)) {
+    throw new ConformanceFixtureValidationError(
+      `ToolClassificationFixture.evidenceClass must be one of: ${VALID_EVIDENCE_CLASSES.join(', ')}; got: ${String(obj['evidenceClass'])}`
+    );
+  }
+  if (typeof obj['expectsVerify'] !== 'boolean') {
+    throw new ConformanceFixtureValidationError('ToolClassificationFixture.expectsVerify must be a boolean');
+  }
+  if (typeof obj['hasVerifyCallback'] !== 'boolean') {
+    throw new ConformanceFixtureValidationError('ToolClassificationFixture.hasVerifyCallback must be a boolean');
+  }
+  if (!VALID_VERIFY_OWNERS.includes(obj['verifyOwner'] as ConformanceVerifyOwner)) {
+    throw new ConformanceFixtureValidationError(
+      `ToolClassificationFixture.verifyOwner must be one of: ${VALID_VERIFY_OWNERS.join(', ')}; got: ${String(obj['verifyOwner'])}`
+    );
+  }
+}
+
+/** Validate a BackendManifestFixture. Throws ConformanceFixtureValidationError on failure. */
+export function validateBackendManifestFixture(f: unknown): asserts f is BackendManifestFixture {
+  if (typeof f !== 'object' || f === null) {
+    throw new ConformanceFixtureValidationError('BackendManifestFixture must be a non-null object');
+  }
+  const obj = f as Record<string, unknown>;
+  if (!Array.isArray(obj['backends']) || (obj['backends'] as unknown[]).length === 0) {
+    throw new ConformanceFixtureValidationError('BackendManifestFixture.backends must be a non-empty array');
+  }
+  const backends = obj['backends'] as unknown[];
+  for (let i = 0; i < backends.length; i++) {
+    const entry = backends[i];
+    if (typeof entry !== 'object' || entry === null) {
+      throw new ConformanceFixtureValidationError(`BackendManifestFixture.backends[${i}] must be a non-null object`);
+    }
+    const e = entry as Record<string, unknown>;
+    if (typeof e['name'] !== 'string' || (e['name'] as string).length === 0) {
+      throw new ConformanceFixtureValidationError(`BackendManifestFixture.backends[${i}].name must be a non-empty string`);
+    }
+    if (
+      typeof e['port'] !== 'number' ||
+      !Number.isInteger(e['port']) ||
+      (e['port'] as number) < 1 ||
+      (e['port'] as number) > 65535
+    ) {
+      throw new ConformanceFixtureValidationError(
+        `BackendManifestFixture.backends[${i}].port must be an integer in 1..65535; got: ${String(e['port'])}`
+      );
+    }
+    if (typeof e['required'] !== 'boolean') {
+      throw new ConformanceFixtureValidationError(`BackendManifestFixture.backends[${i}].required must be a boolean`);
+    }
+    if (typeof e['remediation'] !== 'string' || (e['remediation'] as string).length === 0) {
+      throw new ConformanceFixtureValidationError(`BackendManifestFixture.backends[${i}].remediation must be a non-empty string`);
+    }
+  }
+}
+
+/** Validate a SchemaExampleFixture. Throws ConformanceFixtureValidationError on failure. */
+export function validateSchemaExampleFixture(f: unknown): asserts f is SchemaExampleFixture {
+  if (typeof f !== 'object' || f === null) {
+    throw new ConformanceFixtureValidationError('SchemaExampleFixture must be a non-null object');
+  }
+  const obj = f as Record<string, unknown>;
+  if (typeof obj['schemaId'] !== 'string' || (obj['schemaId'] as string).length === 0) {
+    throw new ConformanceFixtureValidationError('SchemaExampleFixture.schemaId must be a non-empty string');
+  }
+  if (!Array.isArray(obj['positiveFixtures']) || (obj['positiveFixtures'] as unknown[]).length === 0) {
+    throw new ConformanceFixtureValidationError('SchemaExampleFixture.positiveFixtures must be a non-empty array');
+  }
+  if (!Array.isArray(obj['negativeFixtures']) || (obj['negativeFixtures'] as unknown[]).length === 0) {
+    throw new ConformanceFixtureValidationError('SchemaExampleFixture.negativeFixtures must be a non-empty array');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// ConformanceFixtureRegistry — last-wins-with-warn semantics.
+// Classifications keyed by toolName; schemaExamples keyed by schemaId;
+// manifests accumulated as a list (no natural key for a whole manifest).
+// ---------------------------------------------------------------------------
+
+class ConformanceFixtureRegistry {
+  private readonly classifications = new Map<string, ToolClassificationFixture>();
+  private readonly manifests: BackendManifestFixture[] = [];
+  private readonly examples = new Map<string, SchemaExampleFixture>();
+  private logger: ContractLogger = defaultLogger;
+
+  /**
+   * Register a ToolClassificationFixture. Last-wins: a second registration for
+   * the same toolName replaces the prior one and logs the override.
+   */
+  registerToolClassification(fixture: ToolClassificationFixture): void {
+    validateToolClassificationFixture(fixture);
+    if (this.classifications.has(fixture.toolName)) {
+      this.logger.warn(
+        `[orr-else/contract] conformanceFixtures: re-registering toolClassification "${fixture.toolName}" — replacing the prior registration (last-wins).`
+      );
+    }
+    this.classifications.set(fixture.toolName, fixture);
+  }
+
+  /**
+   * Register a BackendManifestFixture. Manifests are accumulated as a list
+   * (no single natural key). Appends unconditionally.
+   */
+  registerBackendManifest(fixture: BackendManifestFixture): void {
+    validateBackendManifestFixture(fixture);
+    this.manifests.push(fixture);
+  }
+
+  /**
+   * Register a SchemaExampleFixture. Last-wins: a second registration for
+   * the same schemaId replaces the prior one and logs the override.
+   */
+  registerSchemaExample(fixture: SchemaExampleFixture): void {
+    validateSchemaExampleFixture(fixture);
+    if (this.examples.has(fixture.schemaId)) {
+      this.logger.warn(
+        `[orr-else/contract] conformanceFixtures: re-registering schemaExample "${fixture.schemaId}" — replacing the prior registration (last-wins).`
+      );
+    }
+    this.examples.set(fixture.schemaId, fixture);
+  }
+
+  /** All registered tool classification fixtures (in insertion order). */
+  toolClassifications(): readonly ToolClassificationFixture[] {
+    return [...this.classifications.values()];
+  }
+
+  /** All registered backend manifest fixtures (in registration order). */
+  backendManifests(): readonly BackendManifestFixture[] {
+    return [...this.manifests];
+  }
+
+  /** All registered schema example fixtures (in insertion order). */
+  schemaExamples(): readonly SchemaExampleFixture[] {
+    return [...this.examples.values()];
+  }
+
+  /** All registered tool names (for diagnostics). */
+  toolClassificationNames(): string[] {
+    return [...this.classifications.keys()];
+  }
+
+  /** All registered schema ids (for diagnostics). */
+  schemaExampleIds(): string[] {
+    return [...this.examples.keys()];
+  }
+
+  /**
+   * Swap the logger (test seam). Returns the registry for chaining.
+   */
+  withLogger(logger: ContractLogger): this {
+    this.logger = logger;
+    return this;
+  }
+}
+
+/**
+ * The harness-owned conformance fixture registry. Consuming-project extensions
+ * call `conformanceFixtures.register*` at load; the harness/tests read via the
+ * getters. The harness ships ZERO consumer fixtures here — all fixtures are
+ * registered by consumers.
+ *
+ * Three fixture kinds are supported:
+ *   - toolClassifications: per-tool evidence-class classifications (keyed by toolName).
+ *   - backendManifests: backend readiness manifest descriptions (accumulated list).
+ *   - schemaExamples: schema positive/negative fixture sets (keyed by schemaId).
+ */
+export const conformanceFixtures = new ConformanceFixtureRegistry();
+
+/** Exported for tests that need to construct or type the registry. */
+export type { ConformanceFixtureRegistry };
+
+// ---------------------------------------------------------------------------
+// (7) Generic drift-check scaffolding (qggd.1).
+//
+// Pure functions that operate over WHATEVER is registered, not hardcoded constants.
+// Takes inputs as arguments — the harness embeds no consumer lists.
+// ---------------------------------------------------------------------------
+
+/**
+ * Result of a coverage check: which required names are missing from the registered
+ * set, and which registered names are not in the required set.
+ */
+export interface CoverageCheckResult {
+  /** Required names absent from the registered fixtures. */
+  missing: string[];
+  /** Registered names not present in the required set. */
+  extra: string[];
+}
+
+/**
+ * Check whether the registered tool classifications cover a given required set.
+ *
+ * @param registeredClassifications - Fixtures currently registered (from toolClassifications()).
+ * @param requiredToolNames - The consumer-supplied set of required tool names to cover.
+ * @returns { missing, extra } — both empty arrays means full coverage with no extras.
+ */
+export function checkToolClassificationCoverage(
+  registeredClassifications: readonly ToolClassificationFixture[],
+  requiredToolNames: readonly string[]
+): CoverageCheckResult {
+  const registeredSet = new Set(registeredClassifications.map((f) => f.toolName));
+  const requiredSet = new Set(requiredToolNames);
+  const missing = [...requiredSet].filter((n) => !registeredSet.has(n));
+  const extra = [...registeredSet].filter((n) => !requiredSet.has(n));
+  return { missing, extra };
+}
+
+/**
+ * Check whether the registered schema examples cover a given set of schema ids.
+ *
+ * @param registeredExamples - Fixtures currently registered (from schemaExamples()).
+ * @param requiredSchemaIds - The consumer-supplied set of schema ids to cover.
+ * @returns { missing, extra } — both empty arrays means full coverage with no extras.
+ */
+export function checkSchemaExampleCoverage(
+  registeredExamples: readonly SchemaExampleFixture[],
+  requiredSchemaIds: readonly string[]
+): CoverageCheckResult {
+  const registeredSet = new Set(registeredExamples.map((f) => f.schemaId));
+  const requiredSet = new Set(requiredSchemaIds);
+  const missing = [...requiredSet].filter((n) => !registeredSet.has(n));
+  const extra = [...registeredSet].filter((n) => !requiredSet.has(n));
+  return { missing, extra };
+}

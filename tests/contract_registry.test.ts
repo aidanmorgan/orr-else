@@ -17,10 +17,15 @@ import { fileURLToPath } from 'node:url';
 import {
   verifier,
   skeletons,
+  conformanceFixtures,
   VerifyVerdict,
   type VerifyContext,
   type VerifyResult
 } from 'orr-else/contract';
+import { createFreshRegistrySet } from '../src/core/ContractRegistrySet.js';
+// Used for drain tests — must use the same module instance as ContractRegistrySet.ts
+// (relative path to src/contract.ts, not the dist package subpath).
+import { conformanceFixtures as conformanceFixturesSrc } from '../src/contract.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -147,5 +152,74 @@ describe('registries are module-level singletons (AC5)', () => {
     const TOOL = 'contract_singleton_tool';
     again.verifier.register(TOOL, () => ({ verdict: VerifyVerdict.PASS, reasons: [] }));
     expect(verifier.has(TOOL)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// qggd.1 — conformanceFixtures singleton reachable via orr-else/contract subpath
+// ---------------------------------------------------------------------------
+
+describe('conformanceFixtures — singleton reachable via orr-else/contract subpath (qggd.1)', () => {
+  it('conformanceFixtures is exported from the orr-else/contract package subpath', () => {
+    expect(conformanceFixtures).toBeDefined();
+    expect(typeof conformanceFixtures.registerToolClassification).toBe('function');
+    expect(typeof conformanceFixtures.registerBackendManifest).toBe('function');
+    expect(typeof conformanceFixtures.registerSchemaExample).toBe('function');
+    expect(typeof conformanceFixtures.toolClassifications).toBe('function');
+    expect(typeof conformanceFixtures.backendManifests).toBe('function');
+    expect(typeof conformanceFixtures.schemaExamples).toBe('function');
+  });
+
+  it('a second import of the contract subpath yields the SAME conformanceFixtures instance', async () => {
+    const again = await import('orr-else/contract');
+    expect(again.conformanceFixtures).toBe(conformanceFixtures);
+  });
+
+  it('a registration made via conformanceFixtures is visible via a re-import (singleton)', async () => {
+    const UNIQUE_TOOL = `contract_subpath_singleton_tool_${Date.now()}`;
+    conformanceFixtures.registerToolClassification({
+      toolName: UNIQUE_TOOL,
+      evidenceClass: 'PRESENCE_ONLY',
+      expectsVerify: false,
+      hasVerifyCallback: false,
+      verifyOwner: 'none',
+    });
+    const again = await import('orr-else/contract');
+    const found = again.conformanceFixtures.toolClassifications().find(f => f.toolName === UNIQUE_TOOL);
+    expect(found).toBeDefined();
+    expect(found?.evidenceClass).toBe('PRESENCE_ONLY');
+  });
+});
+
+describe('ContractRegistrySet — conformanceFixtures drainFromGlobals (qggd.1)', () => {
+  it('drainFromGlobals copies a globally-registered tool classification into the fresh per-runtime set', () => {
+    // Register via the SOURCE module instance (same as ContractRegistrySet's globalConformanceFixtures).
+    // Using the dist package subpath would register into a different module instance.
+    const UNIQUE_TOOL = `drain_subpath_tool_${Date.now()}`;
+    conformanceFixturesSrc.registerToolClassification({
+      toolName: UNIQUE_TOOL,
+      evidenceClass: 'CONTROL_PLANE_ACK',
+      expectsVerify: false,
+      hasVerifyCallback: true,
+      verifyOwner: 'harness',
+    });
+
+    const freshSet = createFreshRegistrySet();
+    // Before drain: not present
+    expect(freshSet.conformanceFixtures.toolClassifications().find(f => f.toolName === UNIQUE_TOOL)).toBeUndefined();
+
+    freshSet.drainFromGlobals();
+
+    // After drain: present with correct values
+    const drained = freshSet.conformanceFixtures.toolClassifications().find(f => f.toolName === UNIQUE_TOOL);
+    expect(drained).toBeDefined();
+    expect(drained?.evidenceClass).toBe('CONTROL_PLANE_ACK');
+  });
+
+  it('conformanceFixtures is a peer field on ContractRegistrySet alongside verifier/skeletons/projections', () => {
+    const freshSet = createFreshRegistrySet();
+    expect(freshSet.conformanceFixtures).toBeDefined();
+    expect(typeof freshSet.conformanceFixtures.registerToolClassification).toBe('function');
+    expect(typeof freshSet.conformanceFixtures.toolClassifications).toBe('function');
   });
 });

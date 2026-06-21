@@ -48,7 +48,7 @@ export class TransactionalStateGuard {
     if (!settings?.enabled || !settings.requireWriteSet) {
       return this.pass();
     }
-    if (this.isPrePlanContractState(stateId)) {
+    if (this.isPrePlanContractState(stateId, settings)) {
       return this.pass();
     }
 
@@ -109,7 +109,7 @@ export class TransactionalStateGuard {
     if (!settings?.enabled || !settings.requireWriteSet) {
       return this.pass();
     }
-    if (this.isPrePlanContractState(stateId)) {
+    if (this.isPrePlanContractState(stateId, settings)) {
       return this.pass();
     }
 
@@ -246,8 +246,8 @@ export class TransactionalStateGuard {
     return this.planWriteSet.normalizeRelativePath(filePath);
   }
 
-  private isPrePlanContractState(stateId: string): boolean {
-    return (TransactionalStateDefaults.PRE_PLAN_CONTRACT_STATE_IDS as readonly string[]).includes(stateId);
+  private isPrePlanContractState(stateId: string, settings: { prePlanContractStates?: string[] } | undefined): boolean {
+    return (settings?.prePlanContractStates ?? []).includes(stateId);
   }
 
   private async restoreConfiguredUnapprovedPaths({

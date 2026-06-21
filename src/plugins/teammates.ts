@@ -5,14 +5,14 @@ import { v7 as uuidv7 } from 'uuid';
 import { parse as parseShellCommand, quote as quoteShellArgs } from 'shell-quote';
 import type { ApiAddress, BeadId } from '../types/index.js';
 
-import { ConfigLoader } from '../core/ConfigLoader.js';
+import type { ConfigLoader } from '../core/ConfigLoader.js';
 import { Logger } from '../core/Logger.js';
 import { validateHandoffPayload, HandoffSchemaId } from '../core/HandoffSchemas.js';
-import { Observability } from '../core/Observability.js';
+import type { Observability } from '../core/Observability.js';
 import { redactPaneText } from '../core/PaneTextRedactor.js';
 import { scanPaneTranscript, hasScanFindings, formatScanSummary, type PaneTranscriptScanResult } from '../core/PaneTranscriptScanner.js';
 import { resolveProjectFrom } from '../core/Paths.js';
-import { EventStore } from '../core/EventStore.js';
+import type { EventStore } from '../core/EventStore.js';
 import { nodeRuntimeEnvironment, type RuntimeEnvironment } from '../core/RuntimeEnvironment.js';
 import { computeBuildProvenance } from '../core/BuildProvenance.js';
 import type { RuntimePlugin, RuntimeTool } from '../core/RuntimeServices.js';

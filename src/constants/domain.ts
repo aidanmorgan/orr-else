@@ -609,6 +609,30 @@ export enum DomainEventName {
    * replayImpact: INFORMATIONAL — diagnostic only, no state mutation.
    */
   CONTEXT_COMPACTION_WARNING = 'CONTEXT_COMPACTION_WARNING',
+
+  /**
+   * pi-experiment-6q0y.47: Pipeline stage rejection structured event.
+   *
+   * Emitted when an existing harness policy rejects or blocks a request at
+   * a named pipeline stage. This event is ADDITIVE alongside existing rejection
+   * paths — it records the structured rejection identity for audit and replay
+   * without changing any existing control flow (AC3 no-behavior-change).
+   *
+   * Carries: { stage, policyId, decision, idempotencyKey, evidenceRefs,
+   *   beadId?, stateId?, actionId?, runId? }.
+   *
+   * stage          — PipelineStage: which stage rejected the request.
+   * policyId       — stable policy module ID (e.g. 'LOOP_DETECTION').
+   * decision       — PipelineDecision: ADMIT | REJECT | BLOCK | SKIP.
+   * idempotencyKey — deterministic key (stage:policyId:decision:identity).
+   * evidenceRefs   — array of { semanticPath, byteCount, sha256 } artifact refs.
+   *
+   * NO raw bodies — evidenceRefs contains ONLY hashes/refs (AC5).
+   * DETERMINISTIC: no Date.now() or Math.random() in the rejection record.
+   * DIAGNOSTIC ONLY: no state mutation may result from this event.
+   * replayImpact: AUDIT — observability only; not consumed by any projection.
+   */
+  PIPELINE_STAGE_REJECTED = 'PIPELINE_STAGE_REJECTED',
 }
 
 // ---------------------------------------------------------------------------

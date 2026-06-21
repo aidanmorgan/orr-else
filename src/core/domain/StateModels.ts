@@ -1,5 +1,5 @@
-import { ChecklistItem } from '../ProtocolParser.js';
-import { ActionContextMode, ActionRunContext, ActionType, CwdMode, ProjectToolType, StateContextPolicy, ThinkingLevel, ToolValidationCondition } from '../../constants/domain.js';
+import type { ChecklistItem } from '../ProtocolParser.js';
+import type { ActionContextMode, ActionRunContext, ActionType, CwdMode, ProjectToolType, StateContextPolicy, ThinkingLevel, ToolValidationCondition } from '../../constants/domain.js';
 import type { ProjectToolBuiltinRootKind } from '../../constants/domain.js';
 import type { RtkCancellationPolicy, RtkIdempotencyClass } from '../RtkContract.js';
 
@@ -1203,6 +1203,11 @@ export interface HarnessConfig {
       requireVerifierObligations?: boolean;
       requireConflictPolicy?: boolean;
       evidenceStore?: string;
+      /**
+       * State IDs that run before the plan contract exists; the transactional-state guard
+       * skips write-set validation for these. Default: none.
+       */
+      prePlanContractStates?: string[];
     };
     artifacts?: ArtifactConfig;
     /**

@@ -32,7 +32,7 @@
  *   - bare ESC followed by a single non-[ character (e.g. ESC c, ESC 7/8)
  */
 export const ANSI_ESCAPE_PATTERN =
-  // eslint-disable-next-line no-control-regex
+   
   /\x1b(?:\[[0-9;?]*[A-Za-z]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[^[\]])/g;
 
 /**

@@ -162,6 +162,13 @@ export interface VerifierGateContext {
   writeSet: string[];
   /** Declared-artifact name → artifact PATH. */
   artifacts: Record<string, string>;
+  /**
+   * Absolute path to the project root (6q0y.13). When provided, project-tool
+   * rtkSummary.owningFile paths are validated to exist on disk at
+   * path.join(projectRoot, owningFile). Passed through to validateToolEvidenceHandle
+   * so that canonical evidence handle validation can check project-tool owning files.
+   */
+  projectRoot?: string;
 }
 
 /** Optional dependency injection for tests. */
@@ -330,7 +337,8 @@ function classifyRunStatus(rawStatus: string | undefined): 'PASSED' | 'REJECTED'
  */
 function validateEventHandle(
   rawHandle: unknown,
-  tool: string
+  tool: string,
+  projectRoot?: string
 ): { valid: true; handle: ToolEvidenceHandle } | { valid: false; errors: string[] } {
   if (rawHandle === undefined || rawHandle === null) {
     return {
@@ -347,7 +355,7 @@ function validateEventHandle(
   // The gate does NOT enforce semanticArtifactPath presence here for PASSED runs —
   // that is the responsibility of the per-tool TOOL_MISSING_ARTIFACT check (zog2.8).
   // Tools with registered verify() callbacks handle absent artifacts themselves.
-  const result = validateToolEvidenceHandle(rawHandle, { expectedToolName: tool });
+  const result = validateToolEvidenceHandle(rawHandle, { expectedToolName: tool, projectRoot });
   if (!result.valid) {
     // Filter out the semanticArtifactPath-required-for-PASSED error: the gate uses
     // TOOL_MISSING_ARTIFACT (for presence-only tools) for clearer diagnostics.
@@ -438,7 +446,7 @@ export async function runVerifierGate(
   for (const [tool, event] of latestByTool) {
     if (!event) continue;
     const rawHandle = readEventEvidenceHandle(event);
-    const validation = validateEventHandle(rawHandle, tool);
+    const validation = validateEventHandle(rawHandle, tool, ctx.projectRoot);
     if (validation.valid) {
       // Cast to VerifyEvidenceHandle — ToolEvidenceHandle is a structural superset.
       evidenceHandles[tool] = validation.handle as VerifyEvidenceHandle;
@@ -469,7 +477,7 @@ export async function runVerifierGate(
     // (2) Validate the canonical ToolEvidenceHandle from the event.
     //     Fail CLOSED if no handle or invalid handle (pi-experiment-yhec).
     const rawHandle = readEventEvidenceHandle(event);
-    const handleValidation = validateEventHandle(rawHandle, tool);
+    const handleValidation = validateEventHandle(rawHandle, tool, ctx.projectRoot);
     if (!handleValidation.valid) {
       failures.push({ tool, kind: VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID, reasons: handleValidation.errors });
       perTool.push({ tool, reasons: handleValidation.errors, durationMs: 0 });
