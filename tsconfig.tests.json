@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "."
+  },
+  // Allowlist: only the clean inversion-contract / compile-time-conformance test
+  // files are included. The broader tests/ tree has ~1189 pre-existing type errors
+  // (vitest/esbuild strips types at runtime and never type-checks); fixing those
+  // is out of scope. The three files below compile to 0 errors alongside src/
+  // and carry intentional @ts-expect-error directives that are now enforced by
+  // `npm run typecheck`.
+  "include": [
+    "src",
+    "tests/tool_registry.test.ts",
+    "tests/projection_capable_store.test.ts",
+    "tests/support/fakeProjectionStore.ts"
+  ],
+  "exclude": ["dist", "node_modules"]
+}

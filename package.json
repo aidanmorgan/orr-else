@@ -30,7 +30,8 @@
     "build": "tsc",
     "prepare": "npm run build",
     "start": "node dist/bin/init.js",
-    "test": "vitest run"
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.tests.json"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
