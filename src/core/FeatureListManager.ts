@@ -1,7 +1,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { EventStore } from './EventStore.js';
-import { DomainEventName, FeatureStatus } from '../constants/index.js';
+import { DomainEventName, FeatureStatus } from '../constants/domain.js';
+import { Component } from '../constants/infra.js';
+import { Logger, type LoggerPort } from './Logger.js'
 
 export interface Feature {
   id: string;
@@ -12,11 +14,14 @@ export interface Feature {
 
 export class FeatureListManager {
   private filePath: string;
+  private readonly logger: LoggerPort;
 
   constructor(
     worktreePath: string,
-    private readonly eventStore: EventStore
+    private readonly eventStore: EventStore,
+    logger?: LoggerPort
   ) {
+    this.logger = logger ?? Logger;
     this.filePath = path.join(worktreePath, 'feature_list.json');
   }
 
@@ -24,7 +29,8 @@ export class FeatureListManager {
     if (!fs.existsSync(this.filePath)) return [];
     try {
       return JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-    } catch {
+    } catch (error) {
+      this.logger.warn(Component.CORE, 'Failed to parse feature list file', { filePath: this.filePath, error: String(error) });
       return [];
     }
   }

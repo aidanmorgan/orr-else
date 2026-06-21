@@ -1,19 +1,61 @@
-import { BeadStatus, EventName, RestartKind, TeammateEventType } from '../constants/index.js';
+import { BeadStatus, EventName, RestartKind, TeammateEventType } from '../constants/domain.js';
+import type { BeadId } from './ids.js';
 
-export type BeadId = string & { readonly __brand: unique symbol };
+export type {
+  BeadId,
+  StateId,
+  ActionId,
+  WorkerId,
+  SessionId,
+  RunId,
+  ToolName,
+  ToolInvocationId,
+  ArtifactId,
+  SchemaId,
+  EventId
+} from './ids.js';
+export {
+  asBeadId,
+  asStateId,
+  asActionId,
+  asWorkerId,
+  asSessionId,
+  asRunId,
+  asToolName,
+  asToolInvocationId,
+  asArtifactId,
+  asSchemaId,
+  asEventId,
+  requireBeadId,
+  requireSessionId
+} from './ids.js';
+
+/**
+ * Shared mutable holder for the SignalingServer's bound address (WI-7).
+ * Created once in createRuntimeServices, mutated by startOrrElse after the
+ * server binds. All TeammateFactory instances that hold a reference to this
+ * object see the bound port at spawn time — no process.env mutation required.
+ */
+export interface ApiAddress {
+  port?: string;
+  base?: string;
+}
 
 export interface Bead {
   id: BeadId;
   title: string;
   status: string;
+  priority?: number;
   description?: string;
   notes?: string;
+  acceptance_criteria?: string;
   assigned_to?: string;
   worktree_path?: string;
   changed_files: string[];
   logs: string[];
   dependencies: BeadId[];
   checklists?: Record<string, { checked: boolean; evidence?: string }>;
+  checkedItemsTruncated?: boolean;
   dynamicChecklists?: Record<string, unknown>;
   retryCount: number;
   compactionCount: number;
@@ -21,7 +63,9 @@ export interface Bead {
   subState?: string;
   totalExecutionTimeMs: number;
   handovers: Record<string, string>;
+  handoversTruncated?: boolean;
   completedActionIds: string[];
+  completedActionIdsTruncated?: boolean;
   restartRequested?: boolean;
   restartKind?: RestartKind | string;
   restartEvent?: string;
@@ -32,6 +76,9 @@ export interface Bead {
     expiresAt: string;
   };
   leaseSessionId?: string;
+  /** Free-form bead metadata from `bd show --json` with reserved keys stripped.
+   *  Values are native JSON types (bd infers booleans/integers). */
+  metadata?: Record<string, string | number | boolean>;
 }
 
 export interface BeadDependencyRecord {
@@ -40,7 +87,6 @@ export interface BeadDependencyRecord {
   type?: string;
   created_at?: string;
   created_by?: string;
-  metadata?: string | Record<string, unknown>;
 }
 
 export interface BeadCommentRecord {
@@ -77,6 +123,10 @@ export interface HarnessBeadMetadata {
     expiresAt: string;
   };
   leaseSessionId?: string;
+  /** Set when a BEAD_TOMBSTONED event has been recorded — the task-store
+   *  record no longer exists and this Bead must not be scheduled or counted
+   *  as live/ready work. */
+  tombstoned?: boolean;
 }
 
 export interface BeadsIssueRecord {
@@ -94,9 +144,6 @@ export interface BeadsIssueRecord {
   created_at?: string;
   created_by?: string;
   updated_at?: string;
-  metadata?: Record<string, unknown> & {
-    orr_else?: HarnessBeadMetadata;
-  };
   labels?: string[];
   dependencies?: BeadDependencyRecord[];
   comments?: BeadCommentRecord[];
