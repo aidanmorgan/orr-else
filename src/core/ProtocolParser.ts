@@ -1,4 +1,4 @@
-import { BuiltInToolName, ChecklistItemType } from '../constants/index.js';
+import { BuiltInToolName, ChecklistItemType, ChecklistPromptSuffix } from '../constants/domain.js';
 
 export type ChecklistType = ChecklistItemType;
 
@@ -17,17 +17,17 @@ export interface ChecklistItem {
 export class ProtocolParser {
   public generatePrompt(requiredItems: ChecklistItem[]): string {
     const items = requiredItems.map(req => {
-      let suffix = '(MANDATORY)';
-      if (!req.mandatory) suffix = '(OPTIONAL)';
-      if (req.type === ChecklistItemType.TOOL) suffix = '(HARNESS TOOL CHECK)';
-      if (req.type === ChecklistItemType.SCRIPT) suffix = '(HARNESS SCRIPT CHECK)';
+      let suffix: string = ChecklistPromptSuffix.MANDATORY;
+      if (!req.mandatory) suffix = ChecklistPromptSuffix.OPTIONAL;
+      if (req.type === ChecklistItemType.TOOL) suffix = ChecklistPromptSuffix.TOOL;
+      if (req.type === ChecklistItemType.SCRIPT) suffix = ChecklistPromptSuffix.SCRIPT;
       
       return `- ${req.text} ${suffix}`;
     }).join('\n');
 
     return `
 ### MANDATORY PROTOCOL: TICK CHECKLIST ITEMS
-To complete this task, you MUST use the \`${BuiltInToolName.TICK_ITEMS}\` tool to record evidence for completed checklist items. Prefer one batched call for all completed items; use \`${BuiltInToolName.TICK_ITEM}\` only for a single-item compatibility update.
+To complete this task, you MUST use the \`${BuiltInToolName.TICK_ITEMS}\` tool to record evidence for completed checklist items (one or more items per call).
 
 ${items}
 

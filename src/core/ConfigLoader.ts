@@ -1,28 +1,40 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import * as yaml from 'yaml';
-import AjvModule from 'ajv';
-import addFormatsModule from 'ajv-formats';
-import { ResolvedLLMConfig, HarnessConfig } from './domain/StateModels.js';
-import { resolveInstall, resolveProject } from './Paths.js';
-import { Logger } from './Logger.js';
-import {
-  Component,
-  DEFAULT_OBSERVED_PI_TOOLS,
-  DefaultModelName,
-  Defaults,
-  EnvVars,
-  EventName,
-  LLMProviderName,
-  ModelProviderKey,
-  ThinkingLevel
-} from '../constants/index.js';
-
-const Ajv = AjvModule.default || AjvModule;
-const addFormats = addFormatsModule.default || addFormatsModule;
+import { ResolvedLLMConfig, HarnessConfig, type ResolvedHarnessConfig, type RawHarnessConfig } from './domain/StateModels.js';
+import { resolveProjectFrom } from './Paths.js';
+import { Logger, type LoggerPort } from './Logger.js'
+import { getPackagedSchemaPath } from './SchemaRegistry.js';
+import { isRecord, mergeReplacingArrays } from './RecordUtils.js';
+import { nodeRuntimeEnvironment, type RuntimeEnvironment } from './RuntimeEnvironment.js';
+import { EventName, LLMProviderName, ModelProviderKey, SubscriptionProviderToken, ThinkingLevel } from '../constants/domain.js';
+import { Component, DEFAULT_OBSERVED_PI_TOOLS, DefaultModelName, Defaults, EnvVars, SchedulerDefaults } from '../constants/infra.js';
+import { ConfigFileSource } from './ConfigFileSource.js';
+import { ConfigParser } from './ConfigParser.js';
+import { ConfigNormalizer } from './ConfigNormalizer.js';
+import { ConfigValidator } from './ConfigValidator.js';
+import { ConfigReferenceResolver } from './ConfigReferenceResolver.js';
 
 const DEFAULT_CONFIG_FILE = 'harness.yaml';
 const CONFIG_ENV_VAR = EnvVars.CONFIG_PATH;
+
+/**
+ * Map a configured provider string to the Pi provider name passed to
+ * `pi --provider`. When the configured string contains the `codex` or
+ * `claude` subscription token (case-insensitive), route to the matching Pi
+ * subscription (OAuth) provider so teammates run on a ChatGPT/Codex or
+ * Claude Pro/Max subscription. Any other value passes through unchanged, so
+ * explicit API-key providers such as `openai` and `anthropic` keep working.
+ */
+export function resolveProviderName(provider: string): string {
+  const normalized = provider.toLowerCase();
+  if (normalized.includes(SubscriptionProviderToken.CODEX)) {
+    return LLMProviderName.OPENAI_CODEX;
+  }
+  if (normalized.includes(SubscriptionProviderToken.CLAUDE)) {
+    return LLMProviderName.ANTHROPIC;
+  }
+  return provider;
+}
 
 const DEFAULTS: Partial<HarnessConfig> = {
   settings: {
@@ -69,42 +81,68 @@ const DEFAULTS: Partial<HarnessConfig> = {
     }
   },
   scheduler: {
-    weights: {
-      waitTime: 1.0,
-      executionTime: 0.5,
-      progress: 2.0,
-      penalty: 1.0
-    }
+    weights: SchedulerDefaults.DEFAULT_WEIGHTS
   }
 };
 
 export class ConfigLoader {
   private cached: HarnessConfig | null = null;
-  private configPath: string | null = null;
+  private cachedPath: string | null = null;
+  private cachedSignature: { mtimeMs: number; ctimeMs: number; size: number } | null = null;
+
+  private readonly source: ConfigFileSource;
+  private readonly parser: ConfigParser;
+  private readonly normalizer: ConfigNormalizer;
+  private readonly validator: ConfigValidator;
+  private readonly resolver: ConfigReferenceResolver;
+
+  private readonly logger: LoggerPort;
+
+  constructor(
+    private readonly env: RuntimeEnvironment = nodeRuntimeEnvironment,
+    private readonly projectRoot: string = process.cwd(),
+    logger?: LoggerPort
+  ) {
+    this.logger = logger ?? Logger;
+    this.source = new ConfigFileSource(env, projectRoot);
+    this.parser = new ConfigParser(projectRoot);
+    this.normalizer = new ConfigNormalizer();
+    this.validator = new ConfigValidator(
+      projectRoot,
+      () => this.getConfigPath(),
+      () => this.resolveInstallSchemaPath(),
+      this.logger
+    );
+    this.resolver = new ConfigReferenceResolver(projectRoot);
+  }
 
   private normalizeConfigPath(filePath: string): string {
-    return path.isAbsolute(filePath) ? filePath : resolveProject(filePath);
+    return path.isAbsolute(filePath) ? filePath : resolveProjectFrom(this.projectRoot, filePath);
   }
 
   public setConfigPath(filePath: string) {
     const nextPath = this.normalizeConfigPath(filePath);
-    if (this.configPath === nextPath) return;
-    this.configPath = nextPath;
+    // Compare against the explicitly set path (not env-var fallback) to match original behavior
+    if (this.source.getExplicitConfigPath() === nextPath) return;
+    this.source.setConfigPath(filePath);
     this.cached = null;
+    this.cachedPath = null;
+    this.cachedSignature = null;
   }
 
   public getConfigPath(): string {
-    return this.normalizeConfigPath(this.configPath || process.env[CONFIG_ENV_VAR] || DEFAULT_CONFIG_FILE);
+    return this.source.getConfigPath();
   }
 
   public reset(): void {
     this.cached = null;
-    this.configPath = null;
+    this.source.reset();
+    this.cachedPath = null;
+    this.cachedSignature = null;
   }
 
   public load(filePath?: string): HarnessConfig {
     if (filePath) this.setConfigPath(filePath);
-    if (this.cached) return this.cached;
 
     const configPath = this.getConfigPath();
     let config: HarnessConfig;
@@ -114,107 +152,65 @@ export class ConfigLoader {
         throw new Error(`Configuration file not found: ${configPath}`);
       }
 
-      const fileContent = fs.readFileSync(configPath, 'utf8');
-      const parsed = yaml.parse(fileContent) || {};
-      config = this.deepMerge(DEFAULTS as Record<string, any>, parsed) as HarnessConfig;
-      this.resolveFileBackedFields(config);
+      const fileStat = fs.statSync(configPath);
+      const signature = {
+        mtimeMs: fileStat.mtimeMs,
+        ctimeMs: fileStat.ctimeMs,
+        size: fileStat.size
+      };
+      if (
+        this.cached
+        && this.cachedPath === configPath
+        && this.cachedSignature?.mtimeMs === signature.mtimeMs
+        && this.cachedSignature.ctimeMs === signature.ctimeMs
+        && this.cachedSignature.size === signature.size
+      ) {
+        return this.cached;
+      }
 
-      this.validate(config);
+      const fileContent = fs.readFileSync(configPath, 'utf8');
+      const parsed = this.parser.parse(fileContent);
+      // pi-experiment-202g: v2 admission check runs on the raw parsed document
+      // BEFORE defaults are merged, so DEFAULTS-injected fields (startState:undefined,
+      // teamLeadSystemPrompt, projectObjective) do not cause false rejections.
+      this.validator.preValidateV2Admission(parsed);
+      // pi-experiment-0dgy: normalize v2 map-form collections (tools, validationGates,
+      // states.<state>.actions) to sorted arrays with canonical map-derived IDs.
+      // Runs after preValidateV2Admission (which already validated grammar/conflicts)
+      // and before schema validation (which expects array form).
+      if (isRecord(parsed) && parsed['version'] === 2) {
+        this.normalizer.normalizeV2MapCollections(parsed);
+      }
+      // s3wp.10: expand tsProjectTool shorthand before merging with defaults
+      // so that the merged+validated config only ever sees type: command tools.
+      this.parser.expandTsProjectToolsInRaw(parsed);
+      const merged: unknown = this.normalizer.mergeWithDefaults(
+        DEFAULTS as Record<string, unknown>,
+        parsed
+      );
+      this.validator.validate(merged);
+      config = merged as HarnessConfig;
+      this.resolver.expandToolProfiles(config);
+      this.resolver.resolveFileBackedFields(config);
       this.cached = config;
+      this.cachedPath = configPath;
+      this.cachedSignature = signature;
       return config;
     } catch (error) {
-      Logger.error(Component.CONFIG, 'Failed to load configuration', { error: String(error) });
+      this.logger.error(Component.CONFIG, 'Failed to load configuration', { error: String(error) });
       throw error;
     }
   }
 
-  private validate(config: HarnessConfig) {
-    const ajv = new Ajv({ allErrors: true, useDefaults: true });
-    addFormats(ajv);
-
-    const projectSchemaPath = resolveProject('harness.schema.json');
-    const installSchemaPath = resolveInstall('harness.schema.json');
-    const schemaPath = fs.existsSync(installSchemaPath) ? installSchemaPath : projectSchemaPath;
-    if (!fs.existsSync(schemaPath)) {
-      Logger.warn(Component.CONFIG, 'Schema file not found, skipping validation', { path: schemaPath });
-      return;
-    }
-
-    const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
-    const validate = ajv.compile(schema);
-    const valid = validate(config);
-
-    if (!valid) {
-      const errors = validate.errors?.map(e => `${e.instancePath} ${e.message}`).join(', ');
-      throw new Error(`Configuration validation failed: ${errors}`);
-    }
+  /**
+   * Returns the absolute path to the packaged harness.schema.json.
+   * Protected so test subclasses can override it to inject a custom install path.
+   */
+  protected resolveInstallSchemaPath(): string {
+    return getPackagedSchemaPath();
   }
 
-  private deepMerge(target: Record<string, any>, source: Record<string, any>): Record<string, any> {
-    const output = { ...target };
-    for (const key of Object.keys(source)) {
-      if (Array.isArray(source[key])) {
-        output[key] = source[key];
-      } else if (this.isRecord(source[key]) && this.isRecord(target[key])) {
-        output[key] = this.deepMerge(target[key], source[key]);
-      } else {
-        output[key] = source[key];
-      }
-    }
-    return output;
-  }
-
-  private isRecord(value: unknown): value is Record<string, any> {
-    return !!value && typeof value === 'object' && !Array.isArray(value);
-  }
-
-  private resolveConfigPath(reference: string): string {
-    return path.isAbsolute(reference) ? reference : resolveProject(reference);
-  }
-
-  private resolveTextReference(value: unknown): unknown {
-    if (typeof value !== 'string' || !value.trim()) return value;
-    const filePath = this.resolveConfigPath(value);
-    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return value;
-    return fs.readFileSync(filePath, 'utf8');
-  }
-
-  private resolveChecklistReference(value: unknown): unknown {
-    if (Array.isArray(value) || value === undefined || value === null) return value;
-    if (typeof value !== 'string' || !value.trim()) return value;
-
-    const filePath = this.resolveConfigPath(value);
-    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-      throw new Error(`Checklist file not found: ${value}`);
-    }
-
-    const parsed = yaml.parse(fs.readFileSync(filePath, 'utf8'));
-    if (Array.isArray(parsed)) return parsed;
-    if (this.isRecord(parsed) && Array.isArray(parsed.items)) return parsed.items;
-    throw new Error(`Checklist file must contain an array or an { items: [...] } object: ${value}`);
-  }
-
-  private resolveFileBackedFields(config: HarnessConfig): void {
-    config.settings.harnessRestartPrompt = this.resolveTextReference(config.settings.harnessRestartPrompt) as string | undefined;
-    config.settings.contextRestartPrompt = this.resolveTextReference(config.settings.contextRestartPrompt) as string | undefined;
-
-    for (const gate of config.validationGates || []) {
-      gate.checklist = this.resolveChecklistReference(gate.checklist) as any;
-    }
-
-    for (const state of Object.values(config.states || {})) {
-      state.harnessRestartPrompt = this.resolveTextReference(state.harnessRestartPrompt) as string | undefined;
-      state.contextRestartPrompt = this.resolveTextReference(state.contextRestartPrompt) as string | undefined;
-      state.checklist = this.resolveChecklistReference(state.checklist) as any;
-
-      for (const action of state.actions || []) {
-        action.prompt = this.resolveTextReference(action.prompt) as string | undefined;
-        action.checklist = this.resolveChecklistReference(action.checklist) as any;
-      }
-    }
-  }
-
-  public resolveLLMConfig(stateId: string, config: HarnessConfig): ResolvedLLMConfig {
+    public resolveLLMConfig(stateId: string, config: HarnessConfig): ResolvedLLMConfig {
     const state = config.states[stateId];
     const providerKey = state?.llmProvider || config.settings.defaultProvider;
     const providerConfig = config.settings.modelProviders[providerKey] || {
@@ -224,10 +220,24 @@ export class ConfigLoader {
 
     return {
       providerKey,
-      provider: providerConfig.provider || providerKey,
+      provider: resolveProviderName(providerConfig.provider || providerKey),
       model: state?.model || providerConfig.model || config.settings.defaultModel,
       thinking: state?.thinking || providerConfig.thinking
     };
   }
 }
 export type { HarnessConfig };
+/**
+ * pi-experiment-amq0.12: Re-export canonical resolved/raw config types.
+ *
+ * ResolvedHarnessConfig — canonical post-admission type (= HarnessConfig).
+ *   Consumer signatures (Scheduler, FlowManager, CoordinatorController,
+ *   WorkerRunController, project-tool execution) should use this type to make
+ *   the compile-time narrowing explicit: unknown strings cannot reach them.
+ *
+ * RawHarnessConfig — untrusted input type (YAML → plain object) before
+ *   admission. Never pass this to consumers; pass it to ConfigValidator
+ *   for admission, which produces ResolvedHarnessConfig after rejection of
+ *   unknown enum values.
+ */
+export type { ResolvedHarnessConfig, RawHarnessConfig };

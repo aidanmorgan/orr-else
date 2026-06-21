@@ -24,9 +24,12 @@ import {
 } from '@opentelemetry/sdk-trace-base';
 import { v7 as uuidv7 } from 'uuid';
 import { ConfigLoader } from './ConfigLoader.js';
-import { Logger } from './Logger.js';
-import { resolveProject } from './Paths.js';
-import { App, Component, EnvVars, Numeric, ObservabilityDefaults } from '../constants/index.js';
+import { Logger, type LoggerPort } from './Logger.js'
+import { resolveProjectFrom } from './Paths.js';
+import { isRecord } from './RecordUtils.js';
+import { nodeRuntimeEnvironment, type RuntimeEnvironment } from './RuntimeEnvironment.js';
+import { App, ToolResultStatus } from '../constants/domain.js';
+import { Component, EnvVars, Numeric, ObservabilityDefaults, OperationalArtifactPath, OtelAttr } from '../constants/infra.js';
 
 export interface SpanContext {
   traceId: string;
@@ -49,6 +52,11 @@ export interface SpanCompletion {
   message?: string;
 }
 
+type ToolInvocationResult = {
+  success?: unknown;
+  status?: unknown;
+};
+
 class SessionIdGenerator implements IdGenerator {
   private readonly random = new RandomIdGenerator();
 
@@ -63,17 +71,50 @@ class SessionIdGenerator implements IdGenerator {
   }
 }
 
-class JsonlSpanExporter implements SpanExporter {
-  private readonly stream: fs.WriteStream;
+/**
+ * Exported for testability: the gate-before-reclaim/ENOSPC error-handler test
+ * (a1j1 AC#1) constructs an exporter and simulates a stream 'error' event to
+ * assert the handler swallows it rather than crashing the process.
+ *
+ * The stream is created lazily on first span write so that sessions with no
+ * spans leave no zero-byte trace file (rhne). Absence of a file means no spans;
+ * presence means the file contains at least one valid JSONL span record.
+ */
+export class JsonlSpanExporter implements SpanExporter {
+  // Null until the first span is written (lazy creation).
+  stream: fs.WriteStream | null = null;
 
-  constructor(private readonly filePath: string) {
-    this.stream = fs.createWriteStream(filePath, { flags: 'a' });
+  constructor(
+    private readonly filePath: string,
+    private readonly logger: LoggerPort = Logger
+  ) {}
+
+  private getOrCreateStream(): fs.WriteStream {
+    if (!this.stream) {
+      this.stream = fs.createWriteStream(this.filePath, { flags: 'a' });
+      // A WriteStream with no 'error' listener re-throws as an uncaught exception
+      // when the underlying write fails (e.g. ENOSPC on a full disk), crashing the
+      // process. Observability is best-effort telemetry: log and swallow the error
+      // so a failed trace write never takes down the harness.
+      this.stream.on('error', error => {
+        this.logger.warn(Component.OBSERVABILITY, 'OTEL JSONL trace stream write failed', {
+          filePath: this.filePath,
+          error: String(error)
+        });
+      });
+    }
+    return this.stream;
   }
 
   export(spans: ReadableSpan[], resultCallback: (result: { code: ExportResultCode; error?: Error }) => void): void {
+    if (spans.length === 0) {
+      resultCallback({ code: ExportResultCode.SUCCESS });
+      return;
+    }
     try {
+      const stream = this.getOrCreateStream();
       for (const span of spans) {
-        this.stream.write(`${JSON.stringify(this.serialize(span))}\n`);
+        stream.write(`${JSON.stringify(this.serialize(span))}\n`);
       }
       resultCallback({ code: ExportResultCode.SUCCESS });
     } catch (error) {
@@ -82,14 +123,16 @@ class JsonlSpanExporter implements SpanExporter {
   }
 
   async shutdown(): Promise<void> {
+    if (!this.stream) return;
     await new Promise<void>(resolve => {
-      this.stream.end(() => resolve());
+      this.stream!.end(() => resolve());
     });
   }
 
   async forceFlush(): Promise<void> {
+    if (!this.stream) return;
     await new Promise<void>((resolve, reject) => {
-      this.stream.write('', error => {
+      this.stream!.write('', error => {
         if (error) reject(error);
         else resolve();
       });
@@ -124,9 +167,21 @@ function hrTimeToUnixNano(hrTime: [number, number]): string {
   return (BigInt(hrTime[0]) * Numeric.NANOSECONDS_PER_SECOND + BigInt(hrTime[1])).toString();
 }
 
+function compactSpanString(value: string): string {
+  if (value.length <= ObservabilityDefaults.SPAN_ATTRIBUTE_MAX_CHARS) return value;
+  return `${value.slice(0, ObservabilityDefaults.SPAN_ATTRIBUTE_MAX_CHARS)}... [truncated; chars=${value.length}]`;
+}
+
+function cleanAttributeValue(value: string | number | boolean | undefined): string | number | boolean | undefined {
+  if (typeof value === 'string') return compactSpanString(value);
+  return value;
+}
+
 function cleanAttributes(attributes: SpanAttributes): Attributes {
   return Object.fromEntries(
-    Object.entries(attributes).filter((entry): entry is [string, string | number | boolean] => entry[1] !== undefined)
+    Object.entries(attributes)
+      .map(([key, value]) => [key, cleanAttributeValue(value)] as const)
+      .filter((entry): entry is [string, string | number | boolean] => entry[1] !== undefined)
   );
 }
 
@@ -135,13 +190,14 @@ function cleanAttributes(attributes: SpanAttributes): Attributes {
  * Defaults to a single JSONL file per Pi process under .pi/otel.
  */
 export class Observability {
-  private readonly sessionId = process.env[EnvVars.OBSERVABILITY_SESSION_ID] || uuidv7();
-  private readonly sessionStateId = process.env[EnvVars.SESSION_STATE_ID] || null;
-  private readonly sessionTraceId = this.sessionId.replace(/-/g, '');
+  private readonly sessionId: string;
+  private readonly sessionStateId: string | null;
+  private readonly sessionTraceId: string;
   private readonly contextStorage = new AsyncLocalStorage<SpanContext>();
   private readonly activeSpans: Map<string, OtelSpan> = new Map();
   private readonly calledTools: Set<string> = new Set();
-  private readonly toolResults: Map<string, any> = new Map();
+  private readonly toolResults: Map<string, unknown> = new Map();
+  private readonly passingToolResults: Map<string, unknown> = new Map();
 
   private provider: BasicTracerProvider | null = null;
   private tracer = trace.getTracer(App.TRACER_NAME, App.VERSION);
@@ -149,16 +205,34 @@ export class Observability {
   private currentFileName: string | null = null;
   private currentFilePath: string | null = null;
 
-  constructor(private readonly configLoader: ConfigLoader) {}
+  private readonly logger: LoggerPort;
+
+  constructor(
+    private readonly configLoader: ConfigLoader,
+    private readonly env: RuntimeEnvironment = nodeRuntimeEnvironment,
+    private readonly injectedProjectRoot: string = process.cwd(),
+    // Injected so the 'process.pid' span attribute is deterministic under test
+    // rather than read from the global directly (pf7v).
+    private readonly pid: number = process.pid,
+    logger?: LoggerPort
+  ) {
+    this.logger = logger ?? Logger;
+    this.sessionId = this.env.env(EnvVars.OBSERVABILITY_SESSION_ID) || uuidv7();
+    this.sessionStateId = this.env.env(EnvVars.SESSION_STATE_ID) || null;
+    this.sessionTraceId = this.sessionId.replace(/-/g, '');
+  }
 
   public async initialize(): Promise<void> {
     await this.init();
   }
 
-  public recordToolInvocation(name: string, result?: any) {
+  public recordToolInvocation(name: string, result?: unknown) {
     this.calledTools.add(name);
     if (result !== undefined) {
       this.toolResults.set(name, result);
+      if (this.toolResultPassed(result)) {
+        this.passingToolResults.set(name, result);
+      }
     }
   }
 
@@ -166,8 +240,16 @@ export class Observability {
     return Array.from(this.calledTools);
   }
 
-  public getToolResult(name: string): any {
+  public getToolResult(name: string): unknown {
     return this.toolResults.get(name);
+  }
+
+  public getPassingToolResult(name: string): unknown {
+    return this.passingToolResults.get(name);
+  }
+
+  public hasToolPassed(name: string): boolean {
+    return this.passingToolResults.has(name);
   }
 
   public getJsonlFileName(): string {
@@ -176,7 +258,33 @@ export class Observability {
 
   public getJsonlFilePath(): string {
     if (this.currentFilePath) return this.currentFilePath;
-    return path.join(resolveProject('.pi/otel'), this.getJsonlFileName());
+    return path.join(this.resolveOtelDir(), this.getJsonlFileName());
+  }
+
+  /**
+   * Resolve the PROJECT_ROOT for artifact resolution. The injected env
+   * PROJECT_ROOT wins (consistent with ArtifactPaths/bd precedence), then the
+   * constructor-injected root — never a process.cwd()-relative join.
+   */
+  private projectRoot(): string {
+    return this.env.env(EnvVars.PROJECT_ROOT) || this.injectedProjectRoot;
+  }
+
+  /**
+   * Resolve the OTel JSONL directory against the injected PROJECT_ROOT via the
+   * OperationalArtifactPath constant. The observability.dir config setting may
+   * override the directory name (absolute paths are honored as-is); when unset it
+   * falls back to OperationalArtifactPath.PI_OTEL_DIR — never a bare literal.
+   */
+  private resolveOtelDir(configuredDir?: string): string {
+    const dir = configuredDir || OperationalArtifactPath.PI_OTEL_DIR;
+    return path.isAbsolute(dir) ? dir : resolveProjectFrom(this.projectRoot(), dir);
+  }
+
+  private toolResultPassed(result: unknown): boolean {
+    if (!isRecord(result)) return false;
+    const toolResult = result as ToolInvocationResult;
+    return toolResult.success === true || toolResult.status === ToolResultStatus.PASSED;
   }
 
   private async init(): Promise<boolean> {
@@ -187,8 +295,7 @@ export class Observability {
       return false;
     }
 
-    const obsDir = observability?.dir || '.pi/otel';
-    const absoluteDir = path.isAbsolute(obsDir) ? obsDir : resolveProject(obsDir);
+    const absoluteDir = this.resolveOtelDir(observability?.dir);
     const fileName = this.resolveFileName(observability?.fileName);
     const filePath = path.join(absoluteDir, fileName);
     const collector = observability?.collector;
@@ -196,9 +303,9 @@ export class Observability {
       filePath,
       collector: collector
         ? {
-            endpoint: (collector as any).endpoint,
-            headers: (collector as any).headers || {},
-            timeoutMs: (collector as any).timeoutMs || ObservabilityDefaults.COLLECTOR_TIMEOUT_MS
+            endpoint: collector.endpoint,
+            headers: collector.headers || {},
+            timeoutMs: collector.timeoutMs || ObservabilityDefaults.COLLECTOR_TIMEOUT_MS
           }
         : null
     });
@@ -211,14 +318,14 @@ export class Observability {
     }
 
     const spanProcessors: SpanProcessor[] = [
-      new SimpleSpanProcessor(new JsonlSpanExporter(filePath))
+      new SimpleSpanProcessor(new JsonlSpanExporter(filePath, this.logger))
     ];
 
-    if ((collector as any)?.endpoint) {
+    if (collector?.endpoint) {
       spanProcessors.push(new BatchSpanProcessor(new OTLPTraceExporter({
-        url: (collector as any).endpoint,
-        headers: (collector as any).headers || {},
-        timeoutMillis: (collector as any).timeoutMs || ObservabilityDefaults.COLLECTOR_TIMEOUT_MS
+        url: collector.endpoint,
+        headers: collector.headers || {},
+        timeoutMillis: collector.timeoutMs || ObservabilityDefaults.COLLECTOR_TIMEOUT_MS
       })));
     }
 
@@ -231,10 +338,10 @@ export class Observability {
     this.currentFileName = fileName;
     this.currentFilePath = filePath;
 
-    Logger.debug(Component.OBSERVABILITY, 'Initialized OpenTelemetry observability', {
+    this.logger.debug(Component.OBSERVABILITY, 'Initialized OpenTelemetry observability', {
       sessionId: this.sessionId,
       filePath,
-      collectorEndpoint: (collector as any)?.endpoint
+      collectorEndpoint: collector?.endpoint
     });
 
     return true;
@@ -260,9 +367,11 @@ export class Observability {
           'service.instance.id': this.sessionId,
           'session.id': this.sessionId,
           'session.state_id': this.sessionStateId || undefined,
-          'observability.file.name': this.currentFileName || undefined,
-          'observability.file.path': this.currentFilePath || undefined,
-          'process.pid': process.pid,
+          [OtelAttr.ORR_ELSE_BEAD_ID]: this.env.env(EnvVars.BEAD_ID) || undefined,
+          [OtelAttr.ORR_ELSE_STATE_ID]: this.env.env(EnvVars.STATE_ID) || undefined,
+          [OtelAttr.ORR_ELSE_ACTION_ID]: this.env.env(EnvVars.ACTION_ID) || undefined,
+          [OtelAttr.ORR_ELSE_WORKER_ID]: this.env.env(EnvVars.WORKER_ID) || undefined,
+          'process.pid': this.pid,
           ...attributes
         })
       },
@@ -279,13 +388,68 @@ export class Observability {
     return contextValue;
   }
 
+  /**
+   * Record a span whose start and end timestamps are known in advance (e.g. an
+   * LLM turn recorded after the fact with exact token-usage timing).
+   *
+   * Unlike startSpan+endSpan, both timestamps are set explicitly so the
+   * exported duration = endTimeMs - startTimeMs, regardless of wall-clock drift
+   * between the JS event loop and the OTel SDK.
+   *
+   * @param name        Span name — use a SpanName constant.
+   * @param attributes  Span attributes merged on top of the standard session attrs.
+   * @param startTimeMs Unix epoch milliseconds for the span start.
+   * @param endTimeMs   Unix epoch milliseconds for the span end (must be ≥ startTimeMs).
+   * @param parentContext Optional explicit parent; falls back to getTraceContext().
+   */
+  public recordCompletedSpan(
+    name: string,
+    attributes: SpanAttributes,
+    startTimeMs: number,
+    endTimeMs: number,
+    parentContext?: SpanContext
+  ): void {
+    const parent = parentContext || this.getTraceContext();
+    const parentOtelContext = parent
+      ? trace.setSpanContext(context.active(), {
+          traceId: parent.traceId,
+          spanId: parent.spanId,
+          traceFlags: TraceFlags.SAMPLED,
+          isRemote: true
+        })
+      : undefined;
+
+    const span = this.tracer.startSpan(
+      name,
+      {
+        kind: SpanKind.INTERNAL,
+        startTime: startTimeMs,
+        attributes: cleanAttributes({
+          'service.name': App.SERVICE_NAME,
+          'service.instance.id': this.sessionId,
+          'session.id': this.sessionId,
+          'session.state_id': this.sessionStateId || undefined,
+          [OtelAttr.ORR_ELSE_BEAD_ID]: this.env.env(EnvVars.BEAD_ID) || undefined,
+          [OtelAttr.ORR_ELSE_STATE_ID]: this.env.env(EnvVars.STATE_ID) || undefined,
+          [OtelAttr.ORR_ELSE_ACTION_ID]: this.env.env(EnvVars.ACTION_ID) || undefined,
+          [OtelAttr.ORR_ELSE_WORKER_ID]: this.env.env(EnvVars.WORKER_ID) || undefined,
+          'process.pid': this.pid,
+          ...attributes
+        })
+      },
+      parentOtelContext
+    );
+    span.setStatus({ code: SpanStatusCode.OK });
+    span.end(endTimeMs);
+  }
+
   public endSpan(spanId: string, status: SpanStatus = SpanStatusValue.OK, message?: string): void {
     const span = this.activeSpans.get(spanId);
     if (!span) return;
 
     span.setStatus({
       code: status === SpanStatusValue.OK ? SpanStatusCode.OK : SpanStatusCode.ERROR,
-      message
+      message: message === undefined ? undefined : compactSpanString(message)
     });
     span.end();
     this.activeSpans.delete(spanId);
@@ -299,8 +463,9 @@ export class Observability {
 
   public setAttribute(spanId: string, key: string, value: string | number | boolean | undefined): void {
     const span = this.activeSpans.get(spanId);
-    if (!span || value === undefined) return;
-    span.setAttribute(key, value);
+    const cleanValue = cleanAttributeValue(value);
+    if (!span || cleanValue === undefined) return;
+    span.setAttribute(key, cleanValue);
   }
 
   public tracedAsync<T>(
@@ -331,8 +496,8 @@ export class Observability {
   public getTraceContext(): SpanContext | undefined {
     const active = this.contextStorage.getStore();
     if (active) return active;
-    const traceId = process.env[EnvVars.TRACE_ID];
-    const spanId = process.env[EnvVars.SPAN_ID];
+    const traceId = this.env.env(EnvVars.TRACE_ID);
+    const spanId = this.env.env(EnvVars.SPAN_ID);
     if (traceId && spanId) {
       return {
         traceId,
@@ -354,7 +519,7 @@ export class Observability {
     this.activeSpans.clear();
     if (this.provider) {
       void this.provider.shutdown().catch(error => {
-        Logger.warn(Component.OBSERVABILITY, 'OpenTelemetry provider shutdown failed', { error: String(error) });
+        this.logger.warn(Component.OBSERVABILITY, 'OpenTelemetry provider shutdown failed', { error: String(error) });
       });
     }
     this.provider = null;
@@ -368,7 +533,7 @@ export class Observability {
   }
 
   private resolveFileName(configuredFileName?: string): string {
-    const configured = process.env[EnvVars.OBSERVABILITY_FILE_NAME] || configuredFileName || ObservabilityDefaults.JSONL_FILE_TEMPLATE;
+    const configured = this.env.env(EnvVars.OBSERVABILITY_FILE_NAME) || configuredFileName || ObservabilityDefaults.JSONL_FILE_TEMPLATE;
     const substituted = configured.replace(/\{\{\s*sessionId\s*\}\}/g, this.sessionId);
     return path.basename(substituted);
   }

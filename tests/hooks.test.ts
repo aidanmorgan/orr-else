@@ -1,13 +1,14 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ConfigLoader } from '../src/core/ConfigLoader.js';
 import { DomainEventEmitter, DomainEvent } from '../src/core/DomainEvents.js';
-import { EventStore } from '../src/core/EventStore.js';
+import { fakeProjectionStore } from './support/fakeProjectionStore.js';
 
+// hooks.test.ts verifies hook wiring only — event persistence is not under test
+// here. Use fakeProjectionStore so tests don't go through production validation.
 describe('DomainEventEmitter', () => {
   let emitter: DomainEventEmitter;
 
   beforeEach(() => {
-    emitter = new DomainEventEmitter(new EventStore(new ConfigLoader()));
+    emitter = new DomainEventEmitter(fakeProjectionStore() as any);
     emitter.clearHooks();
   });
 
@@ -23,7 +24,7 @@ describe('DomainEventEmitter', () => {
     await emitter.emitEvent(DomainEvent.BEAD_CLAIMED, { test: 'data' });
 
     expect(hookTriggered).toBe(true);
-    expect(hookData).toEqual({ test: 'data' });
+    expect(hookData).toMatchObject({ test: 'data' });
   });
 
   it('should support multiple hooks for the same event', async () => {

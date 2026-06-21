@@ -1,29 +1,29 @@
 import { Bead } from '../types/index.js';
 import { Scheduler, ScoredBead } from './Scheduler.js';
 import { ConfigLoader } from './ConfigLoader.js';
-import { Logger } from './Logger.js';
+import { Logger, type LoggerPort } from './Logger.js'
 import { Observability } from './Observability.js';
-import { BeadsDefaults, BeadsIssueStatus, Component, Defaults, PluginToolName, TERMINAL_BEAD_STATUSES } from '../constants/index.js';
+import { App, BeadsIssueStatus, PluginToolName, TERMINAL_BEAD_STATUSES } from '../constants/domain.js';
+import { BeadsDefaults, Component, Defaults } from '../constants/infra.js';
 import { FlowManager } from './FlowManager.js';
-import type { RuntimePlugin } from './RuntimeServices.js';
+import type { BeadsPort } from './OrchestrationPorts.js';
 
 /**
  * Plugin-native backlog helper.
  */
 export class Orchestrator {
+  private readonly logger: LoggerPort;
+
   constructor(
     private readonly observability: Observability,
     private readonly configLoader: ConfigLoader,
     private readonly flowManager: FlowManager,
     private readonly scheduler: Scheduler,
-    private readonly bdPlugin: RuntimePlugin,
-    private readonly maxSlots: number = Defaults.MAX_SLOTS
-  ) {}
-
-  private async executeBdTool(name: string, args: any) {
-    const tool = this.bdPlugin.tools.find(t => t.name === name);
-    if (!tool) throw new Error(`Tool ${name} not found`);
-    return await tool.execute(args);
+    private readonly beadsPort: BeadsPort,
+    private readonly maxSlots: number = Defaults.MAX_SLOTS,
+    logger?: LoggerPort
+  ) {
+    this.logger = logger ?? Logger;
   }
 
   public async getMaxSlots(): Promise<number> {
@@ -55,29 +55,37 @@ export class Orchestrator {
     return Number.isFinite(expiresAtMs) && expiresAtMs > Date.now();
   }
 
-  private isResumableInProgress(bead: Bead): boolean {
-    return bead.assigned_to === 'Orr Else'
+  private isResumableHarnessWork(bead: Bead): boolean {
+    return bead.assigned_to === App.DISPLAY_NAME
       && !this.hasActiveLease(bead)
       && !TERMINAL_BEAD_STATUSES.has(bead.status);
   }
 
-  private async assignmentBacklog(limit: number): Promise<Bead[]> {
-    const ready = await this.executeBdTool(PluginToolName.BD_READY, { limit }) as Bead[];
-    const byId = new Map<string, Bead>();
-    for (const bead of ready) byId.set(bead.id, bead);
-    if (byId.size >= limit) return [...byId.values()];
-
-    const listed = await this.executeBdTool(PluginToolName.BD_LIST, {
-      status: BeadsIssueStatus.IN_PROGRESS,
+  private async recoverResumableStatus(
+    byId: Map<string, Bead>,
+    status: BeadsIssueStatus,
+    limit: number
+  ): Promise<void> {
+    const listed = await this.beadsPort.list({
+      status,
       limit: this.inProgressRecoveryScanLimit(limit),
+      includeProjection: true,
       includeNotesPreview: false
-    }) as { items?: Bead[] };
+    });
     for (const bead of listed.items || []) {
-      if (byId.size >= limit) break;
       if (byId.has(bead.id)) continue;
-      if (!this.isResumableInProgress(bead)) continue;
+      if (!this.isResumableHarnessWork(bead)) continue;
       byId.set(bead.id, bead);
     }
+  }
+
+  private async assignmentBacklog(limit: number): Promise<Bead[]> {
+    const ready = await this.beadsPort.ready({ limit });
+    const byId = new Map<string, Bead>();
+    for (const bead of ready) byId.set(bead.id, bead);
+
+    await this.recoverResumableStatus(byId, BeadsIssueStatus.IN_PROGRESS, limit);
+    await this.recoverResumableStatus(byId, BeadsIssueStatus.OPEN, limit);
 
     return [...byId.values()];
   }
@@ -87,7 +95,7 @@ export class Orchestrator {
       const maxSlots = await this.getMaxSlots();
       const backlog = await this.assignmentBacklog(this.backlogScanLimit(maxSlots));
       const active = backlog.filter(bead => !TERMINAL_BEAD_STATUSES.has(bead.status));
-      
+
       const sorted = await this.scheduler.sortBacklog(active);
       return sorted.slice(0, maxSlots);
     })();
@@ -102,7 +110,7 @@ export class Orchestrator {
     if (requestedBeadId && alreadyStarted.has(requestedBeadId)) return [];
 
     const backlog = requestedBeadId
-      ? [await this.executeBdTool(PluginToolName.BD_GET_BEAD, { id: requestedBeadId }) as Bead]
+      ? [await this.beadsPort.getBead(requestedBeadId)]
       : await this.assignmentBacklog(this.backlogScanLimit(availableSlots));
 
     const active = backlog.filter(bead =>
@@ -116,13 +124,13 @@ export class Orchestrator {
       if (assignments.length >= availableSlots) break;
       const stateId = this.flowManager.stateForBead(bead, config);
       if (!config.states[stateId]) {
-        Logger.warn(Component.ORCHESTRATOR, 'Skipping Bead with unknown configured state', { beadId: bead.id, stateId });
+        this.logger.warn(Component.ORCHESTRATOR, 'Skipping Bead with unknown configured state', { beadId: bead.id, stateId });
         continue;
       }
       assignments.push({ ...bead, stateId });
     }
 
-    Logger.info(Component.ORCHESTRATOR, 'Orchestrator selected assignments', {
+    this.logger.info(Component.ORCHESTRATOR, 'Orchestrator selected assignments', {
       assignments: assignments.map(bead => ({ id: bead.id, stateId: bead.stateId, score: bead.score }))
     });
     return assignments;
@@ -131,7 +139,7 @@ export class Orchestrator {
   public async step(): Promise<ScoredBead[]> {
     return this.observability.tracedAsync('orchestrator_step', {}, async () => {
       const ready = await this.readyBacklog();
-      Logger.info(Component.ORCHESTRATOR, 'Orchestrator backlog inspected', {
+      this.logger.info(Component.ORCHESTRATOR, 'Orchestrator backlog inspected', {
         ready: ready.map(bead => bead.id)
       });
       return ready;

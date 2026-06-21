@@ -2,9 +2,19 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Type } from "@earendil-works/pi-ai";
 import { EventStore } from '../core/EventStore.js';
-import { DomainEventName, PluginToolName } from '../constants/index.js';
+import { DomainEventName, PluginToolName } from '../constants/domain.js';
+import { MetaPluginDefaults } from '../constants/infra.js';
+import { resolveProjectFrom } from '../core/Paths.js';
+import type { RuntimePlugin, RuntimeTool } from '../core/RuntimeServices.js';
 
-export function createMetaPlugin(eventStore: EventStore) {
+export interface CreatePluginResult {
+  success: boolean;
+  name?: string;
+  path?: string;
+  error?: string;
+}
+
+export function createMetaPlugin(eventStore: EventStore, projectRoot: string): RuntimePlugin {
   return {
   name: 'meta-plugin-manager',
   tools: [
@@ -15,24 +25,25 @@ export function createMetaPlugin(eventStore: EventStore) {
         name: Type.String({ description: 'The name of the plugin file (e.g., custom-tool.ts)' }),
         content: Type.String({ description: 'The full TypeScript code for the plugin' })
       }),
-      execute: async ({ name, content }: { name: string, content: string }) => {
+      execute: async (params: unknown): Promise<CreatePluginResult> => {
+        const { name, content } = (params && typeof params === 'object' ? params : {}) as { name: string; content: string };
         try {
           const safeName = path.basename(name);
-          if (!safeName.endsWith('.ts') || safeName !== name) {
-            throw new Error('Plugin name must be a single TypeScript filename ending in .ts');
+          if (!safeName.endsWith(MetaPluginDefaults.PLUGIN_FILE_EXTENSION) || safeName !== name) {
+            throw new Error(`Plugin name must be a single TypeScript filename ending in ${MetaPluginDefaults.PLUGIN_FILE_EXTENSION}`);
           }
-          const pluginPath = path.join(process.cwd(), 'src', 'plugins', safeName);
+          const pluginPath = resolveProjectFrom(projectRoot, ...MetaPluginDefaults.PLUGIN_SOURCE_DIR_SEGMENTS, safeName);
           fs.writeFileSync(pluginPath, content);
           await eventStore.record(DomainEventName.PLUGIN_FILE_CREATED, {
             pluginName: safeName,
             path: pluginPath
           });
-          return `Plugin ${safeName} created successfully at ${pluginPath}. You may need to restart the harness to load it.`;
+          return { success: true, name: safeName, path: pluginPath };
         } catch (error) {
-          return `Error creating plugin: ${error}`;
+          return { success: false, error: String(error) };
         }
       }
     }
-  ]
+  ] satisfies RuntimeTool[]
 };
 }
