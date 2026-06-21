@@ -72,6 +72,9 @@ import { Supervisor } from './core/Supervisor.js';
 import { Teammate } from './core/Teammate.js';
 import { getConfiguredPiToolNames, getObservedPiToolNames, resolvePiSkillPaths } from './core/PiIntegration.js';
 import { createRuntimeServices, type RuntimeServices } from './core/RuntimeServices.js';
+import type { ToolWrapperDeps } from './extension/ToolExecutionWrapper.js';
+import type { PiObserverDeps } from './extension/PiObservers.js';
+import type { WorkerRunDeps } from './extension/WorkerRunController.js';
 
 /**
  * Orr Else Extension
@@ -496,7 +499,7 @@ function eventToolCallId(event: any): string | undefined {
   return typeof event.toolCallId === 'string' ? event.toolCallId : undefined;
 }
 
-function registerPiToolObservers(pi: ExtensionAPI, services: RuntimeServices): void {
+function registerPiToolObservers(pi: ExtensionAPI, services: PiObserverDeps): void {
   if (piToolObserverRegistered) return;
   piToolObserverRegistered = true;
 
@@ -530,7 +533,7 @@ function registerPiToolObservers(pi: ExtensionAPI, services: RuntimeServices): v
     const rejection = shellPolicyRejection(event, config)
       || operationalLogReadPolicyRejection(event)
       || oversizedReadPolicyRejection(event)
-      || await checkToolValidationRules(event.toolName, config, runtimeObservability || getObservability(services));
+      || await checkToolValidationRules(event.toolName, config, runtimeObservability || services.observability);
     if (!rejection) return;
 
     if (toolCallId) blockedObservedPiToolCallIds.add(toolCallId);
@@ -597,7 +600,7 @@ function registerPiToolObservers(pi: ExtensionAPI, services: RuntimeServices): v
   });
 }
 
-function registerAgentLifecycleObservers(pi: ExtensionAPI, services: RuntimeServices): void {
+function registerAgentLifecycleObservers(pi: ExtensionAPI, services: PiObserverDeps): void {
   if (agentLifecycleObserverRegistered) return;
   agentLifecycleObserverRegistered = true;
 
@@ -610,7 +613,7 @@ function registerAgentLifecycleObservers(pi: ExtensionAPI, services: RuntimeServ
   });
 }
 
-async function handleAgentLifecycleFailure(event: any, ctx: ExtensionContext, source: PiEventName, services: RuntimeServices): Promise<void> {
+async function handleAgentLifecycleFailure(event: any, ctx: ExtensionContext, source: PiEventName, services: PiObserverDeps): Promise<void> {
   if (!isWorkerMode() || !activeRun || agentFailureSignaled) return;
   const error = agentEventError(event);
   if (!error) return;
@@ -777,7 +780,7 @@ async function checkToolValidationRules(toolName: string, config: HarnessConfig,
 function wrapPluginTool(
   tool: { name: string, description: string, parameters: any, execute: Function },
   runtimeObservability: Observability,
-  services: RuntimeServices
+  services: ToolWrapperDeps
 ) {
   return {
     name: tool.name,
