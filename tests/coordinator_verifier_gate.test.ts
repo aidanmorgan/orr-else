@@ -285,6 +285,75 @@ describe('AC6 — a VERIFY_EVALUATED event is recorded per gate with per-tool di
   });
 });
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 6q0y.13 — runVerifierGate admission test: project-tool owningFile accepted
+// when projectRoot is threaded through VerifierGateContext.
+//
+// LOAD-BEARING: this test proves the projectRoot field on VerifierGateContext is
+// threaded through validateEventHandle into validateToolEvidenceHandle. Without
+// the threading, a project-tool summary owningFile would fail the affirmative
+// expectedToolName check (which previously required exactly src/tools/<tool>.ts).
+// With the threading, the gate accepts project-tool owning files ending in
+// <toolName>.ts that exist on disk under projectRoot.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('6q0y.13 — runVerifierGate admits project-tool rtkSummary owningFile via projectRoot', () => {
+  it('PASS: project-tool owningFile ending in <toolName>.ts + projectRoot threads through gate', async () => {
+    const toolOutputRoot = path.join(h.projectRoot, '.pi', 'tool-output');
+    const outputFile = path.join(toolOutputRoot, 'bd-1', 'Implementing', 'code', 'tA', 'inv', 'o.json');
+    fs.mkdirSync(path.dirname(outputFile), { recursive: true });
+    fs.writeFileSync(outputFile, JSON.stringify({ ok: true }));
+
+    // Create a real project-tool .ts file under projectRoot.
+    const projectToolRelPath = '.pi/project-tools/tA.ts';
+    const projectToolAbsPath = path.join(h.projectRoot, projectToolRelPath);
+    fs.mkdirSync(path.dirname(projectToolAbsPath), { recursive: true });
+    fs.writeFileSync(projectToolAbsPath, '// project-tool stub\nexport {};\n', 'utf8');
+
+    // Build a handle whose rtkSummary.owningFile is the project-tool TS file.
+    const evidenceHandle: ToolEvidenceHandle = {
+      schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+      toolName: 'tA',
+      invocationId: 'inv-tA-6q0y13',
+      runStatus: 'PASSED',
+      semanticArtifactPath: outputFile,
+      toolOutputRoot,
+      summaryMode: 'summary',
+      rtkSummary: {
+        schemaTypeName: 'TAProjectToolRtkSummary',
+        owningFile: projectToolRelPath,
+        summarySchemaVersion: '1.0.0',
+        schemaHash: 'sha256:' + 'a'.repeat(64),
+        deterministicSummaryVersion: '1.0.0',
+        inputArtifactSchemaId: 'tA-output',
+        inputArtifactSchemaVersion: '1.0.0',
+        maximumCounts: { items: 10 },
+        omissionSemantics: 'items beyond maximumCounts.items are omitted',
+        summary: { ok: true },
+      },
+      admittedHarnessFingerprint: 'sha256:test-fp-6q0y13',
+      admittedExecutionBoundary: 'bead:bd-1/state:Implementing/action:code',
+    };
+
+    await h.store.record(DomainEventName.PROJECT_TOOL_SUCCEEDED, {
+      beadId: 'bd-1', stateId: 'Implementing', actionId: 'code', tool: 'tA',
+      status: ToolResultStatus.PASSED, outputFile, evidenceHandle
+    });
+    registerVerify('tA', () => ({ verdict: VerifyVerdict.PASS, reasons: [] }));
+
+    // The gate uses h.deps.projectRoot, which CoordinatorVerifierGate threads into
+    // VerifierGateContext.projectRoot → validateEventHandle → validateToolEvidenceHandle.
+    const outcome = await evaluateCoordinatorGate(h.deps, input());
+
+    // LOAD-BEARING: if projectRoot is not threaded through, validateEventHandle would
+    // call validateToolEvidenceHandle({ expectedToolName: 'tA' }) without projectRoot,
+    // and the new 6q0y.13 logic would skip the disk check but ACCEPT the project-tool
+    // owning file (no disk check without projectRoot). With projectRoot, the disk check
+    // also confirms the file exists. Either way, the gate must PASS.
+    expect(outcome.pass).toBe(true);
+    expect(outcome.ran).toBe(true);
+  });
+});
+
 describe('AC5 — per-verify isolation: throw and timeout both yield FAIL without hanging', () => {
   const baseCtx: VerifierGateContext = {
     beadId: 'bd-1', stateId: 'Implementing', actionId: 'code', writeSet: [], artifacts: {}

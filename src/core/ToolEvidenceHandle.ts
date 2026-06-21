@@ -768,14 +768,39 @@ function validateRtkSummary(rtkSummary: unknown, errors: string[], expectedToolN
     );
   } else if (expectedToolName !== undefined) {
     // Affirmative tool-local check (zog2.7): owningFile must be the tool's own module.
-    // Convention: src/tools/<toolName>.ts
-    const expectedFile = expectedOwningFileForTool(expectedToolName);
-    if (s['owningFile'] !== expectedFile) {
-      errors.push(
-        `rtkSummary.owningFile: expected "${expectedFile}" for tool "${expectedToolName}" ` +
-        `(affirmative tool-local check, zog2.7); got "${s['owningFile']}". ` +
-        'The summary owningFile must be the tool\'s own TypeScript module.'
-      );
+    // Convention: src/tools/<toolName>.ts for harness tools.
+    // Exception (6q0y.13): project-tool files (not under src/) that end with <toolName>.ts
+    // and exist on disk under projectRoot are also accepted — project tools live outside
+    // the harness src/ tree (e.g. .pi/project-tools/<toolName>.ts).
+    const owningFile = s['owningFile'] as string;
+    const isProjectTool = isProjectToolOwningFile(owningFile);
+    if (isProjectTool) {
+      // Project-tool path: must end with <toolName>.ts (affirmative naming check).
+      if (!owningFile.endsWith(`${expectedToolName}.ts`)) {
+        errors.push(
+          `rtkSummary.owningFile: project-tool owningFile "${owningFile}" does not end with ` +
+          `"${expectedToolName}.ts" (affirmative project-tool naming check, 6q0y.13). ` +
+          `The owning file must correspond to the tool\'s own project-tool TypeScript module.`
+        );
+      } else if (projectRoot !== undefined && !projectToolFileExists(path.join(projectRoot, owningFile))) {
+        // When projectRoot is provided, the file must exist on disk (6q0y.12).
+        errors.push(
+          `rtkSummary.owningFile: project-tool file "${owningFile}" does not exist at ` +
+          `"${path.join(projectRoot, owningFile)}" (6q0y.12). The declared owning TS file must exist as a real ` +
+          'project-tool TypeScript file under the project root. ' +
+          'Check that the file is committed and the path matches exactly.'
+        );
+      }
+    } else {
+      // Harness src/ path: must be exactly src/tools/<toolName>.ts.
+      const expectedFile = expectedOwningFileForTool(expectedToolName);
+      if (owningFile !== expectedFile) {
+        errors.push(
+          `rtkSummary.owningFile: expected "${expectedFile}" for tool "${expectedToolName}" ` +
+          `(affirmative tool-local check, zog2.7); got "${owningFile}". ` +
+          'The summary owningFile must be the tool\'s own TypeScript module.'
+        );
+      }
     }
   } else if (projectRoot !== undefined && isProjectToolOwningFile(s['owningFile'] as string)) {
     // Project-tool owning file validation (6q0y.12): when projectRoot is provided and the

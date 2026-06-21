@@ -313,7 +313,8 @@ export async function evaluateCoordinatorGate(
     stateId: asStateId(input.stateId),
     actionId: asActionId(input.actionId),
     writeSet,
-    artifacts
+    artifacts,
+    projectRoot: deps.projectRoot
   };
 
   const result = await runVerifierGate(ctx, evaluatedTools, deps.eventStore, {

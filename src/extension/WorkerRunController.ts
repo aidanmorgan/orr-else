@@ -361,7 +361,8 @@ async function auditRequiredToolsArtifactPresence(
     stateId: asStateId(activeRun.stateId),
     actionId: asActionId(actionId),
     writeSet,
-    artifacts
+    artifacts,
+    projectRoot: services.projectRoot
   };
 
   const gate = await runVerifierGate(ctx, toolNames, services.eventStore);

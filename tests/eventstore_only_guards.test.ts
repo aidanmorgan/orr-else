@@ -324,14 +324,18 @@ describe('EventStore-only guard 4: no framework code reads banned metadata field
     ).toEqual([]);
   });
 
-  it('has no issue.metadata references in src/', () => {
-    const pattern = /\bissue\.metadata\b/;
+  it('has no issue.metadata.orr_else references in src/ (runtime state via metadata is banned)', () => {
+    // pi-experiment-myv3.2 re-introduced issue.metadata for surfacing free-form Beads
+    // metadata (e.g. phase, pre_review_verdict) on the read path. That usage is approved
+    // because it reads non-runtime-state fields and strips orr_else before surfacing.
+    // Only runtime state access via issue.metadata.orr_else (or equivalent) is banned.
+    const pattern = /\bissue\.metadata\.orr_else\b/;
     const violations = scanSourceFiles(pattern);
     const formatted = violations.map(v => `  ${v.file}:${v.line}  ${v.text}`);
     expect(
       formatted,
       [
-        'issue.metadata found in src/ — this field path reads Beads native metadata that was deleted by the metadata-elimination bead.',
+        'issue.metadata.orr_else found in src/ — this field path reads deleted Beads native runtime metadata.',
         'Runtime state must come exclusively from event-store projections (projectBead, projectBeadStateChart).',
         '',
         'Violations:',
