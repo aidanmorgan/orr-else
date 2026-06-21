@@ -7,7 +7,26 @@ import { TeammateFactory } from '../plugins/teammates.js';
 import { AgentFailureSummary, Component, Defaults, DomainEventName, EventName, PluginToolName, SupervisorDefaults, TeammateEventType } from '../constants/index.js';
 import { Orchestrator } from './Orchestrator.js';
 import type { DomainEvent } from './EventStore.js';
-import type { RuntimeServices } from './RuntimeServices.js';
+import type { RuntimePlugin } from './RuntimeServices.js';
+import type { ConfigLoader } from './ConfigLoader.js';
+import type { EventStore } from './EventStore.js';
+import type { FlowManager } from './FlowManager.js';
+import type { Scheduler } from './Scheduler.js';
+
+/**
+ * Narrow dependency surface for Supervisor.
+ * Replaces the broad RuntimeServices bag.
+ */
+export interface SupervisorDeps {
+  eventStore: EventStore;
+  configLoader: ConfigLoader;
+  flowManager: FlowManager;
+  scheduler: Scheduler;
+  plugins: {
+    bd: RuntimePlugin;
+    git: RuntimePlugin;
+  };
+}
 
 export interface SupervisorOptions {
   maxSlots: number;
@@ -33,7 +52,7 @@ export class Supervisor {
     private readonly server: SignalingServer,
     private readonly factory: TeammateFactory,
     private readonly observability: Observability,
-    private readonly services: RuntimeServices,
+    private readonly services: SupervisorDeps,
     private readonly options: SupervisorOptions
   ) {}
 

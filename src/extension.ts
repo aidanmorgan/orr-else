@@ -1004,7 +1004,7 @@ function dynamicChecklistItemsForRun(bead: Bead, stateId: string, actionId: stri
   return Array.isArray(dynamicItems) ? dynamicItems as ChecklistItem[] : [];
 }
 
-async function addChecklistItem(rawItem: Record<string, unknown>, source: string, services: RuntimeServices): Promise<Record<string, unknown>> {
+async function addChecklistItem(rawItem: Record<string, unknown>, source: string, services: WorkerRunDeps): Promise<Record<string, unknown>> {
   const operation = checklistMutationQueue.then(
     () => addChecklistItemInner(rawItem, source, services),
     () => addChecklistItemInner(rawItem, source, services)
@@ -1013,7 +1013,7 @@ async function addChecklistItem(rawItem: Record<string, unknown>, source: string
   return operation;
 }
 
-async function addChecklistItemInner(rawItem: Record<string, unknown>, source: string, services: RuntimeServices): Promise<Record<string, unknown>> {
+async function addChecklistItemInner(rawItem: Record<string, unknown>, source: string, services: WorkerRunDeps): Promise<Record<string, unknown>> {
   if (!activeRun) return { status: ToolResultStatus.REJECTED, message: 'No active run.' };
 
   const checklistItem = normalizeChecklistItem(rawItem);
@@ -1118,7 +1118,7 @@ async function executeFrameworkToolCall(
   toolCall: { tool: string; arguments?: Record<string, unknown> },
   source: string,
   runtimeObservability: Observability,
-  services: RuntimeServices
+  services: WorkerRunDeps
 ): Promise<Record<string, unknown>> {
   if (toolCall.tool !== BuiltInToolName.ADD_CHECKLIST_ITEM) {
     return {
@@ -1135,7 +1135,7 @@ async function runParentSequenceActionsBeforeActive(
   config: HarnessConfig,
   ctx: ExtensionContext,
   runtimeObservability: Observability,
-  services: RuntimeServices
+  services: WorkerRunDeps
 ): Promise<void> {
   if (!activeRun || activeRun.parentSequenceCompleted) return;
   const activeIndex = activeRun.state.actions.findIndex(action => action.id === activeRun!.action.id);
@@ -1227,7 +1227,7 @@ function seedCompletedActionToolEvidence(
   }
 }
 
-async function initializeWorkerRun(runtimeObservability: Observability, services: RuntimeServices): Promise<void> {
+async function initializeWorkerRun(runtimeObservability: Observability, services: WorkerRunDeps): Promise<void> {
   const beadId = process.env[EnvVars.BEAD_ID] as BeadId | undefined;
   const stateId = process.env[EnvVars.STATE_ID];
   if (!beadId || !stateId) return;

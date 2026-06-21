@@ -1,6 +1,26 @@
 import { signalingPlugin } from '../plugins/signaling.js';
 import { teammatePlugin, TeammateFactory } from '../plugins/teammates.js';
-import type { RuntimeServices } from './RuntimeServices.js';
+import type { RuntimePlugin } from './RuntimeServices.js';
+import type { ConfigLoader } from './ConfigLoader.js';
+import type { EventStore } from './EventStore.js';
+import type { Observability } from './Observability.js';
+
+/**
+ * Narrow dependency surface for ToolRegistry.
+ * Replaces the broad RuntimeServices bag.
+ */
+export interface GateReadinessDeps {
+  observability: Observability;
+  configLoader: ConfigLoader;
+  eventStore: EventStore;
+  plugins: {
+    bd: RuntimePlugin;
+    git: RuntimePlugin;
+    mailbox: RuntimePlugin;
+    meta: RuntimePlugin;
+    quality: RuntimePlugin;
+  };
+}
 
 export interface HarnessTool {
   name: string;
@@ -10,7 +30,7 @@ export interface HarnessTool {
 }
 
 export class ToolRegistry {
-  constructor(private readonly services: RuntimeServices) {}
+  constructor(private readonly services: GateReadinessDeps) {}
 
   public getOrchestratorTools(): HarnessTool[] {
     const factory = new TeammateFactory(
