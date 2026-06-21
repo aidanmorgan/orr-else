@@ -57,6 +57,18 @@ import type { ActiveRun } from './SessionTypes.js';
 import { ToolResultRecorder } from '../core/ToolResultRecorder.js';
 import { v7 as uuidv7 } from 'uuid';
 
+// ── Narrow dependency surface (pi-experiment-amq0.6) ─────────────────────────
+//
+// Target narrow type for the Pi-event-observer registration functions.
+// registerPiToolObservers and registerAgentLifecycleObservers currently receive
+// the full RuntimeServices bag (allowlisted in the architecture gate); this
+// interface defines the narrowed surface they should converge to in future beads.
+export interface PiObserverDeps {
+  eventStore: import('../core/EventStore.js').EventStore;
+  configLoader: import('../core/ConfigLoader.js').ConfigLoader;
+  observability: import('../core/Observability.js').Observability;
+}
+
 // ── context bags passed from extension.ts ────────────────────────────────────
 
 /**
