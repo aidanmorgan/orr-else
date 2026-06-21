@@ -17,7 +17,7 @@ import { nodeRuntimeEnvironment, type RuntimeEnvironment } from '../core/Runtime
 import { computeBuildProvenance } from '../core/BuildProvenance.js';
 import type { RuntimePlugin, RuntimeTool } from '../core/RuntimeServices.js';
 import { resolveWorkerArgs, resolveWorkerExtensionPaths } from '../core/WorkerResourceResolver.js';
-import { WorkerPromptIdentityBuilder, formatSkillDuplicationDiagnostic } from '../core/WorkerPromptIdentityBuilder.js';
+import { WorkerPromptIdentityBuilder } from '../core/WorkerPromptIdentityBuilder.js';
 import { resolveToolPromptProfileId } from './projectTools.js';
 import { digestIdentity } from '../core/BootstrapDigest.js';
 import { DomainEventName, PiCliCommand, PluginToolName, ThinkingLevel } from '../constants/domain.js';
@@ -683,13 +683,6 @@ export class TeammateFactory {
         config,
         protocolLabel: spawnProtocolLabel
       });
-      if (spawnIdentity.skillDuplications.length > 0) {
-        Logger.warn(Component.FACTORY, formatSkillDuplicationDiagnostic(spawnIdentity.skillDuplications), {
-          beadId,
-          stateId,
-          duplications: spawnIdentity.skillDuplications
-        });
-      }
       const resolvedSkills = spawnIdentity.resolvedSkills;
       const skillPaths = resolvedSkills.map(s => s.path);
       const workerArgs = resolveWorkerArgs(config, { configPath, projectRoot, worktreePath });

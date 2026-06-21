@@ -1250,33 +1250,14 @@ states:
     }
   });
 
-  it('AC1: sets configuredSourceFailed when a configured global skill path is missing', () => {
-    // settings.pi.skillPaths references a path that does not exist.
-    // resolveGlobalSkills already throws for this — must propagate as configuredSourceFailed.
+  it('AC1-INVERTED (pi-experiment-l3sw): global skillPaths missing path no longer causes configuredSourceFailed — global skillPaths is dead/ignored', () => {
+    // pi-experiment-l3sw: settings.pi.skillPaths is no longer consumed by the resolver.
+    // A missing global skill path no longer throws or sets configuredSourceFailed.
+    // Only missing state-level skills (state.skills[]) still cause configuredSourceFailed.
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r3yq-missing-global-skill-'));
     try {
       const configPath = path.join(tempDir, 'harness.yaml');
-      fs.writeFileSync(configPath, `
-settings:
-  startState: Planning
-  worktreePolicy:
-    default: always
-statechart:
-  terminalStates: [completed]
-  advanceOutcomes: [SUCCESS]
-  failedOutcomes: [FAILURE]
-  blockedOutcomes: [BLOCKED]
-states:
-  Planning:
-    identity: { role: "Planner", expertise: "Planning", constraints: [] }
-    baseInstructions: "Plan"
-    actions:
-      - id: formulate-plan
-        type: prompt
-        prompt: "Plan the work"
-    requiredTools: []
-    transitions: { SUCCESS: "completed", FAILURE: "Planning" }
-`);
+      fs.writeFileSync(configPath, 'placeholder: true');
       const config: any = {
         settings: {
           workflowVersion: '1.0',
@@ -1289,6 +1270,7 @@ states:
         }
       };
 
+      // Must NOT throw — global skillPaths is no longer resolved.
       let threw = false;
       let result: any;
       try {
@@ -1297,8 +1279,9 @@ states:
         threw = true;
       }
 
-      const failed = threw || result?.configuredSourceFailed === true;
-      expect(failed).toBe(true);
+      expect(threw).toBe(false);
+      // configuredSourceFailed must NOT be set (no state skills declared, global ignored).
+      expect(result?.configuredSourceFailed).toBeUndefined();
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }

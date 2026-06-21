@@ -55,7 +55,6 @@ const DEFAULTS: Partial<HarnessConfig> = {
     pi: {
       tools: [],
       observedTools: [...DEFAULT_OBSERVED_PI_TOOLS],
-      skillPaths: [],
       workerArgs: [],
       workerExtensions: []
     },

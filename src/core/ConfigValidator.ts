@@ -484,6 +484,12 @@ export class ConfigValidator {
           hint: 'In v2, tmux workers are mandatory — provider-specific worker process extensions are not configurable. Remove settings.pi.workerExtensions.'
         });
       }
+      if ('skillPaths' in pi) {
+        forbidden.push({
+          path: 'settings.pi.skillPaths',
+          hint: 'In v2, global skill paths are not configurable — declare skills per-state using the state skills: array instead. Remove settings.pi.skillPaths.'
+        });
+      }
     }
 
     if (forbidden.length > 0) {
@@ -2985,23 +2991,6 @@ export class ConfigValidator {
         `config.tools declares duplicate project tool name(s): ${dupToolNames.map(n => `"${n}"`).join(', ')}. ` +
         `Each tool name must appear at most once. ` +
         `Remove or rename the duplicate tool declaration(s).`
-      );
-    }
-
-    // Duplicate skill paths (settings.pi.skillPaths).
-    const skillPathsSeen = new Set<string>();
-    const dupSkillPaths: string[] = [];
-    for (const sp of config.settings.pi?.skillPaths || []) {
-      if (skillPathsSeen.has(sp)) {
-        dupSkillPaths.push(sp);
-      }
-      skillPathsSeen.add(sp);
-    }
-    if (dupSkillPaths.length > 0) {
-      throw new Error(
-        `settings.pi.skillPaths declares duplicate skill path(s): ${dupSkillPaths.map(p => `"${p}"`).join(', ')}. ` +
-        `Each skill path must appear at most once. ` +
-        `Remove the duplicate path(s).`
       );
     }
 

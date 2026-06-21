@@ -2,7 +2,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { resolvePiSkillPaths, resolvePiSkillPathsForState } from '../src/core/WorkerResourceResolver.js';
+import { resolvePiSkillPathsForState } from '../src/core/WorkerResourceResolver.js';
 import type { HarnessConfig } from '../src/core/ConfigLoader.js';
 
 // ---------------------------------------------------------------------------
@@ -14,13 +14,6 @@ function makeSkillFile(root: string, skillName: string): string {
   fs.mkdirSync(dir, { recursive: true });
   const filePath = path.join(dir, 'SKILL.md');
   fs.writeFileSync(filePath, `# ${skillName} Skill\n`);
-  return filePath;
-}
-
-function makeGlobalSkillFile(root: string, relPath: string): string {
-  const filePath = path.join(root, relPath);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, `# Global Skill\n`);
   return filePath;
 }
 
@@ -110,30 +103,17 @@ describe('resolvePiSkillPathsForState', () => {
     expect(result[2]).toEqual({ name: 'artifact-evidence', path: artifactPath });
   });
 
-  it('appends global skillPaths after state skills, deduplicating by path', () => {
+  it('does NOT append global skillPaths — returns only state skills (pi-experiment-l3sw)', () => {
+    // After l3sw, global skillPaths are not appended. Only state skills are resolved.
     const plannerPath = makeSkillFile(root, 'planner');
-    const globalPath = makeGlobalSkillFile(root, 'skills/quality/SKILL.md');
 
-    const config = baseConfig({ skillPaths: ['skills/quality/SKILL.md'] });
-    (config.states as any)['Planning'] = { skills: ['planner'] };
-
-    const result = resolvePiSkillPathsForState(config, root, 'Planning');
-
-    expect(result).toHaveLength(2);
-    expect(result[0]).toEqual({ name: 'planner', path: plannerPath });
-    expect(result[1].path).toBe(globalPath);
-  });
-
-  it('does NOT duplicate a global skill that is already in state skills', () => {
-    const plannerPath = makeSkillFile(root, 'planner');
-    // planner SKILL.md at the convention path == what skillPaths resolves to
-    const config = baseConfig({ skillPaths: [path.join('.pi', 'skills', 'planner', 'SKILL.md')] });
+    const config = baseConfig();
     (config.states as any)['Planning'] = { skills: ['planner'] };
 
     const result = resolvePiSkillPathsForState(config, root, 'Planning');
 
     expect(result).toHaveLength(1);
-    expect(result[0].path).toBe(plannerPath);
+    expect(result[0]).toEqual({ name: 'planner', path: plannerPath });
   });
 
   // -------------------------------------------------------------------------
@@ -191,38 +171,32 @@ describe('resolvePiSkillPathsForState', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Backward-compatibility fallback
+  // State-only resolution (no global fallback — pi-experiment-l3sw)
   // -------------------------------------------------------------------------
 
-  it('falls back to global skillPaths when no stateId is provided', () => {
-    const globalPath = makeGlobalSkillFile(root, 'skills/quality/SKILL.md');
-    const config = baseConfig({ skillPaths: ['skills/quality/SKILL.md'] });
+  it('returns empty array when no stateId is provided (no global fallback)', () => {
+    const config = baseConfig();
 
     const result = resolvePiSkillPathsForState(config, root);
 
-    expect(result).toHaveLength(1);
-    expect(result[0].path).toBe(globalPath);
+    expect(result).toHaveLength(0);
   });
 
-  it('falls back to global skillPaths when the state has no skills array', () => {
-    const globalPath = makeGlobalSkillFile(root, 'skills/quality/SKILL.md');
-    const config = baseConfig({ skillPaths: ['skills/quality/SKILL.md'] });
+  it('returns empty array when the state has no skills array (no global fallback)', () => {
+    const config = baseConfig();
     (config.states as any)['Planning'] = { skills: [] };  // empty skills
 
     const result = resolvePiSkillPathsForState(config, root, 'Planning');
 
-    expect(result).toHaveLength(1);
-    expect(result[0].path).toBe(globalPath);
+    expect(result).toHaveLength(0);
   });
 
-  it('falls back to global skillPaths when the stateId does not exist in config', () => {
-    const globalPath = makeGlobalSkillFile(root, 'skills/quality/SKILL.md');
-    const config = baseConfig({ skillPaths: ['skills/quality/SKILL.md'] });
+  it('returns empty array when the stateId does not exist in config (no global fallback)', () => {
+    const config = baseConfig();
 
     const result = resolvePiSkillPathsForState(config, root, 'UnknownState');
 
-    expect(result).toHaveLength(1);
-    expect(result[0].path).toBe(globalPath);
+    expect(result).toHaveLength(0);
   });
 
   it('returns empty array when no state skills and no global skillPaths', () => {
@@ -232,26 +206,6 @@ describe('resolvePiSkillPathsForState', () => {
     const result = resolvePiSkillPathsForState(config, root, 'Planning');
 
     expect(result).toHaveLength(0);
-  });
-
-  it('throws for missing global skill in fallback mode', () => {
-    const config = baseConfig({ skillPaths: ['skills/nonexistent/SKILL.md'] });
-
-    expect(() => resolvePiSkillPathsForState(config, root))
-      .toThrow(/does not exist/);
-  });
-
-  // -------------------------------------------------------------------------
-  // existing resolvePiSkillPaths is unchanged
-  // -------------------------------------------------------------------------
-
-  it('existing resolvePiSkillPaths still works unchanged for backward compat', () => {
-    const globalPath = makeGlobalSkillFile(root, 'skills/quality/SKILL.md');
-    const config = baseConfig({ skillPaths: ['skills/quality/SKILL.md'] });
-
-    const result = resolvePiSkillPaths(config, root);
-
-    expect(result).toEqual([globalPath]);
   });
 
   // -------------------------------------------------------------------------
@@ -321,23 +275,24 @@ describe('resolvePiSkillPathsForState', () => {
     expect(auroraResult.map(s => s.name)).not.toContain('zephyr-only');
   });
 
-  it('"Zephyr" state with custom skills + global skillPaths returns state skills first, then global, no role inference', () => {
+  it('"Zephyr" state with custom skills resolves only state-declared skills — no global append (pi-experiment-l3sw)', () => {
     const customSkill  = makeSkillFile(root, 'zephyr-tool');
-    const globalSkill  = makeGlobalSkillFile(root, 'global/shared-guide/SKILL.md');
+    // Create an extra skill dir that is NOT declared in state skills — must not appear.
+    makeSkillFile(root, 'shared-guide');
 
-    const config = baseConfig({ skillPaths: ['global/shared-guide/SKILL.md'] });
+    const config = baseConfig();
     (config.states as any)['Zephyr'] = { skills: ['zephyr-tool'] };
 
     const result = resolvePiSkillPathsForState(config, root, 'Zephyr');
 
-    expect(result).toHaveLength(2);
+    expect(result).toHaveLength(1);
     expect(result[0]).toEqual({ name: 'zephyr-tool', path: customSkill });
-    expect(result[1].path).toBe(globalSkill);
 
     // No role-inferred names.
     const names = result.map(s => s.name);
     expect(names).not.toContain('planner');
     expect(names).not.toContain('reviewer');
     expect(names).not.toContain('implementer');
+    expect(names).not.toContain('shared-guide');
   });
 });

@@ -107,7 +107,6 @@ describe('TemplateResolver — pure template substitution', () => {
 import {
   resolvePiSkillPathsForState,
   resolveWorkerExtensionPaths,
-  resolvePiSkillPaths,
   getConfiguredPiToolNames,
   type FileSystemPort
 } from '../src/core/WorkerResourceResolver.js';
@@ -140,43 +139,18 @@ function baseConfig(piOverrides: Partial<HarnessConfig['settings']['pi']> = {}):
 }
 
 describe('WorkerResourceResolver — fake filesystem port', () => {
-  describe('resolvePiSkillPaths', () => {
-    it('resolves a global skill path that exists', () => {
-      const config = baseConfig({ skillPaths: ['.pi/skills/foo/SKILL.md'] });
-      const fakeFs = makeFakeFs(['/project/.pi/skills/foo/SKILL.md']);
-      const result = resolvePiSkillPaths(config, '/project', fakeFs);
-      expect(result).toEqual(['/project/.pi/skills/foo/SKILL.md']);
-    });
-
-    it('throws for a missing global skill path', () => {
-      const config = baseConfig({ skillPaths: ['.pi/skills/missing/SKILL.md'] });
-      const fakeFs = makeFakeFs([]);
-      expect(() => resolvePiSkillPaths(config, '/project', fakeFs)).toThrow(
-        'Configured Pi skill path does not exist'
-      );
-    });
-
-    it('returns empty array when no skillPaths configured', () => {
-      const config = baseConfig({});
-      const fakeFs = makeFakeFs([]);
-      expect(resolvePiSkillPaths(config, '/project', fakeFs)).toEqual([]);
-    });
-  });
-
-  describe('resolvePiSkillPathsForState', () => {
-    it('returns state skills + global skills without overlap', () => {
-      const config = baseConfig({ skillPaths: ['.pi/skills/global/SKILL.md'] }) as any;
+  describe('resolvePiSkillPathsForState (state-scoped only — pi-experiment-l3sw)', () => {
+    it('returns state skills only (no global append)', () => {
+      const config = baseConfig() as any;
       config.states = {
         Planning: { skills: ['local-skill'] }
       };
       const localPath = '/project/.pi/skills/local-skill/SKILL.md';
-      const globalPath = '/project/.pi/skills/global/SKILL.md';
-      const fakeFs = makeFakeFs([localPath, globalPath]);
+      const fakeFs = makeFakeFs([localPath]);
 
       const result = resolvePiSkillPathsForState(config, '/project', 'Planning', fakeFs);
       expect(result).toEqual([
-        { name: 'local-skill', path: localPath },
-        { name: 'global', path: globalPath }
+        { name: 'local-skill', path: localPath }
       ]);
     });
 
@@ -189,13 +163,12 @@ describe('WorkerResourceResolver — fake filesystem port', () => {
       );
     });
 
-    it('falls back to global skills when state has no skills array', () => {
-      const config = baseConfig({ skillPaths: ['.pi/skills/global/SKILL.md'] }) as any;
+    it('returns empty array when state has no skills array (no global fallback)', () => {
+      const config = baseConfig() as any;
       config.states = { Planning: {} };
-      const globalPath = '/project/.pi/skills/global/SKILL.md';
-      const fakeFs = makeFakeFs([globalPath]);
+      const fakeFs = makeFakeFs([]);
       const result = resolvePiSkillPathsForState(config, '/project', 'Planning', fakeFs);
-      expect(result).toEqual([{ name: 'global', path: globalPath }]);
+      expect(result).toEqual([]);
     });
 
     it('rejects a skill name with path traversal attempt', () => {

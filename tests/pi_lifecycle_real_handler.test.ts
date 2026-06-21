@@ -274,11 +274,12 @@ describe('LOAD-BEARING (c): RESOURCES_DISCOVER after SESSION_START returns {} (l
     const previousCwd = process.cwd();
     const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orr-else-1elr10-rd-')));
 
-    // Create a real skill file so that resolvePiSkillPaths returns a non-empty list.
+    // Create a real skill file (state-scoped, pi-experiment-l3sw) so that
+    // resolvePiSkillPathsForState returns a non-empty list when the gate is REMOVED.
     // When enforcement is REMOVED, the handler proceeds to load config + resolve skills,
-    // returning { skillPaths: ['/path/to/skill.md'] } instead of {}.
+    // returning { skillPaths: ['/path/to/SKILL.md'] } instead of {}.
     // When enforcement IS present, the handler returns {} before reaching config loading.
-    const skillPath = path.join(tempRoot, 'skills', 'probe.md');
+    const skillPath = path.join(tempRoot, '.pi', 'skills', 'probe', 'SKILL.md');
     fs.mkdirSync(path.dirname(skillPath), { recursive: true });
     fs.writeFileSync(skillPath, '# Probe skill\nA test skill for lifecycle gate proof.\n');
 
@@ -287,9 +288,6 @@ settings:
   startState: Planning
   worktreePolicy:
     default: always
-  pi:
-    skillPaths:
-      - skills/probe.md
 statechart:
   terminalStates: [completed]
   advanceOutcomes: [SUCCESS]
@@ -299,6 +297,8 @@ states:
   Planning:
     identity: { role: "Planner", expertise: "Planning", constraints: [] }
     baseInstructions: "Plan"
+    skills:
+      - probe
     actions:
       - id: plan
         type: prompt
@@ -328,8 +328,8 @@ states:
 
       // LOAD-BEARING assertion: {} means the gate blocked config loading + skill resolution.
       // If the enforcement `return {}` is removed, the handler proceeds to load config
-      // and calls resolvePiSkillPaths — which finds skills/probe.md and returns
-      // { skillPaths: ['/path/to/skills/probe.md'] }.  The assertion FAILS.
+      // and calls resolvePiSkillPathsForState — which finds .pi/skills/probe/SKILL.md and
+      // returns { skillPaths: ['/path/to/.pi/skills/probe/SKILL.md'] }.  The assertion FAILS.
       expect(result).toEqual({});
     } finally {
       await harness?.callbacks[PiEventName.SESSION_SHUTDOWN]?.();

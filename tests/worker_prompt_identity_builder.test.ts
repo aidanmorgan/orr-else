@@ -1,8 +1,7 @@
 /**
- * Tests for WorkerPromptIdentityBuilder — pi-experiment-amq0.10.
+ * Tests for WorkerPromptIdentityBuilder — pi-experiment-amq0.10 / pi-experiment-l3sw.
  *
  * Covers:
- *  - Duplicate global+state skill detection (load-bearing)
  *  - State-specific skills are resolved and included in identity
  *  - Resource-discovery failure (skill resolution error → graceful)
  *  - CLI skill flags: Pi tool names (not extension paths) in toolNames
@@ -17,8 +16,6 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   WorkerPromptIdentityBuilder,
-  detectSkillDuplication,
-  formatSkillDuplicationDiagnostic,
   type WorkerIdentityInputs,
 } from '../src/core/WorkerPromptIdentityBuilder.js';
 import { digestIdentity, digestStableBlock } from '../src/core/BootstrapDigest.js';
@@ -37,13 +34,6 @@ function mkSkillFile(root: string, skillName: string): string {
   fs.mkdirSync(dir, { recursive: true });
   const p = path.join(dir, 'SKILL.md');
   fs.writeFileSync(p, `# ${skillName}`);
-  return p;
-}
-
-function mkGlobalSkillFile(root: string, relPath: string): string {
-  const p = path.join(root, relPath);
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, '# Global Skill');
   return p;
 }
 
@@ -93,89 +83,7 @@ afterEach(() => {
 });
 
 // ---------------------------------------------------------------------------
-// detectSkillDuplication — LOAD-BEARING
-// ---------------------------------------------------------------------------
-
-describe('detectSkillDuplication — load-bearing duplication detection', () => {
-  it('returns empty when there are no global skillPaths', () => {
-    const config = baseConfig({
-      states: { Planning: { skills: ['planner'] } }
-    });
-    // No global skillPaths — nothing to cross-check.
-    const result = detectSkillDuplication(config, tmpRoot);
-    expect(result).toHaveLength(0);
-  });
-
-  it('returns empty when global and state skills do NOT overlap', () => {
-    mkGlobalSkillFile(tmpRoot, '.pi/skills/quality/SKILL.md');
-    const config = baseConfig({
-      pi: { skillPaths: ['.pi/skills/quality/SKILL.md'] },
-      states: { Planning: { skills: ['planner'] } }
-    });
-    const result = detectSkillDuplication(config, tmpRoot);
-    expect(result).toHaveLength(0);
-  });
-
-  it('detects a skill present in both global skillPaths and a state skills list', () => {
-    mkSkillFile(tmpRoot, 'planner');
-    // Global skillPaths points to the same planner SKILL.md via convention path.
-    const config = baseConfig({
-      pi: { skillPaths: [path.join('.pi', 'skills', 'planner', 'SKILL.md')] },
-      states: { Planning: { skills: ['planner'] } }
-    });
-    const result = detectSkillDuplication(config, tmpRoot);
-    expect(result).toHaveLength(1);
-    expect(result[0].name).toBe('planner');
-    expect(result[0].affectedStates).toEqual(['Planning']);
-  });
-
-  it('detects the same duplicate across multiple states', () => {
-    mkSkillFile(tmpRoot, 'quality');
-    const config = baseConfig({
-      pi: { skillPaths: [path.join('.pi', 'skills', 'quality', 'SKILL.md')] },
-      states: {
-        Planning: { skills: ['quality'] },
-        Implementing: { skills: ['quality'] }
-      }
-    });
-    const result = detectSkillDuplication(config, tmpRoot);
-    expect(result).toHaveLength(1);
-    expect(result[0].name).toBe('quality');
-    expect(result[0].affectedStates).toContain('Planning');
-    expect(result[0].affectedStates).toContain('Implementing');
-  });
-
-  it('formatSkillDuplicationDiagnostic returns empty string when no duplications', () => {
-    expect(formatSkillDuplicationDiagnostic([])).toBe('');
-  });
-
-  it('formatSkillDuplicationDiagnostic returns a non-empty compact diagnostic', () => {
-    const diag = formatSkillDuplicationDiagnostic([
-      { name: 'quality', affectedStates: ['Planning', 'Implementing'] }
-    ]);
-    expect(diag).toContain('quality');
-    expect(diag).toContain('Planning');
-    expect(diag).toContain('Implementing');
-    expect(diag.length).toBeGreaterThan(0);
-  });
-
-  it('LOAD-BEARING: detection is still exercised when builder.build() is called with duplicate config', () => {
-    // This test proves that WorkerPromptIdentityBuilder.build() surfaces the duplication
-    // in its returned skillDuplications.  A refactor that drops the detection call
-    // would make skillDuplications.length === 0, causing this assertion to fail.
-    mkSkillFile(tmpRoot, 'planner');
-    const config = baseConfig({
-      pi: { skillPaths: [path.join('.pi', 'skills', 'planner', 'SKILL.md')] },
-      states: { Planning: { skills: ['planner'] } }
-    });
-    const result = WorkerPromptIdentityBuilder.build(baseInputs(config, 'Planning'));
-    expect(result.skillDuplications).toHaveLength(1);
-    expect(result.skillDuplications[0].name).toBe('planner');
-  });
-});
-
-// ---------------------------------------------------------------------------
-// State-specific skills
+// State-specific skills (pi-experiment-l3sw: state-scoped only, no global fallback)
 // ---------------------------------------------------------------------------
 
 describe('WorkerPromptIdentityBuilder — state-specific skills', () => {
@@ -186,26 +94,23 @@ describe('WorkerPromptIdentityBuilder — state-specific skills', () => {
     expect(result.identity.skillNames).toContain('planner');
   });
 
-  it('merges state-specific and global skills without duplication', () => {
+  it('resolves only state-declared skills — no global append (pi-experiment-l3sw)', () => {
     mkSkillFile(tmpRoot, 'planner');
-    mkGlobalSkillFile(tmpRoot, '.pi/skills/quality/SKILL.md');
+    mkSkillFile(tmpRoot, 'quality');
     const config = baseConfig({
-      pi: { skillPaths: ['.pi/skills/quality/SKILL.md'] },
       states: { Planning: { skills: ['planner'] } }
     });
     const result = WorkerPromptIdentityBuilder.build(baseInputs(config, 'Planning'));
-    // Both skills appear exactly once.
+    // Only the state-declared skill appears.
     expect(result.identity.skillNames).toContain('planner');
-    expect(result.identity.skillNames).toContain('quality');
-    expect(result.identity.skillNames.filter(n => n === 'planner')).toHaveLength(1);
-    expect(result.identity.skillNames.filter(n => n === 'quality')).toHaveLength(1);
+    expect(result.identity.skillNames).not.toContain('quality');
+    expect(result.identity.skillNames).toHaveLength(1);
   });
 
-  it('falls back to global-only skills for an unknown stateId', () => {
-    mkGlobalSkillFile(tmpRoot, '.pi/skills/quality/SKILL.md');
-    const config = baseConfig({ pi: { skillPaths: ['.pi/skills/quality/SKILL.md'] } });
+  it('returns zero skillNames for an unknown stateId (no global fallback)', () => {
+    const config = baseConfig();
     const result = WorkerPromptIdentityBuilder.build(baseInputs(config, 'UnknownState'));
-    expect(result.identity.skillNames).toContain('quality');
+    expect(result.identity.skillNames).toHaveLength(0);
   });
 
   it('returns zero skillNames when config has no skills and no state skills', () => {
