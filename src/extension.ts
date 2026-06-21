@@ -191,7 +191,8 @@ import {
   type GateReadiness,
   type RequiredToolAuditEntry,
   type TerminalFailureLimitAudit,
-  type TerminalFailureLimitContext
+  type TerminalFailureLimitContext,
+  type WorkerRunDeps
 } from './extension/WorkerRunController.js';
 import {
   actionRunContext,
@@ -688,7 +689,7 @@ function normalizeChecklistItem(raw: Record<string, unknown>): ChecklistItem | n
 // nextSequencedAction, appendCompletedActionId, dynamicChecklistItemsForRun
 // are imported from ./extension/CoordinatorController.js
 
-async function addChecklistItem(rawItem: Record<string, unknown>, source: string, services: RuntimeServices, session: ExtensionSession): Promise<Record<string, unknown>> {
+async function addChecklistItem(rawItem: Record<string, unknown>, source: string, services: WorkerRunDeps, session: ExtensionSession): Promise<Record<string, unknown>> {
   const operation = session.checklistMutationQueue.then(
     () => addChecklistItemInner(rawItem, source, services, session),
     () => addChecklistItemInner(rawItem, source, services, session)
@@ -697,7 +698,7 @@ async function addChecklistItem(rawItem: Record<string, unknown>, source: string
   return operation;
 }
 
-async function addChecklistItemInner(rawItem: Record<string, unknown>, source: string, services: RuntimeServices, session: ExtensionSession): Promise<Record<string, unknown>> {
+async function addChecklistItemInner(rawItem: Record<string, unknown>, source: string, services: WorkerRunDeps, session: ExtensionSession): Promise<Record<string, unknown>> {
   const activeRun = session.activeRun;
   if (!activeRun) return { status: ToolResultStatus.REJECTED, message: 'No active run.' };
 
@@ -857,7 +858,7 @@ async function executeFrameworkToolCall(
   toolCall: { tool: string; arguments?: Record<string, unknown> },
   source: string,
   runtimeObservability: Observability,
-  services: RuntimeServices,
+  services: WorkerRunDeps,
   session: ExtensionSession
 ): Promise<Record<string, unknown>> {
   if (toolCall.tool !== BuiltInToolName.ADD_CHECKLIST_ITEM) {
@@ -875,7 +876,7 @@ async function runParentSequenceActionsBeforeActive(
   config: HarnessConfig,
   ctx: ExtensionContext,
   runtimeObservability: Observability,
-  services: RuntimeServices,
+  services: WorkerRunDeps,
   session: ExtensionSession
 ): Promise<void> {
   const run = session.activeRun;
@@ -992,7 +993,7 @@ function seedCompletedActionToolEvidence(
   }
 }
 
-async function initializeWorkerRun(runtimeObservability: Observability, services: RuntimeServices, session: ExtensionSession): Promise<void> {
+async function initializeWorkerRun(runtimeObservability: Observability, services: WorkerRunDeps, session: ExtensionSession): Promise<void> {
   const beadId = process.env[EnvVars.BEAD_ID] as BeadId | undefined;
   const stateId = process.env[EnvVars.STATE_ID];
   if (!beadId || !stateId) return;
