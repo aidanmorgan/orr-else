@@ -2859,3 +2859,168 @@ describe('pi-experiment-55lu: outputArchive-only payload is rejected by the gate
     testVerifier.register('path_probe_tool', () => ({ verdict: VerifyVerdict.NOT_APPLICABLE, reasons: [] }));
   });
 });
+
+// ---------------------------------------------------------------------------
+// dsm2.2: invocation-boundary validation through real execute() path
+// ---------------------------------------------------------------------------
+
+describe('dsm2.2: invocation-boundary validation — real registerConfiguredProjectTools execute() path', () => {
+  let tempRoot: string;
+  let tempWorktree: string;
+  let previousProjectRootEnv: string | undefined;
+  let previousWorktreeEnv: string | undefined;
+  let configLoader: ConfigLoader;
+  let eventStore: EventStore;
+  let toolCallPathFactory: ToolCallPathFactory;
+
+  beforeEach(() => {
+    previousProjectRootEnv = process.env[EnvVars.PROJECT_ROOT];
+    previousWorktreeEnv = process.env[EnvVars.WORKTREE_PATH];
+    tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dsm2-2-exec-')));
+    tempWorktree = path.join(tempRoot, 'worktrees', 'bd-1');
+    fs.mkdirSync(tempWorktree, { recursive: true });
+    writeMinimalHarnessConfig(tempRoot);
+    configLoader = new ConfigLoader(undefined, tempRoot);
+    eventStore = new EventStore(configLoader, undefined, undefined, tempRoot);
+    toolCallPathFactory = new ToolCallPathFactory();
+    eventStore.setSessionId(`test-dsm2-2-${process.pid}`);
+    process.env[EnvVars.PROJECT_ROOT] = tempRoot;
+    process.env[EnvVars.WORKTREE_PATH] = tempWorktree;
+  });
+
+  afterEach(() => {
+    configLoader.reset();
+    vi.restoreAllMocks();
+    if (previousProjectRootEnv === undefined) delete process.env[EnvVars.PROJECT_ROOT];
+    else process.env[EnvVars.PROJECT_ROOT] = previousProjectRootEnv;
+    if (previousWorktreeEnv === undefined) delete process.env[EnvVars.WORKTREE_PATH];
+    else process.env[EnvVars.WORKTREE_PATH] = previousWorktreeEnv;
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  it('dsm2.2-REJECT: malformed call args are rejected before tool body executes', async () => {
+    // The tool writes a marker file when it runs; the marker MUST NOT exist if rejected.
+    const markerFile = path.join(tempRoot, 'dsm2-2-ran.txt');
+
+    const definition: ProjectCommandToolConfig = {
+      name: 'dsm2_2_reject_tool',
+      type: ProjectToolType.COMMAND,
+      command: process.execPath,
+      // Use JSON.stringify on the marker file path to safely embed it in the node -e script
+      defaultArgs: ['-e', 'require("fs").writeFileSync(' + JSON.stringify(markerFile) + ', "ran"); process.stdout.write(JSON.stringify({ status: "PASSED" }));'],
+      cwd: CwdMode.WORKTREE,
+    };
+
+    const configWithTool = { ...configLoader.load(), tools: [definition] };
+    const catalog = buildToolSurfaceCatalog(configWithTool, [], []);
+
+    const registeredTools: any[] = [];
+    registerConfiguredProjectTools(
+      eventStore, toolCallPathFactory,
+      { registerTool: (t: any) => registeredTools.push(t) } as any,
+      configWithTool,
+      new Set(),
+      (t: any) => t,
+      undefined, undefined, new Map(), tempRoot, catalog
+    );
+
+    expect(registeredTools).toHaveLength(1);
+
+    // Invoke with malformed call args (unknown field not in TS_PROJECT_TOOL_CALL_ARGS schema).
+    // The test goes RED if the rejection block in ProjectToolRegistrar.execute() is removed.
+    const result = await registeredTools[0].execute({ unknownField: 'oops', bad: 42 }, {} as any) as any;
+
+    // The rejection must be returned BEFORE the tool body runs
+    expect(result.status).toBe('REJECTED');
+    expect(result.failureCategory).toBe('INPUT');
+    expect(result.rejectionReason).toContain('dsm2.2');
+
+    // The marker file must NOT exist — the tool body never ran
+    expect(fs.existsSync(markerFile)).toBe(false);
+  });
+
+  it('dsm2.2-QUARANTINE: canonical evidence handle with unauthorized extra field in rtkSummary is quarantined before reaching VerifierGate', async () => {
+    // This tool outputs a JSON result with a valid-but-unauthorized-extra-field in rtkSummary.
+    //
+    // HOW THE QUARANTINE FIRES:
+    // validateToolEvidenceHandle rebuilds the top-level ToolEvidenceHandle object from known
+    // fields only (extra top-level fields are stripped). However, the rtkSummary sub-object is
+    // spread AS-IS (no nested field reconstruction). So an extra field inside rtkSummary
+    // SURVIVES into _canonicalEvidenceHandle.handle.rtkSummary.
+    //
+    // The AJV schema for EVIDENCE_HANDLE has additionalProperties:false on the rtkSummary
+    // sub-schema, so AJV rejects the extra field. The quarantine block in
+    // ProjectToolRegistrar.execute() catches this and returns a QUARANTINED sentinel.
+    //
+    // The test goes RED if the quarantine block in ProjectToolRegistrar.execute() is removed.
+    //
+    // NOTE: runStatus:'REJECTED' with summaryMode:'summary' is valid per validateToolEvidenceHandle.
+    // extractCanonicalEvidence Check 4 (PASSED+non-summary) does NOT apply to REJECTED runs.
+    const toolOutputRoot = path.join(tempRoot, 'tool-output', 'dsm2_2_quarantine_tool');
+    const stdoutPayload = JSON.stringify({
+      evidenceHandle: {
+        schemaVersion: '1.0.0',
+        toolName: 'dsm2_2_quarantine_tool',
+        invocationId: 'inv-dsm2-2-quarantine',
+        runStatus: 'REJECTED',
+        failureCategory: 'INPUT',
+        toolOutputRoot,
+        summaryMode: 'summary',
+        rtkSummary: {
+          schemaTypeName: 'Dsm2QuarantineTestSummary',
+          owningFile: 'src/tools/dsm2_2_quarantine_tool.ts',
+          summarySchemaVersion: '1.0.0',
+          schemaHash: 'sha256:abc123dsm22quarantinetest',
+          deterministicSummaryVersion: '1.0.0',
+          inputArtifactSchemaId: 'pi-experiment/dsm2-quarantine-test',
+          inputArtifactSchemaVersion: '1.0.0',
+          maximumCounts: {},
+          omissionSemantics: 'none omitted for testing',
+          summary: {},
+          // This extra field inside rtkSummary is NOT stripped by validateToolEvidenceHandle
+          // (rtkSummary is spread as-is). It FAILS the AJV schema (additionalProperties:false
+          // on the rtkSummary sub-schema). This is the quarantine trigger.
+          EXTRA_UNAUTHORIZED_RTK_FIELD: 'blocked by AJV rtkSummary additionalProperties:false',
+        },
+        admittedHarnessFingerprint: 'sha256:dsm22test',
+        admittedExecutionBoundary: 'bead:bd-1/state:Planning/action:a1',
+      },
+    });
+
+    const definition: ProjectCommandToolConfig = {
+      name: 'dsm2_2_quarantine_tool',
+      type: ProjectToolType.COMMAND,
+      command: process.execPath,
+      defaultArgs: ['-e', 'process.stdout.write(' + JSON.stringify(stdoutPayload) + ');'],
+      cwd: CwdMode.WORKTREE,
+    };
+
+    const configWithTool = { ...configLoader.load(), tools: [definition] };
+    const catalog = buildToolSurfaceCatalog(configWithTool, [], []);
+
+    const registeredTools: any[] = [];
+    registerConfiguredProjectTools(
+      eventStore, toolCallPathFactory,
+      { registerTool: (t: any) => registeredTools.push(t) } as any,
+      configWithTool,
+      new Set(),
+      (t: any) => t,
+      undefined, undefined, new Map(), tempRoot, catalog
+    );
+
+    expect(registeredTools).toHaveLength(1);
+
+    // Invoke with valid call args — the tool body runs, but its result has a schema-violating evidence handle
+    const result = await registeredTools[0].execute({}, {} as any) as any;
+
+    // The result must be quarantined — not the raw tool output with the unauthorized field
+    expect(result.status).toBe('QUARANTINED');
+    expect(result.failureCategory).toBe('SCHEMA_VIOLATION');
+    expect(result.quarantineReason).toContain('dsm2.2');
+
+    // The unauthorized field must NOT be in the returned result
+    expect(result.EXTRA_UNAUTHORIZED_RTK_FIELD).toBeUndefined();
+    expect(result._canonicalEvidenceHandle).toBeUndefined();
+  });
+});
+

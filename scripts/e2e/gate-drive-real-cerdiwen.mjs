@@ -107,13 +107,42 @@ function makeStore(eventsByKey) {
     },
   };
 }
-function succeededEvent(tool, outputFile) {
-  return { type: 'PROJECT_TOOL_SUCCEEDED', data: { tool, status: 'PASSED', outputFile } };
+/**
+ * Build a minimal valid ToolEvidenceHandle for gate-drive seeding.
+ * The gate (pi-experiment-yhec) requires a canonical evidenceHandle on every
+ * event — outputFile-only events are rejected CLOSED. This helper builds the
+ * minimal structurally-valid handle so each scenario can pass the gate's
+ * validateEventHandle() check.
+ */
+function makeEvidenceHandle(tool, outputFile, stateId) {
+  return {
+    schemaVersion: '1.0.0',
+    toolName: tool,
+    invocationId: `gate-drive-${tool}-${stateId ?? 'x'}`,
+    runStatus: 'PASSED',
+    semanticArtifactPath: outputFile,
+    toolOutputRoot: path.dirname(outputFile),
+    summaryMode: 'none',
+    noSummaryReason: 'gate-drive seeded event — no summary required',
+    admittedHarnessFingerprint: 'sha256:gate-drive-test',
+    admittedExecutionBoundary: `bead:cerdiwen-gate-drive/state:${stateId ?? 'x'}/action:a`,
+  };
+}
+function succeededEvent(tool, outputFile, stateId) {
+  return {
+    type: 'PROJECT_TOOL_SUCCEEDED',
+    data: {
+      tool,
+      status: 'PASSED',
+      outputFile,
+      evidenceHandle: makeEvidenceHandle(tool, outputFile, stateId),
+    },
+  };
 }
 /**
  * Seed a TOOL_INVOCATION_SUCCEEDED event — the NESTED shape produced by
  * wrapPluginTool for built-in tools (tick_items, add_checklist_item, etc.).
- * status + outputFile live on the nested `toolResult` handle per zog2.8.
+ * The gate reads data.evidenceHandle at the top level (pi-experiment-yhec).
  */
 function nestedSucceededEvent(tool, outputFile, stateId, actionId) {
   return {
@@ -123,6 +152,7 @@ function nestedSucceededEvent(tool, outputFile, stateId, actionId) {
       stateId: stateId ?? 's',
       actionId: actionId ?? 'a',
       toolResult: { tool, status: 'PASSED', outputFile },
+      evidenceHandle: makeEvidenceHandle(tool, outputFile, stateId),
     },
   };
 }
@@ -163,7 +193,7 @@ try {
   await driveScenario({
     stateId: 'AdvanceOnValid',
     requiredTool: 'sonarqube',
-    store: makeStore({ 'AdvanceOnValid:sonarqube': succeededEvent('sonarqube', sonarOkFile) }),
+    store: makeStore({ 'AdvanceOnValid:sonarqube': succeededEvent('sonarqube', sonarOkFile, 'AdvanceOnValid') }),
     advanceTo: 'NextState',
   });
   // 2) BLOCK on ABSENT: required smt_lib has no tool-result event.
@@ -176,7 +206,7 @@ try {
   await driveScenario({
     stateId: 'BlockOnFail',
     requiredTool: 'sonarqube',
-    store: makeStore({ 'BlockOnFail:sonarqube': succeededEvent('sonarqube', sonarErrFile) }),
+    store: makeStore({ 'BlockOnFail:sonarqube': succeededEvent('sonarqube', sonarErrFile, 'BlockOnFail') }),
   });
 
   // ── 6q0y.51: RequirementsClarification SUCCESS gate — no-deadlock proof ──────

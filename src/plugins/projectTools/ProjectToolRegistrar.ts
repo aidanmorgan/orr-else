@@ -186,11 +186,13 @@ export function registerConfiguredProjectTools(
         const paramsRecord = params && typeof params === 'object' && !Array.isArray(params) ? params as Record<string, unknown> : {};
 
         // dsm2.2: validate call args against the bound callSchemaId BEFORE executing.
-        // Fail closed: if the schema is registered and args fail, reject without executing.
+        // Validate model-provided paramsRecord only — NOT merged with hiddenContext.
+        // hiddenContext carries harness-internal fields (beadId, stateId, actionId) that
+        // are not model-facing and must not be validated against the model call-args schema.
+        // Fail closed: if the schema is registered and model args fail, reject without executing.
         if (callSchemaId !== ToolSchemaId.NOT_CALLABLE && schemaRegistry.has(callSchemaId)) {
           const callValidator = schemaRegistry.getValidator(callSchemaId);
-          const callArgsPayload = { ...paramsRecord, ...hiddenContext };
-          if (!callValidator(callArgsPayload)) {
+          if (!callValidator(paramsRecord)) {
             logger.warn('ProjectToolRegistrar', `[dsm2.2] Call-args schema validation failed for tool "${definition.name}" (${callSchemaId})`, {
               errors: callValidator.errors,
             });
@@ -210,18 +212,31 @@ export function registerConfiguredProjectTools(
           ...(configuredNamedRoots ? { namedRoots: configuredNamedRoots } : {})
         }, ctx, env, backpressure, injectedRoot, signal, logger);
 
-        // dsm2.2: validate/quarantine result against the bound resultSchemaId BEFORE
-        // it reaches the VerifierGate, replay, retention, or model summaries.
-        // Log but do NOT block: quarantine diagnostics only; the result passes through
-        // so existing tools are not broken by schema drift during migration.
-        if (resultSchemaId !== ToolSchemaId.NOT_CALLABLE && resultSchemaId !== ToolSchemaId.SUMMARY_MODE_NONE && schemaRegistry.has(resultSchemaId)) {
+        // dsm2.2: quarantine malformed canonical evidence handles BEFORE the result
+        // reaches the VerifierGate, replay, retention, or model summaries.
+        // Only applies when the tool returns a _canonicalEvidenceHandle (opt-in canonical path).
+        // Non-canonical/legacy tools that return no _canonicalEvidenceHandle are unaffected.
+        if (
+          resultSchemaId !== ToolSchemaId.NOT_CALLABLE &&
+          resultSchemaId !== ToolSchemaId.SUMMARY_MODE_NONE &&
+          schemaRegistry.has(resultSchemaId) &&
+          result !== null &&
+          typeof result === 'object' &&
+          '_canonicalEvidenceHandle' in (result as Record<string, unknown>)
+        ) {
+          const evidenceHandle = (result as Record<string, unknown>)['_canonicalEvidenceHandle'];
           const resultValidator = schemaRegistry.getValidator(resultSchemaId);
-          if (!resultValidator(result)) {
-            logger.warn('ProjectToolRegistrar', `[dsm2.2] Result schema validation failed for tool "${definition.name}" (${resultSchemaId}) — quarantine diagnostic`, {
+          if (!resultValidator(evidenceHandle)) {
+            logger.warn('ProjectToolRegistrar', `[dsm2.2] Canonical evidence handle failed schema validation for tool "${definition.name}" (${resultSchemaId}) — quarantining result`, {
               errors: resultValidator.errors,
             });
-            // Quarantine: log the diagnostic. Result still passes through so existing
-            // non-canonical tools are not broken. Future enforcement requires migration.
+            // Quarantine: block the malformed result from reaching VerifierGate/replay/retention.
+            // Return a QUARANTINED sentinel so downstream processors treat this as a failed run.
+            return {
+              status: 'QUARANTINED',
+              failureCategory: 'SCHEMA_VIOLATION',
+              quarantineReason: `[dsm2.2] Canonical evidence handle failed schema validation for ${resultSchemaId}: ${JSON.stringify(resultValidator.errors)}`,
+            };
           }
         }
 
