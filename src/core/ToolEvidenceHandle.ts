@@ -68,6 +68,7 @@ import {
   ToolEvidenceSummaryMode as ToolEvidenceSummaryModeVocab,
   parseToolEvidenceSummaryMode
 } from './vocabulary.js';
+import { schemaRegistry, ToolSchemaId, type SchemaRegistryEntry } from './SchemaRegistry.js';
 
 // ---------------------------------------------------------------------------
 // Schema version
@@ -939,3 +940,108 @@ export interface MigrationDebtHandle {
   readonly semanticArtifactBytes?: number;
   readonly toolOutputRoot: string;
 }
+
+// ---------------------------------------------------------------------------
+// dsm2.2: canonical ToolEvidenceHandle schema registration
+//
+// Registered on module import so that ToolSurfaceCatalog entries and the
+// tool_schema_contract.test.ts conformance test can resolve this id.
+// Owner: this file (ToolEvidenceHandle.ts) — the single source of truth for
+// the evidence handle shape.
+// ---------------------------------------------------------------------------
+
+(function registerEvidenceHandleSchema(): void {
+  // Avoid double-registration on repeated import (ES module singleton guarantee
+  // handles this, but guard defensively).
+  if (schemaRegistry.has(ToolSchemaId.EVIDENCE_HANDLE)) return;
+
+  const evidenceHandleSchema: SchemaRegistryEntry = {
+    id: ToolSchemaId.EVIDENCE_HANDLE,
+    version: '1.0.0',
+    owner: 'src/core/ToolEvidenceHandle.ts',
+    replayPolicy: 'CRITICAL',
+    compatibilityPolicy: 'ADDITIVE_ONLY',
+    unknownPropertyPolicy: 'closed',
+    jsonSchema: TOOL_EVIDENCE_HANDLE_SCHEMA as unknown as Record<string, unknown>,
+    positiveFixtures: [
+      {
+        label: 'minimal PASSED handle with summaryMode:none',
+        value: {
+          schemaVersion: '1.0.0',
+          toolName: 'my_tool',
+          invocationId: 'inv-001',
+          runStatus: 'PASSED',
+          semanticArtifactPath: '/project/.pi/tool-output/my_tool/out.json',
+          toolOutputRoot: '/project/.pi/tool-output',
+          summaryMode: 'none',
+          noSummaryReason: 'no summary required',
+          admittedHarnessFingerprint: 'sha256:abc123',
+          admittedExecutionBoundary: 'bead:B1/state:S1/action:A1',
+        }
+      },
+      {
+        label: 'REJECTED handle with failureCategory',
+        value: {
+          schemaVersion: '1.0.0',
+          toolName: 'my_tool',
+          invocationId: 'inv-002',
+          runStatus: 'REJECTED',
+          failureCategory: 'TIMEOUT',
+          toolOutputRoot: '/project/.pi/tool-output',
+          summaryMode: 'none',
+          noSummaryReason: 'tool was rejected',
+          admittedHarnessFingerprint: 'sha256:abc123',
+          admittedExecutionBoundary: 'bead:B1/state:S1/action:A1',
+        }
+      }
+    ],
+    negativeFixtures: [
+      {
+        label: 'missing required schemaVersion',
+        value: {
+          toolName: 'my_tool',
+          invocationId: 'inv-001',
+          runStatus: 'PASSED',
+          semanticArtifactPath: '/project/.pi/tool-output/my_tool/out.json',
+          toolOutputRoot: '/project/.pi/tool-output',
+          summaryMode: 'none',
+          noSummaryReason: 'no summary required',
+          admittedHarnessFingerprint: 'sha256:abc123',
+          admittedExecutionBoundary: 'bead:B1/state:S1/action:A1',
+        }
+      },
+      {
+        label: 'invalid runStatus value',
+        value: {
+          schemaVersion: '1.0.0',
+          toolName: 'my_tool',
+          invocationId: 'inv-001',
+          runStatus: 'UNKNOWN_STATUS',
+          toolOutputRoot: '/project/.pi/tool-output',
+          summaryMode: 'none',
+          noSummaryReason: 'no summary required',
+          admittedHarnessFingerprint: 'sha256:abc123',
+          admittedExecutionBoundary: 'bead:B1/state:S1/action:A1',
+        }
+      },
+      {
+        label: 'extra unknown field (additionalProperties:false)',
+        value: {
+          schemaVersion: '1.0.0',
+          toolName: 'my_tool',
+          invocationId: 'inv-001',
+          runStatus: 'PASSED',
+          semanticArtifactPath: '/project/.pi/tool-output/my_tool/out.json',
+          toolOutputRoot: '/project/.pi/tool-output',
+          summaryMode: 'none',
+          noSummaryReason: 'no summary required',
+          admittedHarnessFingerprint: 'sha256:abc123',
+          admittedExecutionBoundary: 'bead:B1/state:S1/action:A1',
+          rawOutput: 'forbidden field',
+        }
+      }
+    ]
+  };
+
+  schemaRegistry.register(evidenceHandleSchema);
+})();

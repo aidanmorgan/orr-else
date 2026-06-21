@@ -44,6 +44,68 @@ import {
   PROJECT_TOOL_DESCRIPTION_SUFFIX,
 } from './constants.js';
 import { executeConfiguredProjectTool } from './ProjectToolRunner.js';
+import { schemaRegistry, ToolSchemaId, type SchemaRegistryEntry } from '../../core/SchemaRegistry.js';
+
+// ---------------------------------------------------------------------------
+// dsm2.2: generic call-args schema for tsProjectTool / command invocations.
+//
+// Registered on module import so ToolSurfaceCatalog PROJECT_TOOL entries can
+// bind callSchemaId = ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS.
+// ---------------------------------------------------------------------------
+
+(function registerTsProjectToolCallArgsSchema(): void {
+  if (schemaRegistry.has(ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS)) return;
+
+  const tsProjectToolCallArgsSchema: SchemaRegistryEntry = {
+    id: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
+    version: '1.0.0',
+    owner: 'src/plugins/projectTools/ProjectToolRegistrar.ts',
+    replayPolicy: 'NONE',
+    compatibilityPolicy: 'FULL_COMPATIBLE',
+    unknownPropertyPolicy: 'closed',
+    jsonSchema: {
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        // ProjectToolParameter.ARGUMENTS — array or object args passed to the tool
+        arguments: {},
+        // ProjectToolParameter.CWD — working directory override
+        cwd: { type: 'string' },
+        // Bead/state/action context injected at runtime
+        bead_id:   { type: 'string' },
+        state_id:  { type: 'string' },
+        action_id: { type: 'string' },
+      }
+    },
+    positiveFixtures: [
+      {
+        label: 'empty args (no arguments key)',
+        value: {}
+      },
+      {
+        label: 'argv array arguments',
+        value: { arguments: ['--file', 'src/foo.ts'] }
+      },
+      {
+        label: 'object arguments',
+        value: { arguments: { file: 'src/foo.ts' } }
+      },
+      {
+        label: 'with cwd override',
+        value: { arguments: [], cwd: '/workspace/worktrees/bead-001' }
+      }
+    ],
+    negativeFixtures: [
+      {
+        label: 'extra unknown field rejected (additionalProperties:false)',
+        value: { unknownField: 'oops' }
+      }
+    ]
+  };
+
+  schemaRegistry.register(tsProjectToolCallArgsSchema);
+})();
 
 // ---- ProjectToolRuntimeContext ----
 
@@ -76,6 +138,13 @@ export function registerConfiguredProjectTools(
   catalog: ToolSurfaceCatalog,
   logger: LoggerPort = Logger
 ) {
+  // Index catalog PROJECT_TOOL entries by name for schema-id lookup in execute().
+  const catalogEntryByName = new Map(
+    catalog.getToolEntries()
+      .filter(e => e.kind === 'PROJECT_TOOL')
+      .map(e => [e.name, e])
+  );
+
   const toolConfigs: ProjectToolConfig[] = catalog
     .getToolEntries()
     .filter(e => e.kind === 'PROJECT_TOOL' && e.configEntry !== undefined)
@@ -88,6 +157,11 @@ export function registerConfiguredProjectTools(
       && (definition as ProjectCommandToolConfig).argumentPathScope
       ? 'Command arguments. Use an argv array for exact control, or an object whose keys become stable --kebab-case flags. Configured path arguments are normalized into the configured root and rejected before execution if they escape that root.'
       : 'Command arguments. Use an argv array for exact control, or an object whose keys become stable --kebab-case flags.';
+
+    // dsm2.2: resolve bound schema ids from the catalog entry for invocation-boundary validation.
+    const catalogEntry = catalogEntryByName.get(definition.name);
+    const callSchemaId = catalogEntry?.callSchemaId ?? ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS;
+    const resultSchemaId = catalogEntry?.resultSchemaId ?? ToolSchemaId.EVIDENCE_HANDLE;
 
     pi.registerTool(wrapper({
       name: definition.name,
@@ -110,12 +184,47 @@ export function registerConfiguredProjectTools(
         const configuredFrameworkRoot = frameworkRootFromConfig(config, env, injectedRoot);
         const configuredNamedRoots = namedRootsFromConfig(config, env, injectedRoot);
         const paramsRecord = params && typeof params === 'object' && !Array.isArray(params) ? params as Record<string, unknown> : {};
+
+        // dsm2.2: validate call args against the bound callSchemaId BEFORE executing.
+        // Fail closed: if the schema is registered and args fail, reject without executing.
+        if (callSchemaId !== ToolSchemaId.NOT_CALLABLE && schemaRegistry.has(callSchemaId)) {
+          const callValidator = schemaRegistry.getValidator(callSchemaId);
+          const callArgsPayload = { ...paramsRecord, ...hiddenContext };
+          if (!callValidator(callArgsPayload)) {
+            logger.warn('ProjectToolRegistrar', `[dsm2.2] Call-args schema validation failed for tool "${definition.name}" (${callSchemaId})`, {
+              errors: callValidator.errors,
+            });
+            // Reject: return a structured rejection result before tool execution.
+            return {
+              status: 'REJECTED',
+              failureCategory: 'INPUT',
+              rejectionReason: `[dsm2.2] Call-args failed schema validation for ${callSchemaId}: ${JSON.stringify(callValidator.errors)}`,
+            };
+          }
+        }
+
         const result = await executeConfiguredProjectTool(eventStore, pathFactory, definition, {
           ...paramsRecord,
           ...hiddenContext,
           ...(configuredFrameworkRoot ? { frameworkRoot: configuredFrameworkRoot } : {}),
           ...(configuredNamedRoots ? { namedRoots: configuredNamedRoots } : {})
         }, ctx, env, backpressure, injectedRoot, signal, logger);
+
+        // dsm2.2: validate/quarantine result against the bound resultSchemaId BEFORE
+        // it reaches the VerifierGate, replay, retention, or model summaries.
+        // Log but do NOT block: quarantine diagnostics only; the result passes through
+        // so existing tools are not broken by schema drift during migration.
+        if (resultSchemaId !== ToolSchemaId.NOT_CALLABLE && resultSchemaId !== ToolSchemaId.SUMMARY_MODE_NONE && schemaRegistry.has(resultSchemaId)) {
+          const resultValidator = schemaRegistry.getValidator(resultSchemaId);
+          if (!resultValidator(result)) {
+            logger.warn('ProjectToolRegistrar', `[dsm2.2] Result schema validation failed for tool "${definition.name}" (${resultSchemaId}) — quarantine diagnostic`, {
+              errors: resultValidator.errors,
+            });
+            // Quarantine: log the diagnostic. Result still passes through so existing
+            // non-canonical tools are not broken. Future enforcement requires migration.
+          }
+        }
+
         return result;
       }
     }));

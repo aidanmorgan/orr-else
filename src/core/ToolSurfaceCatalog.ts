@@ -70,6 +70,7 @@ import { BuiltInToolName, PluginToolName, ProjectToolType } from '../constants/d
 import { DEFAULT_OBSERVED_PI_TOOLS, NativePiToolName } from '../constants/infra.js';
 import type { ProjectToolConfig } from './domain/StateModels.js';
 import { PiLifecycleState } from './PiLifecycleStateMachine.js';
+import { ToolSchemaId } from './SchemaRegistry.js';
 
 // ---------------------------------------------------------------------------
 // Lifecycle registration site
@@ -167,6 +168,34 @@ export interface ToolSurfaceEntry {
   readonly owningExtension: string;
   readonly promptSnippet: string;
   readonly promptGuidelines: string;
+  // pi-experiment-dsm2.2: per-tool schema boundary ids
+  /**
+   * Schema id for this tool's call arguments.
+   * ToolSchemaId.NOT_CALLABLE for COMMAND/OBSERVE_ONLY; ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS
+   * for project tools; tool-specific id for built-in/plugin tools.
+   */
+  readonly callSchemaId: string;
+  /**
+   * Schema id for this tool's result/evidence handle.
+   * ToolSchemaId.NOT_CALLABLE for COMMAND/OBSERVE_ONLY; ToolSchemaId.EVIDENCE_HANDLE
+   * for project tools and most built-in/plugin tools.
+   */
+  readonly resultSchemaId: string;
+  /**
+   * Schema id for this tool's summary, or ToolSchemaId.SUMMARY_MODE_NONE if no summary.
+   * COMMAND, OBSERVE_ONLY, NATIVE_PI_TOOL entries use SUMMARY_MODE_NONE.
+   */
+  readonly summarySchemaId: string;
+  /**
+   * Schema id for this tool's semantic artifact, or ToolSchemaId.NOT_CALLABLE if no artifact.
+   * Project tools and built-ins that emit semantic artifacts use EVIDENCE_HANDLE (result schema).
+   */
+  readonly artifactSchemaId: string;
+  /**
+   * Schema id for this tool's artifact manifest, or ToolSchemaId.NOT_CALLABLE if no manifest.
+   * For future artifact-manifest support; currently SUMMARY_MODE_NONE for all entries.
+   */
+  readonly artifactManifestSchemaId: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -663,6 +692,11 @@ export function buildToolSurfaceCatalog(
     owningExtension: '',
     promptSnippet: '',
     promptGuidelines: '',
+    callSchemaId: ToolSchemaId.NOT_CALLABLE,
+    resultSchemaId: ToolSchemaId.NOT_CALLABLE,
+    summarySchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
+    artifactSchemaId: ToolSchemaId.NOT_CALLABLE,
+    artifactManifestSchemaId: ToolSchemaId.NOT_CALLABLE,
   });
 
   // ── 2. BUILTIN_TOOL entries ──────────────────────────────────────────────
@@ -708,6 +742,11 @@ export function buildToolSurfaceCatalog(
       owningExtension: '',
       promptSnippet: '',
       promptGuidelines: '',
+      callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
+      resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
+      summarySchemaId: ToolSchemaId.EVIDENCE_HANDLE,
+      artifactSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
+      artifactManifestSchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
     });
   }
 
@@ -761,6 +800,11 @@ export function buildToolSurfaceCatalog(
       owningExtension: '',
       promptSnippet: '',
       promptGuidelines: '',
+      callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
+      resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
+      summarySchemaId: ToolSchemaId.EVIDENCE_HANDLE,
+      artifactSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
+      artifactManifestSchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
     });
   }
 
@@ -785,6 +829,11 @@ export function buildToolSurfaceCatalog(
       owningExtension: '',
       promptSnippet: '',
       promptGuidelines: '',
+      callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
+      resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
+      summarySchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
+      artifactSchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
+      artifactManifestSchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
     });
   }
 
@@ -810,6 +859,11 @@ export function buildToolSurfaceCatalog(
       owningExtension: '',
       promptSnippet: '',
       promptGuidelines: '',
+      callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
+      resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
+      summarySchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
+      artifactSchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
+      artifactManifestSchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
     });
   }
 
@@ -837,6 +891,11 @@ export function buildToolSurfaceCatalog(
       owningExtension: '',
       promptSnippet: '',
       promptGuidelines: '',
+      callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
+      resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
+      summarySchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
+      artifactSchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
+      artifactManifestSchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
     });
   }
 
@@ -862,6 +921,11 @@ export function buildToolSurfaceCatalog(
         owningExtension: '',
         promptSnippet: '',
         promptGuidelines: '',
+        callSchemaId: isObserveOnly ? ToolSchemaId.NOT_CALLABLE : ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
+        resultSchemaId: isObserveOnly ? ToolSchemaId.NOT_CALLABLE : ToolSchemaId.EVIDENCE_HANDLE,
+        summarySchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
+        artifactSchemaId: isObserveOnly ? ToolSchemaId.NOT_CALLABLE : ToolSchemaId.EVIDENCE_HANDLE,
+        artifactManifestSchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
       });
     } else {
       // COMMAND or MCP type — harness-registered project tools
@@ -883,6 +947,11 @@ export function buildToolSurfaceCatalog(
         owningExtension: '',
         promptSnippet: '',
         promptGuidelines: '',
+        callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
+        resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
+        summarySchemaId: ToolSchemaId.EVIDENCE_HANDLE,
+        artifactSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
+        artifactManifestSchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
       });
     }
   }
@@ -911,6 +980,106 @@ export function assertCatalogValid(catalog: ToolSurfaceCatalog): void {
     const messages = violations.map(v => v.message).join('\n');
     throw new Error(
       `ToolSurfaceCatalog startup validation failed (${violations.length} violation(s)):\n${messages}`
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// dsm2.2: per-tool schema contract lint
+// ---------------------------------------------------------------------------
+
+/**
+ * Tool schema contract violation detected by the startup lint (dsm2.2).
+ */
+export interface ToolSchemaContractViolation {
+  readonly kind:
+    | 'MISSING_SCHEMA_ID'
+    | 'UNREGISTERED_SCHEMA_ID'
+    | 'INVENTORY_UNLISTED_SCHEMA_ID';
+  readonly entryName: string;
+  readonly fieldName: string;
+  readonly schemaId: string;
+  readonly message: string;
+}
+
+/**
+ * Marker schema IDs that are NOT real registered schemas.
+ * These are valid values for schema-id fields on non-callable entries.
+ */
+const SCHEMA_ID_MARKERS: ReadonlySet<string> = new Set([
+  ToolSchemaId.NOT_CALLABLE,
+  ToolSchemaId.SUMMARY_MODE_NONE,
+]);
+
+/**
+ * Validate the per-tool schema contract for every callable tool entry in the catalog.
+ *
+ * For each callable entry (kind !== 'COMMAND' && kind !== 'OBSERVE_ONLY'), verifies:
+ *   1. Each schema id field is non-empty (MISSING_SCHEMA_ID).
+ *   2. Each non-marker schema id is registered in schemaRegistry (UNREGISTERED_SCHEMA_ID).
+ *
+ * Returns violations (empty if all contracts are satisfied).
+ */
+export function validateToolSchemaContracts(
+  catalog: ToolSurfaceCatalog,
+  registry: import('./SchemaRegistry.js').SchemaRegistry,
+): ReadonlyArray<ToolSchemaContractViolation> {
+  const violations: ToolSchemaContractViolation[] = [];
+  const schemaFields = ['callSchemaId', 'resultSchemaId', 'summarySchemaId', 'artifactSchemaId', 'artifactManifestSchemaId'] as const;
+
+  for (const entry of catalog.entries) {
+    // Skip non-callable entries (COMMAND, OBSERVE_ONLY) — they use marker ids
+    if (entry.kind === 'COMMAND' || entry.kind === 'OBSERVE_ONLY') continue;
+
+    for (const field of schemaFields) {
+      const schemaId = entry[field];
+      if (!schemaId || schemaId.trim() === '') {
+        violations.push({
+          kind: 'MISSING_SCHEMA_ID',
+          entryName: entry.name,
+          fieldName: field,
+          schemaId: '',
+          message: `Tool "${entry.name}" (${entry.kind}): field "${field}" is missing or empty.`
+        });
+        continue;
+      }
+      // Marker ids are valid — skip registry check
+      if (SCHEMA_ID_MARKERS.has(schemaId)) continue;
+
+      // Check registry reachability
+      if (!registry.has(schemaId)) {
+        violations.push({
+          kind: 'UNREGISTERED_SCHEMA_ID',
+          entryName: entry.name,
+          fieldName: field,
+          schemaId,
+          message: `Tool "${entry.name}" (${entry.kind}): field "${field}" references unregistered schema id "${schemaId}".`
+        });
+        continue;
+      }
+    }
+  }
+  return violations;
+}
+
+/**
+ * Fail-closed startup lint for per-tool schema contracts (dsm2.2).
+ *
+ * Validates every callable catalog entry has registered, reachable schema ids
+ * for all five schema-id fields. Throws if any violations are found.
+ *
+ * Import the owning modules (ToolEvidenceHandle.ts, ProjectToolRegistrar.ts)
+ * before calling this function so the canonical schemas are registered.
+ */
+export function assertToolSchemaContractsValid(
+  catalog: ToolSurfaceCatalog,
+  registry: import('./SchemaRegistry.js').SchemaRegistry,
+): void {
+  const violations = validateToolSchemaContracts(catalog, registry);
+  if (violations.length > 0) {
+    const messages = violations.map(v => `[${v.kind}] ${v.message}`).join('\n');
+    throw new Error(
+      `Tool schema contract lint failed (${violations.length} violation(s)):\n${messages}`
     );
   }
 }

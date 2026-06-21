@@ -88,8 +88,14 @@ import { Teammate, type WorkerContext } from './core/Teammate.js';
 // resolveActiveToolSet moved to ./extension/WorkerContextResolver.ts
 import { nodeRuntimeEnvironment } from './core/RuntimeEnvironment.js';
 import { getConfiguredPiToolNames, getObservedPiToolNames, resolvePiSkillPaths, resolvePiSkillPathsForState } from './core/WorkerResourceResolver.js';
-import { buildToolSurfaceCatalog, assertCatalogValid, assertRegistrationManifestValid, assertManifestIdempotency, ToolSurfaceCatalog } from './core/ToolSurfaceCatalog.js';
+import { buildToolSurfaceCatalog, assertCatalogValid, assertRegistrationManifestValid, assertManifestIdempotency, assertToolSchemaContractsValid, ToolSurfaceCatalog } from './core/ToolSurfaceCatalog.js';
 import type { HostSurface } from './core/ToolSurfaceCatalog.js';
+import { schemaRegistry, REQUIRED_BOUNDARY_IDS, TOOL_SCHEMA_BOUNDARY_IDS, assertSchemaRegistryValid } from './core/SchemaRegistry.js';
+// dsm2.2: import owning modules so canonical schema ids are registered before startup lint.
+import './core/ToolEvidenceHandle.js';
+import './plugins/projectTools/ProjectToolRegistrar.js';
+import { HANDOFF_BOUNDARY_IDS } from './core/HandoffSchemas.js';
+import { PI_HOST_BOUNDARY_IDS } from './core/PiHostInventory.js';
 import { resolvePromptProvenance, detectStaleProvenanceEntries, computeCurrentStateConfigHash, type PromptProvenanceEntry } from './core/PromptProvenanceService.js';
 // resolvePiSkillPathsForState moved to ./extension/WorkerContextResolver.ts
 // digestStableBlock / StableBootstrapInputs moved to ./extension/WorkerContextResolver.ts
@@ -2730,6 +2736,16 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
     const startupObservedPiToolNames = getObservedPiToolNames(startupConfig);
     const startupCatalog = buildToolSurfaceCatalog(startupConfig, startupPiToolNames, startupObservedPiToolNames);
     assertCatalogValid(startupCatalog);
+    // dsm2.2: fail-closed schema registry lint — detect open-by-accident and inventory-unlisted schemas.
+    const knownSchemaInventory = new Set<string>([
+      ...REQUIRED_BOUNDARY_IDS,
+      ...TOOL_SCHEMA_BOUNDARY_IDS,
+      ...HANDOFF_BOUNDARY_IDS,
+      ...PI_HOST_BOUNDARY_IDS,
+    ]);
+    assertSchemaRegistryValid(schemaRegistry, knownSchemaInventory);
+    // dsm2.2: fail-closed schema contract lint — every callable tool must have registered schema ids.
+    assertToolSchemaContractsValid(startupCatalog, schemaRegistry);
     const surfaceFingerprint = startupCatalog.computeSurfaceFingerprint();
     const toolCount = startupCatalog.getToolEntries().length;
     const commandCount = startupCatalog.getCommandEntries().length;
@@ -3439,6 +3455,8 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
     const observedPiToolNamesFromConfig = getObservedPiToolNames(config);
     const catalog = buildToolSurfaceCatalog(config, piToolNamesFromConfig, observedPiToolNamesFromConfig);
     assertCatalogValid(catalog);
+    // dsm2.2: fail-closed schema contract lint — every callable tool must have registered schema ids.
+    assertToolSchemaContractsValid(catalog, schemaRegistry);
     session.toolSurfaceCatalog = catalog;
 
     // pi-experiment-1elr.7: fold manifest fingerprint into admittedHarnessFingerprint.
