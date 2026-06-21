@@ -1,0 +1,912 @@
+/**
+ * pi-experiment-zog2.18 — Cerdiwen verifier gate regression suite.
+ *
+ * GOAL
+ * ----
+ * Prove that the cerdiwen consumer's four VERIFIER_BACKED_SEMANTIC_ARTIFACT
+ * verify() callbacks (requirements_schema, plan_contract, run_quality_checks,
+ * sonarqube) drive the REAL `runVerifierGate` correctly with canonical
+ * `evidenceHandles` (not the removed `toolOutputs` map).
+ *
+ * STRUCTURE
+ * ---------
+ * 1. Fail-loud existsSync guards for the cerdiwen source paths.
+ * 2. FakeToolResultStore — minimal VerifierGateEventStore backed by a Map.
+ * 3. Pass/fail cases for each of the four semantic gates:
+ *    - requirements_schema: reads ctx.artifacts.requirementsAnalysis (valid=PASS, invalid=FAIL).
+ *    - plan_contract:        reads ctx.artifacts.planContract (valid=PASS, invalid=FAIL).
+ *    - run_quality_checks:   reads ctx.evidenceHandles[tool].semanticArtifactPath (blocking>0=FAIL, 0=PASS).
+ *    - sonarqube:            reads ctx.evidenceHandles[tool].semanticArtifactPath (ERROR=FAIL, OK=PASS).
+ * 4. Canonical-handle-read assertions: verifiers return NOT_APPLICABLE (not PASS)
+ *    when given only a legacy toolOutputs-shaped context (no evidenceHandles).
+ * 5. Gate fail-closed cases:
+ *    - missing verifier registration for expectsVerify:true tool → Error names the tool.
+ *    - required tool with no event → TOOL_NOT_INVOKED.
+ *    - event with no evidenceHandle (outputFile-only) → EVIDENCE_HANDLE_INVALID.
+ *    - malformed handle (wrong toolName) → EVIDENCE_HANDLE_INVALID.
+ * 6. Registration cleanup: beforeEach/afterEach neutralize callbacks to NOT_APPLICABLE.
+ */
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { parse as parseYaml } from 'yaml';
+
+import {
+  verifier,
+  VerifyVerdict,
+  type VerifyContext,
+  type VerifyResult,
+} from '../src/contract.js';
+import {
+  runVerifierGate,
+  VerifierGateBlockKind,
+  type VerifierGateEventStore,
+} from '../src/core/VerifierGate.js';
+import {
+  validateRequiredToolVerifiers,
+} from '../src/core/CoordinatorVerifierGate.js';
+import {
+  TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+  type ToolEvidenceHandle,
+} from '../src/core/ToolEvidenceHandle.js';
+import { DomainEventName, ToolResultStatus } from '../src/constants/domain.js';
+import type { DomainEvent } from '../src/core/EventStoreTypes.js';
+
+// ---------------------------------------------------------------------------
+// Cerdiwen source paths — fail-loud guards (mirrors cerdiwen_required_tool_classification.test.ts)
+// ---------------------------------------------------------------------------
+
+const CERDIWEN_ROOT = '/Users/aidan/dev/bankwest/cerdiwen';
+const CERDIWEN_HARNESS_YAML = path.join(CERDIWEN_ROOT, 'harness.yaml');
+const CERDIWEN_EXTENSION_TS = path.join(CERDIWEN_ROOT, '.pi/extensions/cerdiwen.ts');
+
+describe('fail-loud cerdiwen source guards', () => {
+  it('cerdiwen harness.yaml exists', () => {
+    expect(
+      fs.existsSync(CERDIWEN_HARNESS_YAML),
+      `cerdiwen harness.yaml not found at ${CERDIWEN_HARNESS_YAML}`,
+    ).toBe(true);
+  });
+
+  it('cerdiwen.ts extension exists', () => {
+    expect(
+      fs.existsSync(CERDIWEN_EXTENSION_TS),
+      `cerdiwen.ts not found at ${CERDIWEN_EXTENSION_TS}`,
+    ).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// FakeToolResultStore — minimal VerifierGateEventStore backed by a Map.
+// Mirrors verifier_gate.test.ts + cerdiwen_required_tool_classification.test.ts.
+// ---------------------------------------------------------------------------
+
+class FakeToolResultStore implements VerifierGateEventStore {
+  private readonly events = new Map<string, DomainEvent>();
+
+  private key(beadId: string, stateId: string, actionId: string, tool: string): string {
+    return [beadId, stateId, actionId, tool].join('\0');
+  }
+
+  /** Record a PROJECT_TOOL_SUCCEEDED event carrying a canonical ToolEvidenceHandle. */
+  setPassedWithHandle(
+    beadId: string, stateId: string, actionId: string, tool: string,
+    handle: ToolEvidenceHandle,
+  ): void {
+    const outputFile = handle.semanticArtifactPath ?? '/dev/null';
+    this.events.set(this.key(beadId, stateId, actionId, tool), {
+      id: `passed-${tool}`,
+      type: DomainEventName.PROJECT_TOOL_SUCCEEDED,
+      timestamp: new Date().toISOString(),
+      sessionId: 'test',
+      data: {
+        beadId, stateId, actionId, tool,
+        status: ToolResultStatus.PASSED,
+        outputFile,
+        evidenceHandle: handle,
+      },
+    });
+  }
+
+  /** Record a PROJECT_TOOL_SUCCEEDED event with NO evidenceHandle (legacy outputFile-only shape). */
+  setPassedOutputFileOnly(
+    beadId: string, stateId: string, actionId: string, tool: string, outputFile: string,
+  ): void {
+    this.events.set(this.key(beadId, stateId, actionId, tool), {
+      id: `legacy-${tool}`,
+      type: DomainEventName.PROJECT_TOOL_SUCCEEDED,
+      timestamp: new Date().toISOString(),
+      sessionId: 'test',
+      data: {
+        beadId, stateId, actionId, tool,
+        status: ToolResultStatus.PASSED,
+        outputFile,
+        // evidenceHandle intentionally absent — legacy shape
+      },
+    });
+  }
+
+  async latestToolResultEvent(
+    beadId: string, stateId: string, actionId: string, tool: string,
+  ): Promise<DomainEvent | undefined> {
+    return this.events.get(this.key(beadId, stateId, actionId, tool));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers: build canonical ToolEvidenceHandle + write temp artifact files.
+// ---------------------------------------------------------------------------
+
+function makeHandle(
+  tool: string,
+  semanticArtifactPath: string,
+  tmpDir: string,
+): ToolEvidenceHandle {
+  return {
+    schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+    toolName: tool,
+    invocationId: `inv-${tool}-zog2`,
+    runStatus: 'PASSED',
+    semanticArtifactPath,
+    toolOutputRoot: tmpDir,
+    summaryMode: 'none',
+    noSummaryReason: 'zog2.18 regression fixture',
+    admittedHarnessFingerprint: 'sha256:test-fingerprint',
+    admittedExecutionBoundary: 'bead:bd-zog2/state:Implementation/action:exec',
+  };
+}
+
+/** Write bytes to a file in tmpDir, creating dirs as needed. Returns the path. */
+function writeArtifact(tmpDir: string, rel: string, content: string): string {
+  const full = path.join(tmpDir, rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, 'utf8');
+  return full;
+}
+
+// ---------------------------------------------------------------------------
+// Artifact fixtures
+// ---------------------------------------------------------------------------
+
+const VALID_REQUIREMENTS_ANALYSIS = JSON.stringify({
+  artifactVersion: 1,
+  beadId: 'bd-zog2',
+  state: 'RequirementsAnalysis',
+  summary: 'Test requirements analysis for zog2.18',
+  refinedCriteria: [{ criterion: 'The system must parse PL/I source files' }],
+  rejectedScenarios: [{ scenario: 'Out-of-scope: runtime execution of PL/I programs' }],
+  referenceDocsEvidence: {
+    tool: 'reference_docs',
+    semanticClaimsUsed: false,
+    rationale: 'No semantic claims required.',
+  },
+}, null, 2);
+
+// Malformed: missing refinedCriteria and rejectedScenarios
+const INVALID_REQUIREMENTS_ANALYSIS = JSON.stringify({
+  artifactVersion: 1,
+  beadId: 'bd-zog2',
+  state: 'RequirementsAnalysis',
+  summary: 'Incomplete requirements',
+  // refinedCriteria absent
+  // rejectedScenarios absent
+  referenceDocsEvidence: {
+    tool: 'reference_docs',
+    semanticClaimsUsed: false,
+    rationale: 'No semantic claims required.',
+  },
+}, null, 2);
+
+const VALID_PLAN_CONTRACT = JSON.stringify({
+  artifactVersion: 1,
+  beadId: 'bd-zog2',
+  state: 'Planning',
+  requirementsAnalysisPath: '/artifacts/requirements-analysis.json',
+  readSet: ['packages/ceridwen/compiler.py'],
+  writeSet: [{ path: 'packages/ceridwen/emitters/foo.py', intent: 'Add new emitter' }],
+  writeSetGitStatusEvidence: [{ path: 'packages/ceridwen/emitters/foo.py', status: '??' }],
+  assumptions: ['The existing test suite covers all regressions.'],
+  versionDependencies: { python: '>=3.12' },
+  verifierObligations: ['Run pytest before merge.'],
+  rollbackStrategy: 'Revert the commit.',
+  conflictPolicy: 'Fail on conflict; do not auto-merge.',
+  nonGoals: ['Performance optimization is out of scope.'],
+  traceability: { beadToPlan: 'cerdiwen/plan-contract.json', planToBead: 'bd-zog2' },
+  plannedToolInvocations: {
+    run_quality_checks: { command: 'run_quality_checks' },
+    pytest: { command: 'pytest' },
+    semgrep: { command: 'semgrep' },
+    python_lsp: { command: 'python_lsp' },
+  },
+  zeroCompilerLowering: {
+    policy: 'All semantic transformations routed through AST rewriting.',
+    codegen: 'AST rewrite/normalization before codegen.',
+    codegenTouched: false,
+  },
+}, null, 2);
+
+// Malformed: missing writeSet + assumptions + zeroCompilerLowering
+const INVALID_PLAN_CONTRACT = JSON.stringify({
+  artifactVersion: 1,
+  beadId: 'bd-zog2',
+  state: 'Planning',
+  requirementsAnalysisPath: '/artifacts/requirements-analysis.json',
+  readSet: ['packages/ceridwen/compiler.py'],
+  // writeSet absent
+  // assumptions absent
+  // zeroCompilerLowering absent
+}, null, 2);
+
+function makeQualityChecksReport(blockingCount: number): string {
+  return JSON.stringify({
+    verdict: blockingCount > 0 ? 'FAIL' : 'PASS',
+    total_errors: blockingCount,
+    blocking_count: blockingCount,
+    context_count: 0,
+  }, null, 2);
+}
+
+function makeSonarqubeGateOutput(status: string): string {
+  return JSON.stringify({
+    content: [{
+      type: 'text',
+      text: JSON.stringify({ projectStatus: { status, conditions: [] } }),
+    }],
+  }, null, 2);
+}
+
+// ---------------------------------------------------------------------------
+// Registry cleanup: neutralize callbacks to NOT_APPLICABLE after each test.
+// Mirrors verifier_gate.test.ts afterEach pattern.
+// ---------------------------------------------------------------------------
+
+const registered: string[] = [];
+
+function registerVerify(tool: string, fn: (ctx: VerifyContext) => VerifyResult | Promise<VerifyResult>): void {
+  verifier.register(tool, fn);
+  registered.push(tool);
+}
+
+afterEach(() => {
+  for (const tool of registered.splice(0)) {
+    verifier.register(tool, () => ({ verdict: VerifyVerdict.NOT_APPLICABLE, reasons: [] }));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Base gate context
+// ---------------------------------------------------------------------------
+
+const BASE_BEAD = 'bd-zog2';
+const BASE_STATE = 'Implementation';
+const BASE_ACTION = 'exec';
+
+function baseCtxWithArtifacts(artifacts: Record<string, string>): Parameters<typeof runVerifierGate>[0] {
+  return {
+    beadId: BASE_BEAD,
+    stateId: BASE_STATE,
+    actionId: BASE_ACTION,
+    writeSet: ['/w/src/foo.py'],
+    artifacts,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Lazy import of cerdiwen verify() callbacks.
+// We import the REAL cerdiwen tool files so the regression suite drives the
+// same code path the cerdiwen extension loads at runtime. The import() calls
+// are at test time (not module load) to avoid failures when cerdiwen is absent.
+// ---------------------------------------------------------------------------
+
+async function loadCerdiwenVerifiers(): Promise<{
+  requirementsSchemaVerify: (ctx: VerifyContext) => VerifyResult | Promise<VerifyResult>;
+  planContractVerify: (ctx: VerifyContext) => VerifyResult | Promise<VerifyResult>;
+  runQualityChecksVerify: (ctx: VerifyContext) => VerifyResult | Promise<VerifyResult>;
+  sonarqubeVerify: (ctx: VerifyContext) => VerifyResult | Promise<VerifyResult>;
+}> {
+  const [rsMod, pcMod, rqcMod, sqMod] = await Promise.all([
+    import('/Users/aidan/dev/bankwest/cerdiwen/.pi/project-tools/requirements_schema.ts'),
+    import('/Users/aidan/dev/bankwest/cerdiwen/.pi/project-tools/plan_contract.ts'),
+    import('/Users/aidan/dev/bankwest/cerdiwen/.pi/project-tools/run_quality_checks.ts'),
+    import('/Users/aidan/dev/bankwest/cerdiwen/.pi/project-tools/sonarqube.ts'),
+  ]);
+  return {
+    requirementsSchemaVerify: rsMod.verify,
+    planContractVerify: pcMod.verify,
+    runQualityChecksVerify: rqcMod.verify,
+    sonarqubeVerify: sqMod.verify,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// SUITE 1: requirements_schema — reads ctx.artifacts.requirementsAnalysis
+// ---------------------------------------------------------------------------
+
+describe('requirements_schema semantic gate', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-rs-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('valid requirementsAnalysis artifact => PASS (real runVerifierGate)', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return; // skip if cerdiwen absent
+
+    const { requirementsSchemaVerify } = await loadCerdiwenVerifiers();
+    registerVerify('requirements_schema', requirementsSchemaVerify);
+
+    const artifactFile = writeArtifact(tmpDir, 'requirements-analysis.json', VALID_REQUIREMENTS_ANALYSIS);
+    const outputFile = writeArtifact(tmpDir, 'rs/report.json', '{"ok":true}');
+    const handle = makeHandle('requirements_schema', outputFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'requirements_schema', handle);
+
+    const ctx = baseCtxWithArtifacts({ requirementsAnalysis: artifactFile });
+    const result = await runVerifierGate(ctx, ['requirements_schema'], store);
+
+    expect(result.pass).toBe(true);
+    expect(result.failures).toHaveLength(0);
+  });
+
+  it('malformed requirementsAnalysis artifact (missing refinedCriteria) => VERIFY_FAIL', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { requirementsSchemaVerify } = await loadCerdiwenVerifiers();
+    registerVerify('requirements_schema', requirementsSchemaVerify);
+
+    const artifactFile = writeArtifact(tmpDir, 'requirements-analysis.json', INVALID_REQUIREMENTS_ANALYSIS);
+    const outputFile = writeArtifact(tmpDir, 'rs/report.json', '{"ok":true}');
+    const handle = makeHandle('requirements_schema', outputFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'requirements_schema', handle);
+
+    const ctx = baseCtxWithArtifacts({ requirementsAnalysis: artifactFile });
+    const result = await runVerifierGate(ctx, ['requirements_schema'], store);
+
+    expect(result.pass).toBe(false);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0].tool).toBe('requirements_schema');
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.VERIFY_FAIL);
+  });
+
+  it('absent requirementsAnalysis artifact => NOT_APPLICABLE (gate passes, not blocked)', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { requirementsSchemaVerify } = await loadCerdiwenVerifiers();
+    registerVerify('requirements_schema', requirementsSchemaVerify);
+
+    const outputFile = writeArtifact(tmpDir, 'rs/report.json', '{"ok":true}');
+    const handle = makeHandle('requirements_schema', outputFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'requirements_schema', handle);
+
+    // No artifact in ctx — verify() returns NOT_APPLICABLE
+    const ctx = baseCtxWithArtifacts({});
+    const result = await runVerifierGate(ctx, ['requirements_schema'], store);
+
+    expect(result.pass).toBe(true);
+    expect(result.failures).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SUITE 2: plan_contract — reads ctx.artifacts.planContract
+// ---------------------------------------------------------------------------
+
+describe('plan_contract semantic gate', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-pc-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('valid planContract artifact => PASS (real runVerifierGate)', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { planContractVerify } = await loadCerdiwenVerifiers();
+    registerVerify('plan_contract', planContractVerify);
+
+    const artifactFile = writeArtifact(tmpDir, 'plan-contract.json', VALID_PLAN_CONTRACT);
+    const outputFile = writeArtifact(tmpDir, 'pc/report.json', '{"ok":true}');
+    const handle = makeHandle('plan_contract', outputFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'plan_contract', handle);
+
+    const ctx = baseCtxWithArtifacts({ planContract: artifactFile });
+    const result = await runVerifierGate(ctx, ['plan_contract'], store);
+
+    expect(result.pass).toBe(true);
+    expect(result.failures).toHaveLength(0);
+  });
+
+  it('malformed planContract artifact (missing writeSet + assumptions) => VERIFY_FAIL', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { planContractVerify } = await loadCerdiwenVerifiers();
+    registerVerify('plan_contract', planContractVerify);
+
+    const artifactFile = writeArtifact(tmpDir, 'plan-contract.json', INVALID_PLAN_CONTRACT);
+    const outputFile = writeArtifact(tmpDir, 'pc/report.json', '{"ok":true}');
+    const handle = makeHandle('plan_contract', outputFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'plan_contract', handle);
+
+    const ctx = baseCtxWithArtifacts({ planContract: artifactFile });
+    const result = await runVerifierGate(ctx, ['plan_contract'], store);
+
+    expect(result.pass).toBe(false);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0].tool).toBe('plan_contract');
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.VERIFY_FAIL);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SUITE 3: run_quality_checks — reads ctx.evidenceHandles[tool].semanticArtifactPath
+// ---------------------------------------------------------------------------
+
+describe('run_quality_checks semantic gate', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-rqc-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('blocking_count > 0 in artifact => VERIFY_FAIL (failureOutcome=QUALITY_GATE_FAILURE)', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { runQualityChecksVerify } = await loadCerdiwenVerifiers();
+    registerVerify('run_quality_checks', runQualityChecksVerify);
+
+    const reportFile = writeArtifact(tmpDir, 'rqc/quality-check-results.json', makeQualityChecksReport(3));
+    const handle = makeHandle('run_quality_checks', reportFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'run_quality_checks', handle);
+
+    const ctx = baseCtxWithArtifacts({});
+    const result = await runVerifierGate(ctx, ['run_quality_checks'], store);
+
+    expect(result.pass).toBe(false);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0].tool).toBe('run_quality_checks');
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.VERIFY_FAIL);
+    expect(result.failures[0].failureOutcome).toBe('QUALITY_GATE_FAILURE');
+  });
+
+  it('blocking_count === 0 in artifact => PASS', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { runQualityChecksVerify } = await loadCerdiwenVerifiers();
+    registerVerify('run_quality_checks', runQualityChecksVerify);
+
+    const reportFile = writeArtifact(tmpDir, 'rqc/quality-check-results.json', makeQualityChecksReport(0));
+    const handle = makeHandle('run_quality_checks', reportFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'run_quality_checks', handle);
+
+    const ctx = baseCtxWithArtifacts({});
+    const result = await runVerifierGate(ctx, ['run_quality_checks'], store);
+
+    expect(result.pass).toBe(true);
+    expect(result.failures).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SUITE 4: sonarqube — reads ctx.evidenceHandles[tool].semanticArtifactPath
+// ---------------------------------------------------------------------------
+
+describe('sonarqube semantic gate', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-sq-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('quality_gate_status=ERROR => VERIFY_FAIL (failureOutcome=QUALITY_GATE_FAILURE)', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { sonarqubeVerify } = await loadCerdiwenVerifiers();
+    registerVerify('sonarqube', sonarqubeVerify);
+
+    const reportFile = writeArtifact(
+      tmpDir,
+      'sq/sonarqube-quality_gate_status-1.json',
+      makeSonarqubeGateOutput('ERROR'),
+    );
+    const handle = makeHandle('sonarqube', reportFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'sonarqube', handle);
+
+    const ctx = baseCtxWithArtifacts({});
+    const result = await runVerifierGate(ctx, ['sonarqube'], store);
+
+    expect(result.pass).toBe(false);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0].tool).toBe('sonarqube');
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.VERIFY_FAIL);
+    expect(result.failures[0].failureOutcome).toBe('QUALITY_GATE_FAILURE');
+  });
+
+  it('quality_gate_status=OK => PASS', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { sonarqubeVerify } = await loadCerdiwenVerifiers();
+    registerVerify('sonarqube', sonarqubeVerify);
+
+    const reportFile = writeArtifact(
+      tmpDir,
+      'sq/sonarqube-quality_gate_status-2.json',
+      makeSonarqubeGateOutput('OK'),
+    );
+    const handle = makeHandle('sonarqube', reportFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'sonarqube', handle);
+
+    const ctx = baseCtxWithArtifacts({});
+    const result = await runVerifierGate(ctx, ['sonarqube'], store);
+
+    expect(result.pass).toBe(true);
+    expect(result.failures).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SUITE 5: canonical-handle-read assertions
+// Proves run_quality_checks + sonarqube verifiers do NOT pass-gate when
+// given only a legacy toolOutputs-shaped ctx (no evidenceHandles).
+// They return NOT_APPLICABLE (not PASS), so evidenceHandles is the required path.
+// ---------------------------------------------------------------------------
+
+describe('evidenceHandles — canonical handle read path (not legacy toolOutputs)', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-handles-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('run_quality_checks verifier returns NOT_APPLICABLE when no evidenceHandles (legacy ctx)', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { runQualityChecksVerify } = await loadCerdiwenVerifiers();
+
+    // Build a ctx with only toolOutputs-like shape (no evidenceHandles) —
+    // the verifier must return NOT_APPLICABLE, never pass-gate via a side-channel.
+    const legacyCtx: VerifyContext = {
+      beadId: 'bd-zog2',
+      stateId: 'Implementation',
+      actionId: 'exec',
+      writeSet: [],
+      artifacts: {},
+      // evidenceHandles is empty (no entry for run_quality_checks)
+      evidenceHandles: {},
+    };
+
+    const result = runQualityChecksVerify(legacyCtx);
+    const r = result instanceof Promise ? await result : result;
+
+    // Must be NOT_APPLICABLE (not PASS) — the verifier cannot gate-pass without a handle.
+    expect(r.verdict).toBe(VerifyVerdict.NOT_APPLICABLE);
+  });
+
+  it('sonarqube verifier returns NOT_APPLICABLE when no evidenceHandles (legacy ctx)', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { sonarqubeVerify } = await loadCerdiwenVerifiers();
+
+    const legacyCtx: VerifyContext = {
+      beadId: 'bd-zog2',
+      stateId: 'Implementation',
+      actionId: 'exec',
+      writeSet: [],
+      artifacts: {},
+      // evidenceHandles is empty — no entry for sonarqube
+      evidenceHandles: {},
+    };
+
+    const result = sonarqubeVerify(legacyCtx);
+    const r = result instanceof Promise ? await result : result;
+
+    expect(r.verdict).toBe(VerifyVerdict.NOT_APPLICABLE);
+  });
+
+  it('run_quality_checks verifier PASSES when driven via evidenceHandles.semanticArtifactPath', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { runQualityChecksVerify } = await loadCerdiwenVerifiers();
+    registerVerify('run_quality_checks', runQualityChecksVerify);
+
+    // Write a real artifact with 0 blocking count
+    const reportFile = writeArtifact(tmpDir, 'rqc/quality-check-results.json', makeQualityChecksReport(0));
+    const handle = makeHandle('run_quality_checks', reportFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'run_quality_checks', handle);
+
+    const ctx = baseCtxWithArtifacts({});
+    const result = await runVerifierGate(ctx, ['run_quality_checks'], store);
+
+    // Gate passes when driven via evidenceHandles (the canonical path)
+    expect(result.pass).toBe(true);
+  });
+
+  it('sonarqube verifier FAILS when driven via evidenceHandles with quality_gate_status=ERROR', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { sonarqubeVerify } = await loadCerdiwenVerifiers();
+    registerVerify('sonarqube', sonarqubeVerify);
+
+    const reportFile = writeArtifact(
+      tmpDir,
+      'sq/sonarqube-quality_gate_status-err.json',
+      makeSonarqubeGateOutput('ERROR'),
+    );
+    const handle = makeHandle('sonarqube', reportFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'sonarqube', handle);
+
+    const ctx = baseCtxWithArtifacts({});
+    const result = await runVerifierGate(ctx, ['sonarqube'], store);
+
+    expect(result.pass).toBe(false);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.VERIFY_FAIL);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SUITE 6: gate fail-closed + registration cases
+// ---------------------------------------------------------------------------
+
+describe('gate fail-closed cases', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-fc-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('(f) missing verifier registration for expectsVerify:true tool throws error naming the tool', () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    // Build a minimal config that declares a tool with expectsVerify:true
+    // but has NO verify() registered for it.
+    const fakeConfig = {
+      states: {
+        Implementation: {
+          identity: { role: 'Eng', expertise: 'x', constraints: [] },
+          baseInstructions: 'Do',
+          requiredTools: [{ name: 'unregistered_tool', expectsVerify: true }],
+          actions: [],
+          transitions: {},
+        },
+      },
+    };
+
+    // NOTE: 'unregistered_tool' is not in the registered[] list, so it uses
+    // whatever the singleton currently has (likely NOT_APPLICABLE from a prior test).
+    // We need to explicitly ensure it has NO registration. The Registry has no
+    // removal API, but verifier.has() returns false for never-registered names.
+    // 'unregistered_tool_zog2' is a name we have never registered.
+    const configWithUnregistered = {
+      states: {
+        Implementation: {
+          identity: { role: 'Eng', expertise: 'x', constraints: [] },
+          baseInstructions: 'Do',
+          requiredTools: [{ name: 'unregistered_tool_zog2_18', expectsVerify: true }],
+          actions: [],
+          transitions: {},
+        },
+      },
+    };
+
+    void fakeConfig; // unused, replaced by configWithUnregistered
+
+    expect(() => {
+      validateRequiredToolVerifiers(configWithUnregistered as Parameters<typeof validateRequiredToolVerifiers>[0]);
+    }).toThrow(/unregistered_tool_zog2_18/);
+  });
+
+  it('(g) required tool with no event in store => TOOL_NOT_INVOKED', async () => {
+    registerVerify('plan_contract', () => ({ verdict: VerifyVerdict.PASS, reasons: [] }));
+
+    const store = new FakeToolResultStore();
+    // No event recorded for plan_contract
+
+    const ctx = baseCtxWithArtifacts({});
+    const result = await runVerifierGate(ctx, ['plan_contract'], store);
+
+    expect(result.pass).toBe(false);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_NOT_INVOKED);
+  });
+
+  it('(h) event with NO evidenceHandle (outputFile-only legacy shape) => EVIDENCE_HANDLE_INVALID', async () => {
+    registerVerify('run_quality_checks', () => ({ verdict: VerifyVerdict.PASS, reasons: [] }));
+
+    const store = new FakeToolResultStore();
+    // Record an outputFile-only event with no evidenceHandle
+    store.setPassedOutputFileOnly(BASE_BEAD, BASE_STATE, BASE_ACTION, 'run_quality_checks', '/some/path/output.json');
+
+    const ctx = baseCtxWithArtifacts({});
+    const result = await runVerifierGate(ctx, ['run_quality_checks'], store);
+
+    expect(result.pass).toBe(false);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+  });
+
+  it('(i) malformed handle (wrong toolName in handle) => EVIDENCE_HANDLE_INVALID', async () => {
+    registerVerify('sonarqube', () => ({ verdict: VerifyVerdict.PASS, reasons: [] }));
+
+    const outputFile = writeArtifact(tmpDir, 'sq/out.json', '{"ok":true}');
+
+    // Build a handle with the wrong toolName (does not match the required tool name)
+    const badHandle: ToolEvidenceHandle = {
+      schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+      toolName: 'wrong_tool_name', // intentionally wrong
+      invocationId: 'inv-wrong',
+      runStatus: 'PASSED',
+      semanticArtifactPath: outputFile,
+      toolOutputRoot: tmpDir,
+      summaryMode: 'none',
+      noSummaryReason: 'malformed handle test',
+      admittedHarnessFingerprint: 'sha256:test',
+      admittedExecutionBoundary: 'bead:bd-zog2/state:Implementation/action:exec',
+    };
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'sonarqube', badHandle);
+
+    const ctx = baseCtxWithArtifacts({});
+    const result = await runVerifierGate(ctx, ['sonarqube'], store);
+
+    expect(result.pass).toBe(false);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SUITE 7: happy-path — all four semantic gate tools pass together
+// ---------------------------------------------------------------------------
+
+describe('all four semantic gates pass with valid evidence', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-all-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('valid evidence for all four semantic gates => gate passes', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const {
+      requirementsSchemaVerify,
+      planContractVerify,
+      runQualityChecksVerify,
+      sonarqubeVerify,
+    } = await loadCerdiwenVerifiers();
+
+    registerVerify('requirements_schema', requirementsSchemaVerify);
+    registerVerify('plan_contract', planContractVerify);
+    registerVerify('run_quality_checks', runQualityChecksVerify);
+    registerVerify('sonarqube', sonarqubeVerify);
+
+    // Write artifacts
+    const reqAnalysisFile = writeArtifact(tmpDir, 'requirements-analysis.json', VALID_REQUIREMENTS_ANALYSIS);
+    const planContractFile = writeArtifact(tmpDir, 'plan-contract.json', VALID_PLAN_CONTRACT);
+    const rqcReportFile = writeArtifact(tmpDir, 'rqc/quality-check-results.json', makeQualityChecksReport(0));
+    const sqReportFile = writeArtifact(
+      tmpDir,
+      'sq/sonarqube-quality_gate_status-ok.json',
+      makeSonarqubeGateOutput('OK'),
+    );
+
+    const rsOutputFile = writeArtifact(tmpDir, 'rs/report.json', '{"ok":true}');
+    const pcOutputFile = writeArtifact(tmpDir, 'pc/report.json', '{"ok":true}');
+
+    const rsHandle = makeHandle('requirements_schema', rsOutputFile, tmpDir);
+    const pcHandle = makeHandle('plan_contract', pcOutputFile, tmpDir);
+    const rqcHandle = makeHandle('run_quality_checks', rqcReportFile, tmpDir);
+    const sqHandle = makeHandle('sonarqube', sqReportFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'requirements_schema', rsHandle);
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'plan_contract', pcHandle);
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'run_quality_checks', rqcHandle);
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'sonarqube', sqHandle);
+
+    const ctx = baseCtxWithArtifacts({
+      requirementsAnalysis: reqAnalysisFile,
+      planContract: planContractFile,
+    });
+
+    const result = await runVerifierGate(
+      ctx,
+      ['requirements_schema', 'plan_contract', 'run_quality_checks', 'sonarqube'],
+      store,
+    );
+
+    expect(result.pass).toBe(true);
+    expect(result.failures).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SUITE 8: cerdiwen harness.yaml grounding (derived from real harness.yaml)
+// ---------------------------------------------------------------------------
+
+describe('cerdiwen harness.yaml grounding', () => {
+  it('the four expectsVerify semantic gates are all declared in real cerdiwen harness.yaml', () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const raw = fs.readFileSync(CERDIWEN_HARNESS_YAML, 'utf8');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const parsed = parseYaml(raw) as any;
+    const states: Record<string, unknown> = parsed?.states ?? {};
+    const expectsVerifySet = new Set<string>();
+
+    for (const stateVal of Object.values(states)) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const stateObj = stateVal as any;
+      const tools: unknown[] = stateObj?.requiredTools ?? [];
+      for (const entry of tools) {
+        if (
+          entry &&
+          typeof entry === 'object' &&
+          'name' in entry &&
+          (entry as { expectsVerify?: boolean }).expectsVerify === true
+        ) {
+          expectsVerifySet.add((entry as { name: string }).name);
+        }
+      }
+    }
+
+    const EXPECTED_SEMANTIC_GATES = ['requirements_schema', 'plan_contract', 'run_quality_checks', 'sonarqube'];
+    for (const gate of EXPECTED_SEMANTIC_GATES) {
+      expect(
+        expectsVerifySet.has(gate),
+        `Expected ${gate} to have expectsVerify:true in cerdiwen harness.yaml`,
+      ).toBe(true);
+    }
+  });
+});
