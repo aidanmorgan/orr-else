@@ -1203,6 +1203,11 @@ export interface HarnessConfig {
       requireVerifierObligations?: boolean;
       requireConflictPolicy?: boolean;
       evidenceStore?: string;
+      /**
+       * State IDs that run before the plan contract exists; the transactional-state guard
+       * skips write-set validation for these. Default: none.
+       */
+      prePlanContractStates?: string[];
     };
     artifacts?: ArtifactConfig;
     /**

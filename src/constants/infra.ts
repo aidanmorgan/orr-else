@@ -475,7 +475,6 @@ export const EventLogDefaults = {
 
 export const TransactionalStateDefaults = {
   PLAN_CONTRACT_ARTIFACT_ID: 'planContract',
-  PRE_PLAN_CONTRACT_STATE_IDS: ['RequirementsAnalysis'],
   GIT_HEAD_REF: 'HEAD',
   GIT_CHECK_IGNORE_SUBCOMMAND: 'check-ignore',
   GIT_QUIET_OPTION: '--quiet',
