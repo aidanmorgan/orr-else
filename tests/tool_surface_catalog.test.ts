@@ -1226,8 +1226,13 @@ describe('ToolSurfaceCatalog — computeManifestFingerprint (pi-experiment-1elr.
 
 // ---------------------------------------------------------------------------
 // 15. admittedHarnessFingerprint folds manifest (pi-experiment-1elr.7)
-//     Tested indirectly via the production path in pi_lifecycle_real_handler.test.ts.
-//     Here we verify computeManifestFingerprint contributes to what would be folded.
+//     LOAD-BEARING production proof: pi_lifecycle_real_handler.test.ts (j) drives
+//     extension.ts SESSION_START in worker mode, reads STATE_RUN_INITIALIZED, and
+//     asserts admittedHarnessFingerprint contains '|manifest:<hex>'.  That test goes
+//     RED when the folding block (extension.ts:3447-3449) is disabled.
+//
+//     Here we verify computeManifestFingerprint returns the expected hex form and
+//     that the folded format is syntactically correct.
 // ---------------------------------------------------------------------------
 
 describe('ToolSurfaceCatalog — admittedHarnessFingerprint folds manifest (pi-experiment-1elr.7) fingerprint', () => {
@@ -1236,16 +1241,31 @@ describe('ToolSurfaceCatalog — admittedHarnessFingerprint folds manifest (pi-e
     expect(fp).toMatch(/^[0-9a-f]{16}$/);
   });
 
-  it('folded fingerprint format includes manifest contribution (shape test)', () => {
-    // The admitted fingerprint folding in extension.ts uses:
-    // `${computeHarnessFingerprint(provenance)}|manifest:${catalog.computeManifestFingerprint()}`
-    // Verify the manifest part is a 16-char hex string to confirm folding is parseable.
+  it('folded fingerprint format includes manifest contribution (format verification)', () => {
+    // The admitted fingerprint folding in extension.ts:3447-3449 uses:
+    //   `${computeHarnessFingerprint(provenance)}|manifest:${catalog.computeManifestFingerprint()}`
+    //
+    // This test verifies the format of what computeManifestFingerprint produces so
+    // that the folded result in pi_lifecycle_real_handler.test.ts (j) is parseable.
+    // The production end-to-end test (j) in pi_lifecycle_real_handler.test.ts goes RED
+    // when the folding block is disabled — this test verifies the format is correct.
     const manifestFp = emptyCatalog().computeManifestFingerprint();
-    const foldedPattern = /^sha256:[0-9a-f]+\|manifest:[0-9a-f]{16}$/;
-    // Simulate the folding
-    const admittedBase = 'sha256:abcdef1234567890'; // simulated computeHarnessFingerprint result
+    // manifestFp must be exactly 16 hex chars
+    expect(manifestFp).toMatch(/^[0-9a-f]{16}$/);
+    // Simulated base fingerprint (as produced by computeHarnessFingerprint in production)
+    const admittedBase = 'sha256:abcdef1234567890';
     const folded = `${admittedBase}|manifest:${manifestFp}`;
-    expect(folded).toMatch(foldedPattern);
+    // Full folded format: sha256:<hex>|manifest:<16-hex>
+    expect(folded).toMatch(/^sha256:[0-9a-f]+\|manifest:[0-9a-f]{16}$/);
+    // computeManifestFingerprint changes when a manifest-field changes (proves folding is meaningful)
+    const withTool = buildToolSurfaceCatalog(
+      { ...emptyConfig(), tools: [{ name: '__fp_fold_test__', type: 'command', command: 'echo' }] as any } as HarnessConfig,
+      [], []
+    ).computeManifestFingerprint();
+    expect(withTool).not.toBe(manifestFp);
+    // The folded fingerprint with a different manifest is different
+    const foldedWithTool = `${admittedBase}|manifest:${withTool}`;
+    expect(foldedWithTool).not.toBe(folded);
   });
 });
 
@@ -1288,23 +1308,24 @@ describe('ToolSurfaceCatalog — cerdiwen registration manifest admission (pi-ex
 
       const catalog = buildToolSurfaceCatalog(minimalConfig, piToolNames, []);
 
-      // Cerdiwen uses tsProjectTools (PROJECT_TOOL) + mcp (PROJECT_TOOL) + callback-registered
-      // tools — no type:extension and no extra Pi commands.
-      // The manifest lint checks BUILTIN_TOOL + PLUGIN_TOOL against getAllTools.
-      // Cerdiwen's harness registers its own builtin+plugin tools, so we simulate a host
-      // surface with all builtin+plugin tools present and no command leaked into active.
-      const allBuiltinPluginNames = catalog.entries
-        .filter(e => (e.kind === 'BUILTIN_TOOL' || e.kind === 'PLUGIN_TOOL') && e.callable)
-        .map(e => e.name);
-
-      // Simulate cerdiwen's host: all harness builtin+plugin tools are present,
-      // no COMMAND in active tools. This is the expected cerdiwen host configuration.
-      const hostSurface = makeHostSurface(allBuiltinPluginNames);
+      // Build the host surface INDEPENDENTLY from the catalog, using the static
+      // BuiltInToolName and PluginToolName enumerations — not the catalog's own entries.
+      // This avoids circularity: if a tool were accidentally removed from both the
+      // catalog AND the host surface, the lint would not catch it.  By using the
+      // static enum values as the ground truth for what should be on the host surface,
+      // any drift between the enum and the catalog is detectable.
+      const staticBuiltinNames = Object.values(BuiltInToolName)
+        .filter(n => n !== BuiltInToolName.ORR_ELSE); // orr-else is COMMAND, not BUILTIN_TOOL
+      const staticPluginNames = Object.values(PluginToolName);
+      const independentHostSurface = makeHostSurface([
+        ...staticBuiltinNames,
+        ...staticPluginNames,
+      ]);
 
       // ZERO violations — cerdiwen's config is fully admissible under the new manifest lint.
       let violations;
       expect(() => {
-        violations = catalog.buildRegistrationManifest(hostSurface);
+        violations = catalog.buildRegistrationManifest(independentHostSurface);
       }).not.toThrow();
 
       expect(
@@ -1313,7 +1334,22 @@ describe('ToolSurfaceCatalog — cerdiwen registration manifest admission (pi-ex
       ).toHaveLength(0);
 
       // Also verify assertRegistrationManifestValid passes without throwing
-      expect(() => assertRegistrationManifestValid(catalog, hostSurface)).not.toThrow();
+      expect(() => assertRegistrationManifestValid(catalog, independentHostSurface)).not.toThrow();
+
+      // NEGATIVE CASE: prove the lint WOULD catch a missing cerdiwen builtin tool.
+      // Remove one well-known builtin (tick_items) from the host surface and confirm
+      // the lint produces a MISSING_TOOL violation for it.  This proves the cerdiwen
+      // test is not a false-green: any registration drift is detectable.
+      const shrunkNames = [
+        ...staticBuiltinNames.filter(n => n !== BuiltInToolName.TICK_ITEMS),
+        ...staticPluginNames,
+      ];
+      const shrunkHostSurface = makeHostSurface(shrunkNames);
+      const shrunkViolations = catalog.buildRegistrationManifest(shrunkHostSurface);
+      expect(
+        shrunkViolations.some(v => v.kind === 'MISSING_TOOL' && v.name === BuiltInToolName.TICK_ITEMS),
+        'cerdiwen lint must catch a missing BUILTIN_TOOL — negative case confirms lint is load-bearing'
+      ).toBe(true);
     }
   );
 
