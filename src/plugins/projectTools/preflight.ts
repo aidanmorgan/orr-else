@@ -12,7 +12,8 @@
  *
  * Package-internal — do not import from outside src/plugins/.
  */
-import { EventStore, type DomainEvent } from '../../core/EventStore.js';
+import type { EventStore} from '../../core/EventStore.js';
+import { type DomainEvent } from '../../core/EventStore.js';
 import { asBeadId } from '../../types/ids.js';
 import { isRestartTransition } from '../../core/EventUtils.js';
 import type { ProjectToolConfig } from '../../core/domain/StateModels.js';

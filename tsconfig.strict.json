@@ -1,0 +1,49 @@
+{
+  // Strict TypeScript gate for pi-experiment-amq0.7.
+  //
+  // This config type-checks the src/ tree with the enabled strict family.
+  // It is used by `npm run typecheck` (CI gate); it does NOT drive emit
+  // (build still uses tsconfig.json so dist is byte-identical, protecting cerdiwen).
+  //
+  // ── ENABLED NOW (proven 0 errors) ────────────────────────────────────────
+  //   strict                      — baseline strict suite
+  //   noImplicitReturns           — functions must explicitly return on all paths
+  //   noFallthroughCasesInSwitch  — no accidental switch fall-through
+  //   useUnknownInCatchVariables  — catch bindings typed `unknown`, not `any`
+  //
+  // ── TIME-BOUNDED FLAGGED WAIVERS (follow-up bead: amq0.7 cleanup) ────────
+  //
+  //   The following flags are intentionally left DISABLED because enabling them
+  //   surfaces a large cleanup surface in the existing src/ tree. Each entry
+  //   documents the current violation count, the owning follow-up bead, and the
+  //   deadline by which the waiver must be retired:
+  //
+  //   | Flag                          | Violations (2026-06-21) | Owning bead | Deadline    |
+  //   |-------------------------------|-------------------------|-------------|-------------|
+  //   | exactOptionalPropertyTypes    | ~154                    | amq0.7      | 2026-09-21  |
+  //   | noUnusedLocals                | ~123                    | amq0.7      | 2026-09-21  |
+  //   | noUncheckedIndexedAccess      | ~79                     | amq0.7      | 2026-09-21  |
+  //   | noUnusedParameters            | ~11                     | amq0.7      | 2026-09-21  |
+  //   | noImplicitOverride            | ~1                      | amq0.7      | 2026-09-21  |
+  //
+  //   Deadline: 2026-09-21 (90 days from bead creation).
+  //   These flags MUST be enabled and the waivers removed before the deadline.
+  //   Any new violation count above the baseline is a CI failure via amq0.7 enforcement.
+  //
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    // Enabled cheap strict flags (all proven 0 errors)
+    "strict": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "useUnknownInCatchVariables": true
+    // Waived expensive flags (see table above):
+    // "exactOptionalPropertyTypes": true,   -- WAIVED: ~154 violations, retire by 2026-09-21 (amq0.7)
+    // "noUnusedLocals": true,               -- WAIVED: ~123 violations, retire by 2026-09-21 (amq0.7)
+    // "noUncheckedIndexedAccess": true,     -- WAIVED: ~79 violations,  retire by 2026-09-21 (amq0.7)
+    // "noUnusedParameters": true,           -- WAIVED: ~11 violations,  retire by 2026-09-21 (amq0.7)
+    // "noImplicitOverride": true            -- WAIVED: ~1 violation,    retire by 2026-09-21 (amq0.7)
+  },
+  "include": ["src"]
+}

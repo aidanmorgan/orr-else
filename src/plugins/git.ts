@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as lockfile from 'proper-lockfile';
 import { Logger } from '../core/Logger.js';
-import { EventStore } from '../core/EventStore.js';
+import type { EventStore } from '../core/EventStore.js';
 import { BeadStatus, DomainEventName, PluginToolName, WorktreePreserveReason } from '../constants/domain.js';
 import { Component, EnvVars, FileMutationPolicyDefaults, OtelAttr, SpanName, TransactionalStateDefaults, WorktreeDefaults } from '../constants/infra.js';
 import type { Observability } from '../core/Observability.js';

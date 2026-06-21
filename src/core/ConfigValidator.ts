@@ -12,8 +12,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import AjvModule from 'ajv';
 import addFormatsModule from 'ajv-formats';
+import type {
+  HarnessConfig} from './domain/StateModels.js';
 import {
-  HarnessConfig,
   ALLOWLISTED_STATE_FIELDS,
   ALLOWLISTED_TOOL_FIELDS,
   NON_COMPRESSIBLE_STATE_FIELDS,

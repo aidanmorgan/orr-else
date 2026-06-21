@@ -2,6 +2,7 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
     "src/main.ts",
+    "src/contract.ts",
     "src/contract.type-tests.ts",
     "src/core/branded_ids.type-tests.ts",
     "src/tools/trash_cli.ts",
@@ -12,7 +13,9 @@
     "tests/fixtures/cap-guardrails/project-tools/cleanTool.ts"
   ],
   "ignoreDependencies": [
-    "@earendil-works/pi-agent-core"
+    "@earendil-works/pi-agent-core",
+    "@eslint/js",
+    "madge"
   ],
   "ignoreBinaries": [
     "bd",

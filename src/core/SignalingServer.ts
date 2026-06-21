@@ -1,9 +1,10 @@
-import http from 'http';
+import type http from 'http';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { Logger, type LoggerPort } from './Logger.js'
-import { TeammateEvent, validateTeammateEvent } from './TeammateEvents.js';
-import { Observability } from './Observability.js';
-import { EventStore } from './EventStore.js';
+import type { TeammateEvent} from './TeammateEvents.js';
+import { validateTeammateEvent } from './TeammateEvents.js';
+import type { Observability } from './Observability.js';
+import type { EventStore } from './EventStore.js';
 import { nodeRuntimeEnvironment, type RuntimeEnvironment } from './RuntimeEnvironment.js';
 import { ApiPath, DomainEventName, TeammateEventType } from '../constants/domain.js';
 import { Component, Defaults, EnvVars, HttpStatus, Numeric, OtelAttr, TimeMs, WorkerDefaults } from '../constants/infra.js';

@@ -23,7 +23,7 @@ import {
   type SpanProcessor
 } from '@opentelemetry/sdk-trace-base';
 import { v7 as uuidv7 } from 'uuid';
-import { ConfigLoader } from './ConfigLoader.js';
+import type { ConfigLoader } from './ConfigLoader.js';
 import { Logger, type LoggerPort } from './Logger.js'
 import { resolveProjectFrom } from './Paths.js';
 import { isRecord } from './RecordUtils.js';

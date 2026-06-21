@@ -1,4 +1,4 @@
-import { DomainEvents } from './DomainEvents.js';
+import type { DomainEvents } from './DomainEvents.js';
 
 export class Mediator {
   private readonly handlers: Map<string, Array<(data: unknown) => Promise<void>>> = new Map();

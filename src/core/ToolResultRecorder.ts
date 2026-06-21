@@ -67,9 +67,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { ToolResultBase } from '../contract.js';
-import { ToolCallPathFactory } from './ToolCallPathFactory.js';
+import type { ToolCallPathFactory } from './ToolCallPathFactory.js';
 import { Logger, type LoggerPort } from './Logger.js'
-import { ToolResultStatus } from '../constants/domain.js';
+import type { ToolResultStatus } from '../constants/domain.js';
 import { Component } from '../constants/infra.js';
 
 // ---------------------------------------------------------------------------

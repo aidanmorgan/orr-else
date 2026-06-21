@@ -33,7 +33,8 @@ import { type Observability, SpanStatusValue } from '../core/Observability.js';
 import type { RuntimeServices } from '../core/RuntimeServices.js';
 import type { HarnessConfig } from '../core/ConfigLoader.js';
 import type { TeammateEvent } from '../core/TeammateEvents.js';
-import { App, DomainEventName, TeammateEventType, ToolResultStatus } from '../constants/domain.js';
+import type { TeammateEventType} from '../constants/domain.js';
+import { App, DomainEventName, ToolResultStatus } from '../constants/domain.js';
 import { Component, EnvVars, OtelAttr, PiEventName, SpanName } from '../constants/infra.js';
 import {
   isRecord,

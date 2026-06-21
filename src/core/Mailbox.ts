@@ -3,8 +3,9 @@ import * as path from 'path';
 import { v7 as uuidv7 } from 'uuid';
 import { resolveProjectFrom } from './Paths.js';
 import { Logger, type LoggerPort } from './Logger.js'
-import { EventStore } from './EventStore.js';
-import { DomainEventName, MailboxMessageType } from '../constants/domain.js';
+import type { EventStore } from './EventStore.js';
+import type { MailboxMessageType } from '../constants/domain.js';
+import { DomainEventName } from '../constants/domain.js';
 import { Component, MailboxDefaults } from '../constants/infra.js';
 
 const readFileAsync = fs.promises.readFile;

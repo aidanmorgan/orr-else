@@ -2,9 +2,10 @@ import { Type } from "@earendil-works/pi-ai";
 import { createHash } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { Bead, BeadId, BeadsIssueRecord, HarnessBeadMetadata, asBeadId, asWorkerId, asStateId } from '../types/index.js';
+import type { Bead, BeadId, BeadsIssueRecord, HarnessBeadMetadata} from '../types/index.js';
+import { asBeadId, asWorkerId, asStateId } from '../types/index.js';
 import { Logger } from '../core/Logger.js';
-import { EventStore } from '../core/EventStore.js';
+import type { EventStore } from '../core/EventStore.js';
 import { nodeRuntimeEnvironment, type RuntimeEnvironment } from '../core/RuntimeEnvironment.js';
 import { getHarnessHeartbeats, postHarnessSignal } from '../core/HarnessApiClient.js';
 import { createTeammateEventIdempotencyKey, type HeartbeatEvent } from '../core/TeammateEvents.js';
@@ -318,11 +319,18 @@ function statusFor(issue: BeadsIssueRecord, metadata: HarnessBeadMetadata): stri
       return BeadStatus.BLOCKED;
     case BeadsIssueStatus.DEFERRED:
       return BeadStatus.DEFERRED;
+    case BeadsIssueStatus.OPEN:
+    case BeadsIssueStatus.IN_PROGRESS:
+    case undefined:
+      // fall through to metadata / default resolution below
+      break;
   }
   if (metadata.status) return metadata.status;
   switch (issue.status) {
     case BeadsIssueStatus.IN_PROGRESS:
       return BeadStatus.IN_PROGRESS;
+    case BeadsIssueStatus.OPEN:
+    case undefined:
     default:
       return BeadStatus.READY;
   }

@@ -1,7 +1,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import { createHash } from 'node:crypto';
-import { ConfigLoader } from './ConfigLoader.js';
+import type { ConfigLoader } from './ConfigLoader.js';
 import { resolveProjectFrom } from './Paths.js';
 import { nodeRuntimeEnvironment, type RuntimeEnvironment } from './RuntimeEnvironment.js';
 import { EnvVars } from '../constants/infra.js';
