@@ -592,6 +592,20 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
     replayImpact: 'INFORMATIONAL',
     optionalFields: []
   },
+
+  // pi-experiment-6q0y.47: Pipeline stage rejection audit event.
+  // DIAGNOSTIC ONLY — emitted alongside existing rejection paths for structured
+  //   audit and replay without changing control flow (AC3 no-behavior-change).
+  //   No state mutation may result from this event.
+  //   replayImpact: AUDIT — observability only; not consumed by any projection.
+  // Required: stage, policyId, decision, idempotencyKey, evidenceRefs.
+  // Optional: beadId/stateId/actionId/runId — absent when no bead context or
+  //   when rejection occurs before run identity is established.
+  [DomainEventName.PIPELINE_STAGE_REJECTED]: {
+    version: 1,
+    replayImpact: 'AUDIT',
+    optionalFields: ['beadId', 'stateId', 'actionId', 'runId']
+  },
 };
 
 /**
@@ -889,5 +903,14 @@ export const DOMAIN_EVENT_SCHEMAS: Readonly<Record<string, readonly string[]>> =
   // DIAGNOSTIC ONLY — no state mutation (AC2 — warning only, no restart).
   [DomainEventName.CONTEXT_COMPACTION_WARNING]: [
     'beadId', 'stateId', 'compactionCount', 'warnThreshold'
+  ],
+
+  // pi-experiment-6q0y.47: Pipeline stage rejection audit event.
+  // Required: stage, policyId, decision, idempotencyKey, evidenceRefs.
+  // DIAGNOSTIC ONLY — no state mutation. evidenceRefs: array of artifact refs
+  //   (NO raw bodies — only semanticPath + byteCount + sha256 per ref, AC5).
+  // Optional: beadId/stateId/actionId/runId (absent when no bead context).
+  [DomainEventName.PIPELINE_STAGE_REJECTED]: [
+    'stage', 'policyId', 'decision', 'idempotencyKey', 'evidenceRefs'
   ],
 };
