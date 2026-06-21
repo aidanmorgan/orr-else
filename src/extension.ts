@@ -213,6 +213,7 @@ import {
   transition,
   type LifecycleMachineState,
 } from './core/PiLifecycleStateMachine.js';
+import { buildPipelineManifest } from './core/HarnessPipeline.js';
 
 /**
  * Orr Else Extension
@@ -3431,6 +3432,19 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
     const catalog = buildToolSurfaceCatalog(config, piToolNamesFromConfig, observedPiToolNamesFromConfig);
     assertCatalogValid(catalog);
     session.toolSurfaceCatalog = catalog;
+
+    // pi-experiment-6q0y.47: Emit pipeline manifest — compact, deterministic
+    // descriptor of enabled stages + policy IDs for the loaded config (AC6).
+    // Fire-and-forget: startup continues regardless of record() outcome.
+    // ADDITIVE ONLY — no existing control flow is changed (AC3).
+    const pipelineManifest = buildPipelineManifest(config);
+    services.logger.info(Component.ORR_ELSE, 'pipeline-manifest', {
+      stages: pipelineManifest.stages.map(s => ({
+        stage: s.stage,
+        enabled: s.enabled,
+        policyCount: s.policyIds.length,
+      })),
+    });
 
     // Derive the observed Pi tool set FROM the catalog (single source of truth).
     // Replaces the ad-hoc wrappedToolNames + getObservedPiToolNames + getNativePiExtensionProjectToolNames combo.

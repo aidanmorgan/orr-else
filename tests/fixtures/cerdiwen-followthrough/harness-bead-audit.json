@@ -68,8 +68,8 @@
     "title": "Formalize Orr Else harness middleware pipeline boundaries",
     "impactAreas": ["statechart", "schemas", "startup-lint"],
     "cerdiwenSurface": "harness.yaml pipeline stage config + cerdiwen middleware ordering",
-    "coverage": "edge",
-    "followThroughBeadId": "6q0y.52"
+    "coverage": "no-impact",
+    "noImpactReason": "Pipeline model is descriptive-only (additive refactor); no harness.yaml fields, cerdiwen config, or runtime behavior change required. Cerdiwen consumer verified in-bead via read-only golden test (tests/harness_pipeline.test.ts Cerdiwen block): manifest builds without error, transitions unchanged, tools map to correct stages, evidenceRefs carry no raw bodies. Follow-through bead 6q0y.52 is subsumed by this in-bead verification."
   },
   {
     "beadId": "6q0y.48",
