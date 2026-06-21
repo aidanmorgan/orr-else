@@ -619,6 +619,28 @@ describe('AC9: every classification entry has a non-empty notes field', () => {
 });
 
 // ---------------------------------------------------------------------------
+// AC1/AC4 regression guard (pi-experiment-6q0y.29): no classification notes
+// field may reference a legacy projection alias name. Locks the harness
+// contract surface against re-introduction of stale alias vocabulary.
+// ---------------------------------------------------------------------------
+
+describe('AC1/AC4 regression guard: no classification notes contains a legacy alias name', () => {
+  const LEGACY_ALIASES = ['implementationSteps', 'traceabilityReferences', 'gapFlags', 'unresolvedQuestions'];
+
+  it.each(CERDIWEN_REQUIRED_TOOL_CLASSIFICATIONS.map(e => [e.toolName, e] as [string, CerdiwenToolClassificationEntry]))(
+    'notes for %s contains no legacy projection alias',
+    (_name, entry) => {
+      for (const alias of LEGACY_ALIASES) {
+        expect(
+          entry.notes,
+          `Classification notes for "${entry.toolName}" must not contain legacy alias "${alias}"`
+        ).not.toContain(alias);
+      }
+    }
+  );
+});
+
+// ---------------------------------------------------------------------------
 // Structural integrity: CERDIWEN_REQUIRED_TOOL_NAMES matches classification keys
 // ---------------------------------------------------------------------------
 

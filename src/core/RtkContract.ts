@@ -1196,7 +1196,7 @@ export const CERDIWEN_REQUIRED_TOOL_CLASSIFICATIONS: readonly CerdiwenToolClassi
     verifyOwner: 'cerdiwen-extension',
     notes:
       'verify() validates the planContract JSON artifact structure ' +
-      '(implementationSteps/writeSet linkage, traceability, zero compiler-lowering). ' +
+      '(planSteps/writeSet linkage, traceability, zero compiler-lowering). ' +
       'Any REJECTED check returns FAIL; absent artifact returns NOT_APPLICABLE.',
   },
 
