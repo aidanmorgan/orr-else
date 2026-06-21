@@ -5,10 +5,12 @@
  * The LOAD-BEARING compile-time binding lives in src/, not here: the Supervisor
  * reads the store through a getter typed as ProjectionCapableStore, so removing
  * a method it calls (e.g. latestProjectToolFailureLimitEvent) is a `tsc
- * --noEmit` error in src/core/Supervisor.ts. (`npx tsc --noEmit` excludes
- * tests/ — see tsconfig.json — so the `@ts-expect-error` directive below is NOT
- * enforced by any build command; it documents the interface contract and would
- * catch drift only if tests/ were added to the typecheck.)
+ * --noEmit` error in src/core/Supervisor.ts.
+ *
+ * The `@ts-expect-error` directive below is also enforced: this file is
+ * explicitly allowlisted in tsconfig.tests.json, so `npm run typecheck` gates
+ * the directive. Widening or removing the interface requirement will flip the
+ * directive to TS2578 (unused @ts-expect-error) and fail the typecheck.
  *
  * What THIS file enforces at runtime: that the real EventStore satisfies the
  * interface (the `_check` assignment, which also type-checks because src/ is
@@ -33,10 +35,9 @@ describe('ProjectionCapableStore contract (3etu)', () => {
 
   it('documents that a ProjectionCapableStore literal missing latestProjectToolFailureLimitEvent is a type error', () => {
     // @ts-expect-error — a ProjectionCapableStore literal MUST include
-    // latestProjectToolFailureLimitEvent; omitting it is a type error. NOTE:
-    // tests/ is excluded from `npx tsc --noEmit` (tsconfig.json), so this
-    // directive is documentation, not an enforced gate — the enforced binding
-    // is the narrow-typed getter in src/core/Supervisor.ts.
+    // latestProjectToolFailureLimitEvent; omitting it is a type error. This
+    // directive is enforced by `npm run typecheck` (tsconfig.tests.json), which
+    // allowlists this file alongside src/.
     const incomplete: ProjectionCapableStore = {
       record: async () => undefined,
       readAll: async () => [],
