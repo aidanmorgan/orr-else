@@ -310,18 +310,18 @@ describe('AC5: Package install fixture — fake Pi host and Cerdiwen-shaped inst
   // ── Missing runtime dep detection ────────────────────────────────────────
 
   it('detects when a required runtime dep is missing from the consumer install (production checkMissingRuntimeDeps)', () => {
-    // The install fixture: build a consumer-side "virtual install" where xstate
+    // The install fixture: build a consumer-side "virtual install" where yaml
     // (a bundled dep) is absent. The PRODUCTION validator surfaces the gap.
     const orrElsePkg = readPkg();
     const allInstalledDeps = Object.keys(
       (orrElsePkg['dependencies'] ?? {}) as Record<string, string>
-    ).filter(d => d !== 'xstate');
+    ).filter(d => d !== 'yaml');
 
     // Call the PRODUCTION function, not an inline reimplementation.
     const missing = checkMissingRuntimeDeps(orrElsePkg, allInstalledDeps);
 
-    // xstate should be flagged as missing.
-    expect(missing).toContain('xstate');
+    // yaml should be flagged as missing.
+    expect(missing).toContain('yaml');
   });
 
   it('detects when a bundled dep is not declared in dependencies (production checkBundledNotInDeps)', () => {
@@ -341,8 +341,8 @@ describe('AC5: Package install fixture — fake Pi host and Cerdiwen-shaped inst
     // Cerdiwen scenario: if orr-else is activated in .pi/extensions twice under
     // different entry-point paths, the PRODUCTION function detects the duplicate.
     const shimActivations = [
-      { path: '.pi/extensions/orr-else.ts', package: 'orr-else' },
-      { path: '.pi/extensions/orr-else-backup.ts', package: 'orr-else' }, // duplicate package
+      { path: '.pi/extensions/consumer.ts', package: 'orr-else' },
+      { path: '.pi/extensions/consumer-backup.ts', package: 'orr-else' }, // duplicate package
     ];
 
     // Call the PRODUCTION function.
@@ -353,7 +353,7 @@ describe('AC5: Package install fixture — fake Pi host and Cerdiwen-shaped inst
 
   it('accepts a consumer install with no duplicate shim activation (production checkDuplicateShimActivations)', () => {
     const shimActivations = [
-      { path: '.pi/extensions/orr-else.ts', package: 'orr-else' },
+      { path: '.pi/extensions/consumer.ts', package: 'orr-else' },
       { path: '.pi/extensions/cerdiwen.ts', package: 'cerdiwen' },
     ];
 
