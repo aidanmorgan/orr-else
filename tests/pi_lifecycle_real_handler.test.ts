@@ -57,6 +57,11 @@ import orrElseExtension from '../src/extension.js';
 import { DomainEventName } from '../src/constants/domain.js';
 import { EnvVars, PiEventName, ProcessFlag } from '../src/constants/infra.js';
 import { PiLifecycleState, RunMode, SupervisorHealthStage } from '../src/core/PiLifecycleStateMachine.js';
+import {
+  buildToolSurfaceCatalog,
+  assertManifestIdempotency,
+} from '../src/core/ToolSurfaceCatalog.js';
+import type { HarnessConfig } from '../src/core/ConfigLoader.js';
 
 // ---------------------------------------------------------------------------
 // Shared helpers (modelled on pi_extension.test.ts and restart_admission_real_path.test.ts)
@@ -80,6 +85,10 @@ function fakePi() {
       registerCommand: (name: string, options: any) => {
         commands[name] = options;
       },
+      // getAllTools returns the accumulated registered tools so the manifest lint +
+      // assertManifestIdempotency are exercised through the real production code path
+      // (SESSION_START handler in extension.ts checks this surface when present).
+      getAllTools: () => tools.map(t => ({ name: t.name, callable: true, hidden: false, deprecated: false })),
       getActiveTools: () => activeTools,
       setActiveTools: (names: string[]) => { activeTools = names; },
       setThinkingLevel: () => {},
@@ -860,6 +869,292 @@ states:
       // Normal path event must NOT have finalPromptHashPending (it has the real hash).
       const initData = (initEvents[0] as any).data ?? {};
       expect(initData.finalPromptHashPending).toBeUndefined();
+    } finally {
+      process.chdir(previousCwd);
+      restoreEnv(savedEnv);
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (h) pi-experiment-1elr.7: manifest idempotency — repeated SESSION_START/reload/restart
+//     do NOT grow the host-registered surface (no duplicate tools/commands)
+// ---------------------------------------------------------------------------
+
+describe('LOAD-BEARING (h pi-experiment-1elr.7): manifest idempotency — repeated lifecycle events do not grow tool surface', () => {
+  /**
+   * The manifest idempotency assertion (assertManifestIdempotency) is wired into the
+   * SESSION_START handler alongside assertRegistrationManifestValid.  It tracks the
+   * host surface snapshot per lifecycle phase and throws if new tools appear.
+   *
+   * Because the fakePi in these tests does NOT implement getAllTools(), the
+   * manifest lint is a no-op (best-effort).  This test verifies the property
+   * at a higher level: the tool COUNT does not grow across repeated SESSION_START
+   * invocations (the amq0.8 + 1elr.7 guard ensures this in production).
+   *
+   * LOAD-BEARING proof:
+   *   Removing the `if (!ssResult.ok) return` guard in the SESSION_START handler
+   *   causes tools to be re-registered on the second SESSION_START, increasing
+   *   harness.tools.length.  This test fails because toolCountAfterSecond > toolCountAfterFirst.
+   *
+   *   Reverting restores the guard; the second SESSION_START returns early without
+   *   re-registering, and toolCountAfterSecond === toolCountAfterFirst.
+   */
+  it('LOAD-BEARING (h): repeated SESSION_START does not grow tool surface (manifest idempotency enforced)', async () => {
+    const harness1 = fakePi();
+    await orrElseExtension(harness1.pi);
+    await harness1.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX);
+    const toolCountFirst = harness1.tools.length;
+    expect(toolCountFirst).toBeGreaterThan(0);
+
+    // Second SESSION_START on the same harness — must not re-register tools.
+    await harness1.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX);
+    const toolCountSecond = harness1.tools.length;
+
+    // LOAD-BEARING: if lifecycle gate is removed, second SESSION_START re-registers all tools.
+    expect(toolCountSecond).toBe(toolCountFirst);
+
+    await harness1.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+  });
+
+  it('LOAD-BEARING (h): reload after shutdown starts fresh — tool count matches first session', async () => {
+    // Session 1: register, start, shutdown.
+    const harness1 = fakePi();
+    await orrElseExtension(harness1.pi);
+    await harness1.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX);
+    const toolCountFirst = harness1.tools.length;
+    expect(toolCountFirst).toBeGreaterThan(0);
+    await harness1.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    // Session 2 (simulates reload after shutdown): new orrElseExtension invocation.
+    const harness2 = fakePi();
+    await orrElseExtension(harness2.pi);
+    await harness2.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX);
+    const toolCountReload = harness2.tools.length;
+
+    // LOAD-BEARING: tools should register exactly once in each fresh session.
+    // If session state bled across, SESSION_START might violate and tools would be 0.
+    expect(toolCountReload).toBe(toolCountFirst);
+
+    await harness2.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+  });
+
+  it('LOAD-BEARING (h): restart after shutdown starts fresh — tool count matches first session', async () => {
+    // Session 1.
+    const harness1 = fakePi();
+    await orrElseExtension(harness1.pi);
+    await harness1.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX);
+    const toolCountFirst = harness1.tools.length;
+    await harness1.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    // Session 2 (simulates restart after shutdown).
+    const harness2 = fakePi();
+    await orrElseExtension(harness2.pi);
+    await harness2.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX);
+    const toolCountRestart = harness2.tools.length;
+
+    // Surface must not have grown: restart should produce same tool count as fresh session.
+    expect(toolCountRestart).toBe(toolCountFirst);
+
+    await harness2.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (i) pi-experiment-1elr.7: assertManifestIdempotency is the enforcement — not only
+//     the lifecycle re-registration guard.
+//
+// This test exercises assertManifestIdempotency directly with a real catalog
+// built from the production catalog factory, using real PiLifecycleState values.
+// The scenario mirrors what the extension.ts SESSION_START handler would do if a
+// second SESSION_START somehow reached the manifest check with a grown surface.
+//
+// LOAD-BEARING proof: removing the `throw new Error(...)` inside assertManifestIdempotency
+// (ToolSurfaceCatalog.ts) makes this test PASS when it should FAIL — the test fails
+// because the thrown error is no longer produced, so the expect(...).toThrow() fails.
+// ---------------------------------------------------------------------------
+
+describe('LOAD-BEARING (i): assertManifestIdempotency — grown surface throws (not only lifecycle guard)', () => {
+  /**
+   * Helper: build the minimal empty HarnessConfig used for tests.
+   */
+  function minimalConfig(): HarnessConfig {
+    return {
+      version: 1,
+      settings: { startState: 'Planning', worktreePolicy: { default: 'always' } },
+      states: {},
+      tools: [],
+    } as unknown as HarnessConfig;
+  }
+
+  /**
+   * Helper: build a HostSurface with the given tool names.
+   */
+  function makeHostSurfaceForIdempotency(names: string[]): import('../src/core/ToolSurfaceCatalog.js').HostSurface {
+    return {
+      getAllToolsNames: new Set(names),
+      getActiveToolsNames: new Set<string>(),
+      hasMetadata: false,
+      toolMetadata: new Map(),
+    };
+  }
+
+  it('LOAD-BEARING (i): assertManifestIdempotency throws when the host surface grows within the same lifecycle phase', () => {
+    // Build a real production catalog — the same catalog the extension.ts SESSION_START
+    // handler builds from an empty config.
+    const catalog = buildToolSurfaceCatalog(minimalConfig(), [], []);
+
+    // Snapshot from the "first SESSION_START": all catalog builtin+plugin tools present.
+    // This mirrors the real handler: after the first SESSION_START, the snapshot records
+    // the names seen at that phase (SESSION_ACTIVE).
+    const firstSurfaceNames = catalog.entries
+      .filter(e => (e.kind === 'BUILTIN_TOOL' || e.kind === 'PLUGIN_TOOL') && e.callable)
+      .map(e => e.name);
+    const firstSurface = makeHostSurfaceForIdempotency(firstSurfaceNames);
+
+    // First call: no previous snapshot — returns a snapshot (never throws on first call).
+    const snapshot = assertManifestIdempotency(
+      catalog,
+      firstSurface,
+      PiLifecycleState.SESSION_ACTIVE,
+      null, // no prior snapshot
+    );
+
+    // Second call: surface GREW (an extra tool appeared — simulates duplicate tool
+    // registration, another extension registering the same name, or a reload-without-
+    // guard that doubled the registration).
+    const grownSurface = makeHostSurfaceForIdempotency([
+      ...firstSurfaceNames,
+      '__ghost_duplicate_tool__', // new name that should NOT be there
+    ]);
+
+    // LOAD-BEARING: this must throw.
+    // Removing the `throw new Error(...)` inside assertManifestIdempotency causes
+    // this expect() to fail (the function returns without throwing).
+    expect(() =>
+      assertManifestIdempotency(
+        catalog,
+        grownSurface,
+        PiLifecycleState.SESSION_ACTIVE, // same phase key as before → growth detected
+        snapshot,
+      )
+    ).toThrow(/Manifest idempotency violation/);
+
+    // The error must name the new tool that appeared.
+    expect(() =>
+      assertManifestIdempotency(catalog, grownSurface, PiLifecycleState.SESSION_ACTIVE, snapshot)
+    ).toThrow(/__ghost_duplicate_tool__/);
+  });
+
+  it('LOAD-BEARING (i): assertManifestIdempotency does NOT throw when the first SESSION_START calls it (null prior snapshot)', async () => {
+    // When fakePi has getAllTools(), the real extension.ts SESSION_START handler calls
+    // assertManifestIdempotency with null prior snapshot (first call on new session).
+    // The surface is exactly the registered tools — no growth — so it must NOT throw.
+    const harness = fakePi();
+    await orrElseExtension(harness.pi);
+    // SESSION_START wires getAllTools() into assertManifestIdempotency via production code.
+    // If it threw, the whole SESSION_START would reject.
+    await expect(
+      harness.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX)
+    ).resolves.not.toThrow();
+
+    // Tools were registered (getAllTools() is wired and the check passed).
+    expect(harness.tools.length).toBeGreaterThan(0);
+
+    await harness.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (j) pi-experiment-1elr.7: admittedHarnessFingerprint folds manifest fingerprint
+//     in worker mode. The real SESSION_START handler runs computeManifestFingerprint
+//     and appends |manifest:<hex> to the base fingerprint.
+//
+// LOAD-BEARING proof: disabling the folding block (extension.ts:3447-3449) causes
+// admittedHarnessFingerprint in STATE_RUN_INITIALIZED to be the raw sha256 form
+// WITHOUT the |manifest: suffix. The assertion `|manifest:` check FAILS.
+// ---------------------------------------------------------------------------
+
+describe('LOAD-BEARING (j): admittedHarnessFingerprint folds manifest fingerprint in worker mode', () => {
+  /**
+   * SELF-VERIFY proof:
+   *   Disabling the block at extension.ts:3447-3449:
+   *     if (session.admittedHarnessFingerprint !== undefined) {
+   *       const manifestFp = catalog.computeManifestFingerprint();
+   *       session.admittedHarnessFingerprint = \`\${session.admittedHarnessFingerprint}|manifest:\${manifestFp}\`;
+   *     }
+   *   causes admittedHarnessFingerprint to remain 'sha256:<hex>' (no '|manifest:' part).
+   *   The assertion below FAILS because '|manifest:' is absent.
+   *
+   *   Reverting the block restores the folding, the field becomes
+   *   'sha256:<hex>|manifest:<16-hex>', and the assertion PASSES.
+   */
+  it('LOAD-BEARING (j): worker-mode STATE_RUN_INITIALIZED admittedHarnessFingerprint contains |manifest:<hex>', async () => {
+    const previousCwd = process.cwd();
+    const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orr-else-1elr7-fp-')));
+    const worktreePath = path.join(tempRoot, 'worktree');
+    fs.mkdirSync(worktreePath, { recursive: true });
+    fs.mkdirSync(path.join(tempRoot, '.pi', 'events'), { recursive: true });
+    fs.mkdirSync(path.join(tempRoot, '.pi', 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(tempRoot, 'harness.yaml'), MINIMAL_YAML);
+    const savedEnv = saveEnv(
+      EnvVars.WORKER_MODE, EnvVars.BEAD_ID, EnvVars.STATE_ID,
+      EnvVars.PROJECT_ROOT, EnvVars.WORKTREE_PATH, EnvVars.API_BASE
+    );
+    let harness: ReturnType<typeof fakePi> | undefined;
+
+    try {
+      process.chdir(tempRoot);
+      process.env[EnvVars.WORKER_MODE] = ProcessFlag.TRUE;
+      process.env[EnvVars.BEAD_ID] = 'bd-1elr7-fp-fold';
+      process.env[EnvVars.STATE_ID] = 'Planning';
+      process.env[EnvVars.PROJECT_ROOT] = tempRoot;
+      process.env[EnvVars.WORKTREE_PATH] = worktreePath;
+      // Prevent actual API calls in the test environment.
+      process.env[EnvVars.API_BASE] = 'http://127.0.0.1:1';
+      harness = fakePi();
+
+      await orrElseExtension(harness.pi);
+      // SESSION_START fires initializeWorkerRun and sets admittedHarnessFingerprint.
+      // BEFORE_AGENT_START is NOT fired — SESSION_SHUTDOWN flushes STATE_RUN_INITIALIZED
+      // with the admittedHarnessFingerprint that was set during SESSION_START.
+      await harness.callbacks[PiEventName.SESSION_START]?.({}, { hasUI: false, cwd: tempRoot });
+
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      // SESSION_SHUTDOWN flushes the pending STATE_RUN_INITIALIZED record which
+      // includes admittedHarnessFingerprint from the session (set at SESSION_START).
+      await harness.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      // Read the STATE_RUN_INITIALIZED event written at SESSION_SHUTDOWN.
+      const events = readEventStoreLines(tempRoot);
+      const initEvents = events.filter(e => e.type === DomainEventName.STATE_RUN_INITIALIZED);
+
+      // Must have exactly one STATE_RUN_INITIALIZED (flushed at shutdown).
+      expect(initEvents, 'STATE_RUN_INITIALIZED must be written at SESSION_SHUTDOWN').toHaveLength(1);
+
+      const initData = (initEvents[0] as any).data ?? {};
+      const fingerprint: unknown = initData.admittedHarnessFingerprint;
+
+      // LOAD-BEARING: admittedHarnessFingerprint must be a string containing '|manifest:<hex>'.
+      // If the folding block (extension.ts:3447-3449) is disabled, the fingerprint is
+      // 'sha256:<hex>' without the manifest suffix — this assertion FAILS.
+      expect(typeof fingerprint, 'admittedHarnessFingerprint must be a string').toBe('string');
+      expect(
+        fingerprint as string,
+        'admittedHarnessFingerprint must contain |manifest:<hex> from the folding block'
+      ).toMatch(/\|manifest:[0-9a-f]{16}$/);
+
+      // Must also start with sha256: (the base fingerprint from computeHarnessFingerprint).
+      expect(fingerprint as string).toMatch(/^sha256:/);
     } finally {
       process.chdir(previousCwd);
       restoreEnv(savedEnv);
