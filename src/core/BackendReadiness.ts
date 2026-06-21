@@ -1,11 +1,10 @@
 /**
- * BackendReadiness — Cerdiwen backend readiness manifest schema + startup-lint module.
+ * BackendReadiness — generic backend readiness manifest schema + startup-lint module.
  *
  * PURPOSE
  * -------
- * Cerdiwen depends on operator-managed services that generic MCP readiness does not
- * cover: a Python LSP server, a codemap indexer, SonarQube, and a Chroma/reference-doc
- * backend. This module:
+ * This module provides a generic mechanism for consuming projects to declare and
+ * probe their required backend services:
  *
  *   1. Defines the TypeScript types for a backend readiness manifest.
  *   2. Validates a raw manifest against the JSON Schema (via AJV, backed by the
@@ -21,8 +20,8 @@
  *
  * WIRING
  * ------
- * This is the HARNESS-SIDE module only. Wiring into cerdiwen's harness.yaml is
- * bead 6q0y.34's responsibility.
+ * Consumer projects register their backend manifest via
+ * conformanceFixtures.registerBackendManifest() in their pi extension at load.
  */
 
 import * as net from 'node:net';
@@ -257,55 +256,3 @@ export async function checkBackendReadiness(
   return results;
 }
 
-// ---------------------------------------------------------------------------
-// Canonical Cerdiwen manifest
-// ---------------------------------------------------------------------------
-
-/**
- * The canonical readiness manifest for Cerdiwen's MCP backends.
- *
- * This manifest covers the four backends Cerdiwen requires:
- *   - python_lsp:     Python Language Server on port 8799 (required)
- *   - codemap:        Codemap indexer (port discovery via standard port; required)
- *   - sonarqube:      SonarQube quality gate on port 9199 (required)
- *   - reference_docs: Chroma/reference-doc vector backend (optional)
- *
- * Consuming projects (cerdiwen's harness.yaml wiring — bead 6q0y.34) may load this
- * manifest directly or provide their own YAML-parsed equivalent.
- */
-export const CERDIWEN_BACKEND_MANIFEST: BackendManifest = {
-  backends: [
-    {
-      name: 'python_lsp',
-      host: 'localhost',
-      port: 8799,
-      required: true,
-      remediation: 'Start the Python LSP server: cd $PROJECT_ROOT && ./scripts/start_python_lsp.sh',
-      description: 'Python Language Server Protocol backend for python_lsp tool'
-    },
-    {
-      name: 'codemap',
-      host: 'localhost',
-      port: 8798,
-      required: true,
-      remediation: 'Start the codemap indexer: cd $PROJECT_ROOT && ./scripts/start_codemap.sh',
-      description: 'Codemap structural index backend for codemap tool'
-    },
-    {
-      name: 'sonarqube',
-      host: 'localhost',
-      port: 9199,
-      required: true,
-      remediation: 'Start SonarQube: docker compose up -d sonarqube  (see docs/sonarqube.md)',
-      description: 'SonarQube quality-gate backend for sonarqube/run_quality_checks tools'
-    },
-    {
-      name: 'reference_docs',
-      host: 'localhost',
-      port: 8000,
-      required: false,
-      remediation: 'Start the Chroma reference-doc backend: cd $PROJECT_ROOT && ./scripts/start_reference_docs.sh',
-      description: 'Chroma vector store for reference_docs tool (optional — degrades gracefully)'
-    }
-  ]
-};
