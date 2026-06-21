@@ -87,7 +87,7 @@ import { requireTool } from './core/ToolRegistry.js';
 import { Teammate, type WorkerContext } from './core/Teammate.js';
 // resolveActiveToolSet moved to ./extension/WorkerContextResolver.ts
 import { nodeRuntimeEnvironment } from './core/RuntimeEnvironment.js';
-import { getConfiguredPiToolNames, getObservedPiToolNames, resolvePiSkillPaths, resolvePiSkillPathsForState } from './core/WorkerResourceResolver.js';
+import { getConfiguredPiToolNames, getObservedPiToolNames, resolvePiSkillPathsForState } from './core/WorkerResourceResolver.js';
 import { buildToolSurfaceCatalog, assertCatalogValid, assertRegistrationManifestValid, assertManifestIdempotency, assertToolSchemaContractsValid, ToolSurfaceCatalog } from './core/ToolSurfaceCatalog.js';
 import type { HostSurface } from './core/ToolSurfaceCatalog.js';
 import { schemaRegistry, REQUIRED_BOUNDARY_IDS, TOOL_SCHEMA_BOUNDARY_IDS, assertSchemaRegistryValid } from './core/SchemaRegistry.js';
@@ -3381,17 +3381,17 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
       return {};
     }
     const projectRoot = process.env[EnvVars.PROJECT_ROOT] || services.projectRoot;
-    // pi-experiment-amq0.10: use state-aware skill resolution so RESOURCES_DISCOVER
-    // delivers the same skill set as spawn (resolvePiSkillPathsForState includes
-    // both global and state-specific skills, de-duplicated by resolved path).
+    // pi-experiment-l3sw: state-scoped skill resolution only — no global fallback.
     // The stateId is available from the worker environment variable (set at spawn time).
     const stateIdForSkills = process.env[EnvVars.STATE_ID];
     let skillPaths: string[];
     try {
       skillPaths = resolvePiSkillPathsForState(config, projectRoot, stateIdForSkills).map(s => s.path);
-    } catch {
-      // Best-effort: fall back to global-only skills on resolution error.
-      skillPaths = resolvePiSkillPaths(config, projectRoot);
+    } catch (err) {
+      // Fail-closed: config error in skill resolution → emit diagnostic and return empty.
+      const failureDiag = buildResourcesDiscoverFailure(session.lifecycleMachine);
+      emitLifecycleViolation(failureDiag, { error: String(err) });
+      return {};
     }
     return skillPaths.length > 0 ? { skillPaths } : {};
   }

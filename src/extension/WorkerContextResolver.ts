@@ -12,9 +12,7 @@ import type { RuntimeServices } from '../composition/createRuntimeServices.js';
 import type { ActiveRun } from './SessionTypes.js';
 import { resolveActiveToolSet } from '../core/ActiveToolSetResolver.js';
 import { describeConfiguredProjectTools, resolveToolPromptProfileId } from '../plugins/projectTools.js';
-import { WorkerPromptIdentityBuilder, formatSkillDuplicationDiagnostic } from '../core/WorkerPromptIdentityBuilder.js';
-import { Logger } from '../core/Logger.js';
-import { Component, EnvVars } from '../constants/infra.js';
+import { WorkerPromptIdentityBuilder } from '../core/WorkerPromptIdentityBuilder.js';
 import type { ToolSurfaceCatalog } from '../core/ToolSurfaceCatalog.js';
 
 /**
@@ -145,14 +143,6 @@ export function buildStateSystemPrompt(
     toolSurfaceCatalog: ports.toolSurfaceCatalog,
     protocolLabel: baseProtocolLabel
   });
-  if (promptIdentity.skillDuplications.length > 0) {
-    Logger.warn(Component.TEAMMATE, formatSkillDuplicationDiagnostic(promptIdentity.skillDuplications), {
-      beadId: activeRun.beadId,
-      stateId: activeRun.stateId,
-      duplications: promptIdentity.skillDuplications
-    });
-  }
-
   // 6q0y.2: fold sorted active tool names into the protocol label so that two states
   // with different active sets always produce different digest/cache-keys (AC3).
   let { protocolLabel } = promptIdentity.identity;

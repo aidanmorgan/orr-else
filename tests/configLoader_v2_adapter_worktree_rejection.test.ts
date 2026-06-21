@@ -454,6 +454,88 @@ states:
 });
 
 // ---------------------------------------------------------------------------
+// pi-experiment-l3sw: settings.pi.skillPaths rejected in v2
+// ---------------------------------------------------------------------------
+describe('pi-experiment-l3sw: settings.pi.skillPaths rejected in v2 — use per-state skills: arrays', () => {
+  it('rejects settings.pi.skillPaths in a v2 fixture', () => {
+    const yaml = `
+version: 2
+settings:
+  maxConcurrentSlots: 2
+  handoverTemplate: "test handover"
+  pi:
+    skillPaths:
+      - .pi/skills/quality/SKILL.md
+scheduler:
+  weights: { waitTime: 1, executionTime: 1, progress: 1, penalty: 1 }
+statechart:
+  initial: Implementation
+  terminal: [completed]
+events:
+  advance: [SUCCESS]
+  failure: [FAILURE]
+  blocked: [BLOCKED]
+  neutral: []
+states:
+  Implementation:
+    identity: { role: "Implementer", expertise: "Coding", constraints: [] }
+    baseInstructions: "Implement the task."
+    actions:
+      run_impl:
+        type: prompt
+        prompt: "Implement."
+    transitions:
+      SUCCESS: completed
+      FAILURE: Implementation
+`;
+    const p = writeYaml('pi_skillpaths_v2.yaml', yaml);
+    const loader = new ConfigLoader(undefined, TEST_DIR);
+
+    let err: Error | undefined;
+    try { loader.load(p); } catch (e) { err = e as Error; }
+
+    expect(err).toBeDefined();
+    expect(err!.message).toMatch(/settings\.pi\.skillPaths/);
+    // Migration hint must point to per-state skills: arrays.
+    expect(err!.message).toMatch(/skills/i);
+    expect(err!.message).toMatch(/not configurable|Remove/i);
+  });
+
+  it('v1 config with settings.pi.skillPaths loads without error (version gate)', () => {
+    const yaml = `
+settings:
+  startState: Planning
+  worktreePolicy:
+    default: always
+  maxConcurrentSlots: 2
+  handoverTemplate: "t"
+  pi:
+    skillPaths:
+      - .pi/skills/quality/SKILL.md
+scheduler:
+  weights: { waitTime: 1, executionTime: 1, progress: 1, penalty: 1 }
+statechart:
+  terminalStates: [completed]
+  advanceOutcomes: [SUCCESS]
+  failedOutcomes: [FAILURE]
+  blockedOutcomes: [BLOCKED]
+states:
+  Planning:
+    identity: { role: "Planner", expertise: "Planning", constraints: [] }
+    baseInstructions: "Plan."
+    actions:
+      - id: plan
+        type: prompt
+    transitions: { SUCCESS: completed, FAILURE: Planning }
+`;
+    const p = writeYaml('v1_skillpaths.yaml', yaml);
+    const loader = new ConfigLoader(undefined, TEST_DIR);
+
+    expect(() => loader.load(p)).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // pi-experiment-ckm2: runtime.adapters.* catch-all regression
 //
 // The catch-all loop in validateV2WorkerAdapterFields rejects ANY key under

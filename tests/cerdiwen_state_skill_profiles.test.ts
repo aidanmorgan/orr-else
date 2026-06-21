@@ -317,14 +317,15 @@ describe('AC5: cerdiwen.ts extension remains in workerExtensions (registrations 
 // AC precondition: global skillPaths is empty (no global dilution)
 // ---------------------------------------------------------------------------
 
-describe('AC5 precondition: global settings.pi.skillPaths is empty', () => {
-  it('settings.pi.skillPaths is empty or absent (per-state profiles are not diluted)', () => {
+describe('AC5 precondition: global settings.pi.skillPaths is absent (pi-experiment-l3sw)', () => {
+  it('settings.pi.skillPaths is absent (undefined) — the dead global key was removed from harness.yaml', () => {
     const config = loadCerdiwenConfig();
-    const skillPaths = config.settings.pi?.skillPaths ?? [];
+    // pi-experiment-l3sw: skillPaths: [] line removed from cerdiwen harness.yaml;
+    // settings.pi.skillPaths must be absent (undefined), not merely empty.
     expect(
-      skillPaths.length,
-      `settings.pi.skillPaths must be empty to avoid diluting per-state profiles; got ${JSON.stringify(skillPaths)}`
-    ).toBe(0);
+      config.settings.pi?.skillPaths,
+      `settings.pi.skillPaths must be absent (undefined) after pi-experiment-l3sw; got ${JSON.stringify(config.settings.pi?.skillPaths)}`
+    ).toBeUndefined();
   });
 });
 

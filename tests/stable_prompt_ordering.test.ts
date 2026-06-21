@@ -299,8 +299,11 @@ tools:
   });
 });
 
-describe('AC4: startup lint rejects duplicate skill paths', () => {
-  it('duplicate entries in settings.pi.skillPaths throws at load time', () => {
+describe('AC4: startup lint rejects duplicate skill paths (pi-experiment-l3sw)', () => {
+  it('v1 config with duplicate settings.pi.skillPaths entries is no longer rejected — skillPaths is dead/no-op in v1 (pi-experiment-l3sw removed duplicate check)', () => {
+    // pi-experiment-l3sw: the duplicate-skillPaths check was removed because
+    // skillPaths is no longer consumed by any resolver. v1 configs with duplicate
+    // entries now load without error (the field is ignored).
     const yaml = `
 settings:
   maxConcurrentSlots: 1
@@ -331,7 +334,8 @@ states:
     transitions: { SUCCESS: done, FAILURE: S1 }
 `;
     const p = writeTempConfig(yaml);
-    expect(() => new ConfigLoader().load(p)).toThrow(/duplicate skill path/i);
+    // No throw: duplicate check removed (skillPaths is dead in resolver).
+    expect(() => new ConfigLoader().load(p)).not.toThrow();
   });
 });
 
