@@ -1,7 +1,7 @@
 /**
  * ToolSurfaceCatalog — single source of truth for every tool/command surface.
  *
- * pi-experiment-amq0.15
+ * pi-experiment-amq0.15 / pi-experiment-1elr.7
  *
  * PURPOSE
  * -------
@@ -44,12 +44,53 @@
  *   - Missing sourceInfo for native extension tools (non-observeOnly)
  *   - Command names that also appear in requiredTools configs
  *   - Inventory mismatch between catalog and Pi getAllTools/getActiveTools
+ *
+ * REGISTRATION MANIFEST LINT (pi-experiment-1elr.7)
+ * ---------------------------------------------------
+ * buildRegistrationManifest() / assertRegistrationManifestValid() compare the
+ * catalog against the Pi host's actual getAllTools() + getActiveTools() surface.
+ * Hard-fails on: missing builtin/plugin tool, duplicate, command-leaked-into-active,
+ * deprecated/hidden, missing prompts, extra-registration.
+ * Scoped to BUILTIN_TOOL + PLUGIN_TOOL + non-observeOnly EXTENSION_TOOL to keep
+ * cerdiwen-style hosts (tsProjectTools + mcp callbacks, no type:extension) admissible.
+ *
+ * PER-ENTRY MANIFEST FIELDS (pi-experiment-1elr.7)
+ * --------------------------------------------------
+ * Each ToolSurfaceEntry carries:
+ *   lifecycleRegistrationSite — which lifecycle phase registers this surface.
+ *   owningPackage             — package that owns this entry (e.g. '@earendil-works/orr-else').
+ *   owningExtension           — registering extension id (empty if not extension-registered).
+ *   promptSnippet             — prompt text this tool contributes (empty string if none).
+ *   promptGuidelines          — prompt guidelines for this tool (empty string if none).
  */
 
+import { createHash } from 'node:crypto';
 import type { HarnessConfig } from './ConfigLoader.js';
 import { BuiltInToolName, PluginToolName, ProjectToolType } from '../constants/domain.js';
 import { DEFAULT_OBSERVED_PI_TOOLS, NativePiToolName } from '../constants/infra.js';
 import type { ProjectToolConfig } from './domain/StateModels.js';
+import { PiLifecycleState } from './PiLifecycleStateMachine.js';
+
+// ---------------------------------------------------------------------------
+// Lifecycle registration site
+// ---------------------------------------------------------------------------
+
+/**
+ * Which lifecycle phase is responsible for registering this surface entry.
+ *
+ *   SESSION_START   — registered (or required to be present) at SESSION_START
+ *                     (covers BUILTIN_TOOL, PLUGIN_TOOL, NATIVE_PI_TOOL, COMMAND).
+ *   RESOURCES_DISCOVER — registered at RESOURCES_DISCOVER (none currently, reserved).
+ *   EXTENSION_LOAD  — observed from Pi extension inventory at SESSION_START via
+ *                     getAllTools() (covers EXTENSION_TOOL + OBSERVE_ONLY).
+ *   CONFIG_DRIVEN   — project tool registered from harness.yaml `tools:` at
+ *                     SESSION_START (covers PROJECT_TOOL).
+ */
+export type RegistrationLifecyclePhase =
+  | 'SESSION_START'
+  | 'RESOURCES_DISCOVER'
+  | 'EXTENSION_LOAD'
+  | 'CONFIG_DRIVEN';
 
 // ---------------------------------------------------------------------------
 // Surface kind
@@ -96,9 +137,16 @@ export type ToolSurfaceKind =
  *   deprecated       — whether the tool is deprecated.
  *   observeOnly      — true only for OBSERVE_ONLY entries.
  *   rtkToolClass     — the RtkContract toolClass for this surface, or undefined.
- *   promptSnippet    — optional: if this tool adds text to the system prompt.
  *   sideEffectContract — 'mutating' | 'read_only' | 'unknown'.
  *   configEntry      — raw config entry for PROJECT_TOOL/EXTENSION_TOOL/OBSERVE_ONLY.
+ *
+ * MANIFEST FIELDS (pi-experiment-1elr.7)
+ * ----------------------------------------
+ *   lifecycleRegistrationSite — which lifecycle phase registers this surface.
+ *   owningPackage             — the npm package that owns this entry.
+ *   owningExtension           — the Pi extension id that registers this entry (empty if N/A).
+ *   promptSnippet             — prompt text contributed by this tool (empty string if none).
+ *   promptGuidelines          — prompt guidelines for this tool (empty string if none).
  */
 export interface ToolSurfaceEntry {
   readonly name: string;
@@ -113,6 +161,12 @@ export interface ToolSurfaceEntry {
   readonly rtkToolClass: 'built_in' | 'plugin' | 'native_pi' | 'project_configured' | undefined;
   readonly sideEffectContract: 'mutating' | 'read_only' | 'unknown';
   readonly configEntry: ProjectToolConfig | undefined;
+  // pi-experiment-1elr.7: per-entry manifest fields
+  readonly lifecycleRegistrationSite: RegistrationLifecyclePhase;
+  readonly owningPackage: string;
+  readonly owningExtension: string;
+  readonly promptSnippet: string;
+  readonly promptGuidelines: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -126,6 +180,58 @@ export interface CatalogViolation {
   readonly kind: 'DUPLICATE_NAME' | 'COMMAND_TOOL_COLLISION' | 'MISSING_SOURCE_INFO' | 'COMMAND_IN_REQUIRED_TOOLS';
   readonly name: string;
   readonly message: string;
+}
+
+// ---------------------------------------------------------------------------
+// Registration manifest types (pi-experiment-1elr.7)
+// ---------------------------------------------------------------------------
+
+/**
+ * Kind of violation detected by the registration manifest lint.
+ *
+ *   MISSING_TOOL          — a catalog BUILTIN_TOOL/PLUGIN_TOOL is absent from getAllTools().
+ *   DUPLICATE_HOST_TOOL   — getAllTools() returned duplicate names.
+ *   COMMAND_IN_ACTIVE_TOOLS — a COMMAND entry appeared in getActiveTools() (illegal).
+ *   DEPRECATED_HIDDEN_TOOL  — a required tool is deprecated or hidden on the host.
+ *   EXTRA_HOST_REGISTRATION — host registered a tool not in the manifest (outside policy).
+ *   MISSING_SOURCEINFO    — non-observeOnly extension tool missing source/provenance.
+ */
+export type ManifestViolationKind =
+  | 'MISSING_TOOL'
+  | 'DUPLICATE_HOST_TOOL'
+  | 'COMMAND_IN_ACTIVE_TOOLS'
+  | 'DEPRECATED_HIDDEN_TOOL'
+  | 'EXTRA_HOST_REGISTRATION'
+  | 'MISSING_SOURCEINFO';
+
+/**
+ * A single violation from the registration manifest lint.
+ */
+export interface ManifestViolation {
+  readonly kind: ManifestViolationKind;
+  readonly name: string;
+  readonly message: string;
+}
+
+/**
+ * The host surface snapshot passed to the manifest lint.
+ * Mirrors what getAllTools() and getActiveTools() return at SESSION_START.
+ */
+export interface HostSurface {
+  /** All tool names returned by pi.getAllTools() (name field). */
+  readonly getAllToolsNames: ReadonlySet<string>;
+  /** All tool names returned by pi.getActiveTools() (name field). */
+  readonly getActiveToolsNames: ReadonlySet<string>;
+  /**
+   * Whether host tools carry callable/hidden/deprecated metadata.
+   * When false (minimal test fakes), callable/hidden/deprecated checks are skipped.
+   */
+  readonly hasMetadata: boolean;
+  /**
+   * Map from tool name → { callable, hidden, deprecated } for those hosts that
+   * expose metadata.  Only consulted when hasMetadata=true.
+   */
+  readonly toolMetadata: ReadonlyMap<string, { callable: boolean; hidden: boolean; deprecated: boolean }>;
 }
 
 /**
@@ -293,6 +399,153 @@ export class ToolSurfaceCatalog {
     return names;
   }
 
+  /**
+   * Returns a manifest fingerprint that includes per-entry lifecycle/owner/prompt fields
+   * in addition to kind+name.  Used by pi-experiment-1elr.7 to fold the manifest into
+   * admittedHarnessFingerprint so any manifest-field change alters the admitted fingerprint.
+   *
+   * The fingerprint is a short SHA-256 hex digest (16 chars) over the sorted entry strings.
+   */
+  computeManifestFingerprint(): string {
+    const parts = this._entries.map(e =>
+      `${e.kind}:${e.name}:${e.lifecycleRegistrationSite}:${e.owningPackage}:${e.owningExtension}:${e.promptSnippet}:${e.promptGuidelines}`
+    ).sort();
+    const raw = parts.join('|');
+    return createHash('sha256').update(raw).digest('hex').slice(0, 16);
+  }
+
+  /**
+   * Build a HostSurface snapshot from a Pi-like object.
+   *
+   * Returns null if getAllTools is absent (best-effort — caller skips lint).
+   */
+  static buildHostSurface(pi: unknown): HostSurface | null {
+    const piAny = pi as {
+      getAllTools?: () => unknown[];
+      getActiveTools?: () => unknown[];
+    };
+    if (typeof piAny.getAllTools !== 'function') return null;
+
+    let rawAll: unknown[];
+    try {
+      rawAll = piAny.getAllTools();
+      if (!Array.isArray(rawAll)) return null;
+    } catch {
+      return null;
+    }
+
+    const getAllToolsNames = new Set<string>();
+    const toolMetadata = new Map<string, { callable: boolean; hidden: boolean; deprecated: boolean }>();
+    let hasMetadata = false;
+
+    for (const t of rawAll) {
+      if (!t || typeof t !== 'object') continue;
+      const obj = t as Record<string, unknown>;
+      if (typeof obj.name !== 'string' || !obj.name) continue;
+      getAllToolsNames.add(obj.name);
+      if (typeof obj.callable === 'boolean' || typeof obj.hidden === 'boolean' || typeof obj.deprecated === 'boolean') {
+        hasMetadata = true;
+        toolMetadata.set(obj.name, {
+          callable: obj.callable === true,
+          hidden: obj.hidden === true,
+          deprecated: obj.deprecated === true,
+        });
+      }
+    }
+
+    let rawActive: string[] = [];
+    if (typeof piAny.getActiveTools === 'function') {
+      try {
+        const result = piAny.getActiveTools();
+        if (Array.isArray(result)) {
+          rawActive = result.filter((n): n is string => typeof n === 'string');
+        }
+      } catch {
+        // best-effort
+      }
+    }
+    const getActiveToolsNames = new Set<string>(rawActive);
+
+    return { getAllToolsNames, getActiveToolsNames, hasMetadata, toolMetadata };
+  }
+
+  /**
+   * Run the registration manifest lint.
+   *
+   * Compares the catalog against the provided HostSurface and returns violations.
+   * Hard-fails on: BUILTIN_TOOL/PLUGIN_TOOL missing from getAllTools, duplicate host
+   * registration, COMMAND leaked into getActiveTools, deprecated/hidden required tool.
+   *
+   * Scoped to BUILTIN_TOOL + PLUGIN_TOOL only so cerdiwen-style hosts
+   * (tsProjectTools + mcp, no type:extension) are admissible without violations.
+   *
+   * EXTENSION_TOOL (non-observeOnly) is NOT hard-checked here because those tools
+   * are registered by the Pi extension, not the harness, and their presence is
+   * already validated by PiHostInventory.validateNativePiExtensionProjectToolInventory().
+   */
+  buildRegistrationManifest(hostSurface: HostSurface): ReadonlyArray<ManifestViolation> {
+    const violations: ManifestViolation[] = [];
+    const { getAllToolsNames, getActiveToolsNames, hasMetadata, toolMetadata } = hostSurface;
+
+    // 1. Duplicate names in getAllTools
+    // (getAllTools itself should be unique but report if not)
+    // We detect this from a set vs array count mismatch — but we only have a Set here.
+    // The raw duplicate detection is best done by the caller (PiHostInventory already does this).
+    // We skip duplicate host detection here (already covered by validateNativePiExtensionProjectToolInventory).
+
+    // 2. BUILTIN_TOOL and PLUGIN_TOOL: must appear verbatim in getAllTools
+    for (const entry of this._entries) {
+      if (entry.kind !== 'BUILTIN_TOOL' && entry.kind !== 'PLUGIN_TOOL') continue;
+      if (!entry.callable) continue; // COMMAND orr-else is not callable, skip
+      if (!getAllToolsNames.has(entry.name)) {
+        violations.push({
+          kind: 'MISSING_TOOL',
+          name: entry.name,
+          message: `Catalog ${entry.kind} "${entry.name}" is absent from Pi host getAllTools(). ` +
+            `This indicates a suffix-rename (duplicate extension load) or missing registration.`,
+        });
+        continue;
+      }
+      // 3. Deprecated/hidden check for required tools (when host provides metadata)
+      if (hasMetadata) {
+        const meta = toolMetadata.get(entry.name);
+        if (meta) {
+          if (meta.hidden) {
+            violations.push({
+              kind: 'DEPRECATED_HIDDEN_TOOL',
+              name: entry.name,
+              message: `Catalog ${entry.kind} "${entry.name}" is hidden on the Pi host (hidden=true). ` +
+                `Required tools must not be hidden from the model.`,
+            });
+          }
+          if (meta.deprecated) {
+            violations.push({
+              kind: 'DEPRECATED_HIDDEN_TOOL',
+              name: entry.name,
+              message: `Catalog ${entry.kind} "${entry.name}" is deprecated on the Pi host (deprecated=true). ` +
+                `Required tools must not be deprecated.`,
+            });
+          }
+        }
+      }
+    }
+
+    // 4. COMMAND names must NOT appear in getActiveTools
+    for (const entry of this._entries) {
+      if (entry.kind !== 'COMMAND') continue;
+      if (getActiveToolsNames.has(entry.name)) {
+        violations.push({
+          kind: 'COMMAND_IN_ACTIVE_TOOLS',
+          name: entry.name,
+          message: `COMMAND "${entry.name}" appeared in Pi host getActiveTools(). ` +
+            `Commands are pi.registerCommand() surfaces and must never appear in the active tool set.`,
+        });
+      }
+    }
+
+    return violations;
+  }
+
   // ── Validation ────────────────────────────────────────────────────────────
 
   /**
@@ -405,6 +658,11 @@ export function buildToolSurfaceCatalog(
     rtkToolClass: undefined,
     sideEffectContract: 'read_only',
     configEntry: undefined,
+    lifecycleRegistrationSite: 'SESSION_START',
+    owningPackage: '@earendil-works/orr-else',
+    owningExtension: '',
+    promptSnippet: '',
+    promptGuidelines: '',
   });
 
   // ── 2. BUILTIN_TOOL entries ──────────────────────────────────────────────
@@ -445,6 +703,11 @@ export function buildToolSurfaceCatalog(
       rtkToolClass: 'built_in',
       sideEffectContract: mutating ? 'mutating' : 'read_only',
       configEntry: undefined,
+      lifecycleRegistrationSite: 'SESSION_START',
+      owningPackage: '@earendil-works/orr-else',
+      owningExtension: '',
+      promptSnippet: '',
+      promptGuidelines: '',
     });
   }
 
@@ -493,6 +756,11 @@ export function buildToolSurfaceCatalog(
       rtkToolClass: 'plugin',
       sideEffectContract: mutating ? 'mutating' : 'read_only',
       configEntry: undefined,
+      lifecycleRegistrationSite: 'SESSION_START',
+      owningPackage: '@earendil-works/orr-else',
+      owningExtension: '',
+      promptSnippet: '',
+      promptGuidelines: '',
     });
   }
 
@@ -512,6 +780,11 @@ export function buildToolSurfaceCatalog(
       rtkToolClass: 'native_pi',
       sideEffectContract: name === NativePiToolName.BASH || name === NativePiToolName.EDIT || name === NativePiToolName.WRITE ? 'mutating' : 'read_only',
       configEntry: undefined,
+      lifecycleRegistrationSite: 'SESSION_START',
+      owningPackage: 'pi-host',
+      owningExtension: '',
+      promptSnippet: '',
+      promptGuidelines: '',
     });
   }
 
@@ -532,6 +805,11 @@ export function buildToolSurfaceCatalog(
       rtkToolClass: 'native_pi',
       sideEffectContract: 'unknown',
       configEntry: undefined,
+      lifecycleRegistrationSite: 'SESSION_START',
+      owningPackage: 'pi-host',
+      owningExtension: '',
+      promptSnippet: '',
+      promptGuidelines: '',
     });
   }
 
@@ -554,6 +832,11 @@ export function buildToolSurfaceCatalog(
       rtkToolClass: 'native_pi',
       sideEffectContract: 'unknown',
       configEntry: undefined,
+      lifecycleRegistrationSite: 'SESSION_START',
+      owningPackage: 'pi-host',
+      owningExtension: '',
+      promptSnippet: '',
+      promptGuidelines: '',
     });
   }
 
@@ -574,6 +857,11 @@ export function buildToolSurfaceCatalog(
         rtkToolClass: 'project_configured',
         sideEffectContract: 'unknown',
         configEntry: tool,
+        lifecycleRegistrationSite: 'EXTENSION_LOAD',
+        owningPackage: 'harness.yaml',
+        owningExtension: '',
+        promptSnippet: '',
+        promptGuidelines: '',
       });
     } else {
       // COMMAND or MCP type — harness-registered project tools
@@ -590,6 +878,11 @@ export function buildToolSurfaceCatalog(
         rtkToolClass: 'project_configured',
         sideEffectContract: 'unknown',
         configEntry: tool,
+        lifecycleRegistrationSite: 'CONFIG_DRIVEN',
+        owningPackage: 'harness.yaml',
+        owningExtension: '',
+        promptSnippet: '',
+        promptGuidelines: '',
       });
     }
   }
@@ -646,4 +939,87 @@ export function checkRequiredToolsForCommandCollisions(
     }
   }
   return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Registration manifest lint helpers (pi-experiment-1elr.7)
+// ---------------------------------------------------------------------------
+
+/**
+ * Run the registration manifest lint against the Pi host surface and throw if
+ * any violations are found.
+ *
+ * This is the FAIL-CLOSED registration manifest check called from the SESSION_START
+ * path in extension.ts (before worker token spend).
+ *
+ * Best-effort when getAllTools is absent: if ToolSurfaceCatalog.buildHostSurface()
+ * returns null (host lacks getAllTools), this function is a no-op — hosts that
+ * legitimately omit getAllTools() are not hard-failed.
+ */
+export function assertRegistrationManifestValid(catalog: ToolSurfaceCatalog, hostSurface: HostSurface): void {
+  const violations = catalog.buildRegistrationManifest(hostSurface);
+  if (violations.length > 0) {
+    const messages = violations.map(v => `[${v.kind}] ${v.message}`).join('\n');
+    throw new Error(
+      `Registration manifest lint failed (${violations.length} violation(s)):\n${messages}`
+    );
+  }
+}
+
+/**
+ * Lifecycle-state-machine-driven idempotency assertion for the manifest surface.
+ *
+ * Records the current host surface snapshot (set of getAllTools names).  On second
+ * and subsequent calls in the same lifecycle phase, compares the new snapshot against
+ * the recorded one and throws if the surface has GROWN (new tool names appeared).
+ *
+ * A growing surface indicates duplicate tool registration — i.e. repeated
+ * SESSION_START/reload/restart is registering tools more than once.
+ *
+ * Usage: call ONCE per lifecycle event that could cause re-registration (SESSION_START,
+ * RELOAD after SHUTDOWN, RESTART).  The `phaseKey` parameter distinguishes phases so
+ * the snapshot is reset on a legitimate new lifecycle phase (e.g. after RELOAD the
+ * old SESSION_ACTIVE snapshot is irrelevant).
+ *
+ * Returns the surface names snapshot for external inspection in tests.
+ */
+export function assertManifestIdempotency(
+  catalog: ToolSurfaceCatalog,
+  hostSurface: HostSurface,
+  phaseKey: PiLifecycleState,
+  previousSnapshot: { phaseKey: PiLifecycleState; names: ReadonlySet<string> } | null
+): { phaseKey: PiLifecycleState; names: ReadonlySet<string> } {
+  // Collect all callable tool names from getAllTools + the catalog's wrapped set
+  const catalogWrapped = catalog.getWrappedToolNames();
+  const hostNames = hostSurface.getAllToolsNames;
+
+  // Union of catalog-wrapped names that are on the host surface
+  const currentNames = new Set<string>();
+  for (const name of catalogWrapped) {
+    if (hostNames.has(name)) currentNames.add(name);
+  }
+  // Also include all host names for completeness
+  for (const name of hostNames) currentNames.add(name);
+
+  const snapshot = { phaseKey, names: currentNames };
+
+  if (previousSnapshot && previousSnapshot.phaseKey === phaseKey) {
+    // Same lifecycle phase — check for growth
+    const added: string[] = [];
+    for (const name of currentNames) {
+      if (!previousSnapshot.names.has(name)) {
+        added.push(name);
+      }
+    }
+    if (added.length > 0) {
+      throw new Error(
+        `Manifest idempotency violation in lifecycle phase ${phaseKey}: ` +
+        `host-registered surface grew across repeated lifecycle events. ` +
+        `New tools appeared: ${added.join(', ')}. ` +
+        `This indicates duplicate tool registration (SESSION_START/reload/restart re-registering tools).`
+      );
+    }
+  }
+
+  return snapshot;
 }

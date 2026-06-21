@@ -867,3 +867,92 @@ states:
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// (h) pi-experiment-1elr.7: manifest idempotency — repeated SESSION_START/reload/restart
+//     do NOT grow the host-registered surface (no duplicate tools/commands)
+// ---------------------------------------------------------------------------
+
+describe('LOAD-BEARING (h pi-experiment-1elr.7): manifest idempotency — repeated lifecycle events do not grow tool surface', () => {
+  /**
+   * The manifest idempotency assertion (assertManifestIdempotency) is wired into the
+   * SESSION_START handler alongside assertRegistrationManifestValid.  It tracks the
+   * host surface snapshot per lifecycle phase and throws if new tools appear.
+   *
+   * Because the fakePi in these tests does NOT implement getAllTools(), the
+   * manifest lint is a no-op (best-effort).  This test verifies the property
+   * at a higher level: the tool COUNT does not grow across repeated SESSION_START
+   * invocations (the amq0.8 + 1elr.7 guard ensures this in production).
+   *
+   * LOAD-BEARING proof:
+   *   Removing the `if (!ssResult.ok) return` guard in the SESSION_START handler
+   *   causes tools to be re-registered on the second SESSION_START, increasing
+   *   harness.tools.length.  This test fails because toolCountAfterSecond > toolCountAfterFirst.
+   *
+   *   Reverting restores the guard; the second SESSION_START returns early without
+   *   re-registering, and toolCountAfterSecond === toolCountAfterFirst.
+   */
+  it('LOAD-BEARING (h): repeated SESSION_START does not grow tool surface (manifest idempotency enforced)', async () => {
+    const harness1 = fakePi();
+    await orrElseExtension(harness1.pi);
+    await harness1.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX);
+    const toolCountFirst = harness1.tools.length;
+    expect(toolCountFirst).toBeGreaterThan(0);
+
+    // Second SESSION_START on the same harness — must not re-register tools.
+    await harness1.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX);
+    const toolCountSecond = harness1.tools.length;
+
+    // LOAD-BEARING: if lifecycle gate is removed, second SESSION_START re-registers all tools.
+    expect(toolCountSecond).toBe(toolCountFirst);
+
+    await harness1.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+  });
+
+  it('LOAD-BEARING (h): reload after shutdown starts fresh — tool count matches first session', async () => {
+    // Session 1: register, start, shutdown.
+    const harness1 = fakePi();
+    await orrElseExtension(harness1.pi);
+    await harness1.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX);
+    const toolCountFirst = harness1.tools.length;
+    expect(toolCountFirst).toBeGreaterThan(0);
+    await harness1.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    // Session 2 (simulates reload after shutdown): new orrElseExtension invocation.
+    const harness2 = fakePi();
+    await orrElseExtension(harness2.pi);
+    await harness2.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX);
+    const toolCountReload = harness2.tools.length;
+
+    // LOAD-BEARING: tools should register exactly once in each fresh session.
+    // If session state bled across, SESSION_START might violate and tools would be 0.
+    expect(toolCountReload).toBe(toolCountFirst);
+
+    await harness2.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+  });
+
+  it('LOAD-BEARING (h): restart after shutdown starts fresh — tool count matches first session', async () => {
+    // Session 1.
+    const harness1 = fakePi();
+    await orrElseExtension(harness1.pi);
+    await harness1.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX);
+    const toolCountFirst = harness1.tools.length;
+    await harness1.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    // Session 2 (simulates restart after shutdown).
+    const harness2 = fakePi();
+    await orrElseExtension(harness2.pi);
+    await harness2.callbacks[PiEventName.SESSION_START]?.({}, HEADLESS_CTX);
+    const toolCountRestart = harness2.tools.length;
+
+    // Surface must not have grown: restart should produce same tool count as fresh session.
+    expect(toolCountRestart).toBe(toolCountFirst);
+
+    await harness2.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+  });
+});
