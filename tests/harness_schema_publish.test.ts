@@ -33,6 +33,7 @@ import {
   REQUIRED_BOUNDARY_IDS,
   getPackagedSchemaPath,
 } from '../src/core/SchemaRegistry.js';
+import { EnvVars } from '../src/constants/infra.js';
 
 const Ajv = AjvModule.default ?? AjvModule;
 
@@ -519,30 +520,62 @@ describe('AC2: malformed entries reject with deterministic messages', () => {
 });
 
 // ---------------------------------------------------------------------------
+// AC4 — Generic in-repo conformance: always-on, no external consumer needed
+// ---------------------------------------------------------------------------
+
+describe('AC4: generic in-repo fixture validates against the packaged (Orr Else) schema', () => {
+  const GENERIC_FIXTURE = path.join(__dirname, 'fixtures', 'conformance', 'generic-harness.yaml');
+
+  it('generic-harness.yaml fixture validates against the packaged schema (always-on)', () => {
+    const raw = fs.readFileSync(GENERIC_FIXTURE, 'utf8');
+    const parsed = parseYaml(raw) as unknown;
+
+    const packaged = loadPackagedSchema();
+    const validate = makeAjvValidator(packaged);
+    const ok = validate(parsed);
+
+    if (!ok) {
+      const errors = (validate.errors ?? []).map(e =>
+        `  ${e.instancePath || '(root)'}: ${e.message} (${JSON.stringify(e.params)})`
+      ).join('\n');
+      expect.fail(
+        `tests/fixtures/conformance/generic-harness.yaml does NOT validate against the packaged schema.\n` +
+        `AJV errors:\n${errors}`
+      );
+    }
+    expect(ok).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // AC4 — Cerdiwen regression: harness.yaml validates against the packaged schema
+//        (opt-in / skip-if-absent: gated on consumer presence)
 // ---------------------------------------------------------------------------
 
 describe('AC4: Cerdiwen harness.yaml validates against the packaged (Orr Else) schema', () => {
-  // Resolve cerdiwen path: pi-experiment-wt/iery → pi-experiment-wt → /Users/aidan/dev
-  // then → bankwest/cerdiwen. Supports worktree layout (pi-experiment-wt/iery) and
-  // main checkout (pi-experiment → one level up from project root).
-  // We use an absolute path rather than relative to avoid layout differences.
-  const CERDIWEN_ROOT = '/Users/aidan/dev/bankwest/cerdiwen';
-  const CERDIWEN_HARNESS_YAML = path.join(CERDIWEN_ROOT, 'harness.yaml');
+  // Resolve the consumer harness.yaml path from the ORR_ELSE_CONFORMANCE_CONFIG env
+  // var (centralised in EnvVars.CONFORMANCE_CONFIG). When the env var is absent, fall
+  // back to the known cerdiwen location. Tests skip if the resolved path is absent,
+  // mirroring the established pattern in tests/tool_surface_catalog.test.ts:540-642.
+  const DEFAULT_CERDIWEN_HARNESS_YAML = '/Users/aidan/dev/bankwest/cerdiwen/harness.yaml';
+  const CERDIWEN_HARNESS_YAML = process.env[EnvVars.CONFORMANCE_CONFIG] ?? DEFAULT_CERDIWEN_HARNESS_YAML;
+  const CERDIWEN_ROOT = path.dirname(CERDIWEN_HARNESS_YAML);
   const CERDIWEN_LOCAL_SCHEMA = path.join(CERDIWEN_ROOT, 'harness.schema.json');
 
-  it('cerdiwen/harness.yaml exists and is readable (read-only: never edited)', () => {
-    expect(fs.existsSync(CERDIWEN_HARNESS_YAML), `${CERDIWEN_HARNESS_YAML} must exist`).toBe(true);
+  const cerdiwenExists = fs.existsSync(CERDIWEN_HARNESS_YAML);
+
+  it.skipIf(!cerdiwenExists)('cerdiwen/harness.yaml exists and is readable (read-only: never edited)', () => {
+    expect(cerdiwenExists).toBe(true);
   });
 
-  it('cerdiwen/harness.yaml parses as valid YAML', () => {
+  it.skipIf(!cerdiwenExists)('cerdiwen/harness.yaml parses as valid YAML', () => {
     const raw = fs.readFileSync(CERDIWEN_HARNESS_YAML, 'utf8');
     const parsed = parseYaml(raw);
     expect(parsed).toBeTruthy();
     expect(typeof parsed).toBe('object');
   });
 
-  it('cerdiwen/harness.yaml validates against the packaged Orr Else schema (AC4 core)', () => {
+  it.skipIf(!cerdiwenExists)('cerdiwen/harness.yaml validates against the packaged Orr Else schema (AC4 core)', () => {
     const raw = fs.readFileSync(CERDIWEN_HARNESS_YAML, 'utf8');
     const parsed = parseYaml(raw) as unknown;
 
@@ -572,7 +605,7 @@ describe('AC4: Cerdiwen harness.yaml validates against the packaged (Orr Else) s
   // indicate the local schema is stale. This test documents those gaps.
   // ---------------------------------------------------------------------------
 
-  it('drift regression: cerdiwen local harness.schema.json is STALE compared to the packaged schema', () => {
+  it.skipIf(!cerdiwenExists)('drift regression: cerdiwen local harness.schema.json is STALE compared to the packaged schema', () => {
     // This test confirms that the drift we know about actually exists.
     // If cerdiwen updates their local schema to match packaged, this test should be updated.
     expect(fs.existsSync(CERDIWEN_LOCAL_SCHEMA)).toBe(true);
@@ -617,7 +650,7 @@ describe('AC4: Cerdiwen harness.yaml validates against the packaged (Orr Else) s
     }
   });
 
-  it('drift regression: tsProjectTool is accepted by packaged but rejected by cerdiwen local schema', () => {
+  it.skipIf(!cerdiwenExists)('drift regression: tsProjectTool is accepted by packaged but rejected by cerdiwen local schema', () => {
     const localRaw = fs.readFileSync(CERDIWEN_LOCAL_SCHEMA, 'utf8');
     const localSchema = JSON.parse(localRaw) as Record<string, unknown>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

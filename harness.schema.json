@@ -540,6 +540,12 @@
             },
             "evidenceStore": {
               "type": "string"
+            },
+            "prePlanContractStates": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         },
