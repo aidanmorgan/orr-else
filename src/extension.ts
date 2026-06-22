@@ -182,6 +182,7 @@ import {
   recordTurnUsage,
   registerAgentLifecycleObservers
 } from './extension/PiObservers.js';
+import { resolvePiToolCallSchemaId } from './core/PiToolCallSchemas.js';
 import { registerProcessLifecycleObservers } from './extension/ProcessLifecycleObserver.js';
 import { persistPluginToolRawResult } from './extension/RawToolResultStore.js';
 import { buildStateSystemPrompt, type StateSystemPromptResult } from './extension/WorkerContextResolver.js';
@@ -3495,7 +3496,9 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
       getObservability: () => getObservability(services),
       isWorkerMode,
       commandInvokesToolName,
-      commandMatchesPattern
+      commandMatchesPattern,
+      // dsm2.8: thread the Pi-tool-call schema resolver (catalog is in scope ~line 3458)
+      resolvePiToolCallSchemaId,
     });
     registerProviderRequestCap(pi, session);
 
