@@ -85,6 +85,7 @@ describe('runStartupLint — success path', () => {
           checkPromptSurfaceValid: () => { /* pass */ },
           checkRequiredToolVerifiers: () => { /* pass */ },
           checkStartupProbeAdmission: async () => { /* pass */ },
+          checkBoundaryInventoryConforming: () => { /* pass */ },
         },
       });
       const report = await runStartupLint(args);
@@ -110,6 +111,7 @@ describe('runStartupLint — success path', () => {
           checkPromptSurfaceValid: () => {},
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {},
         },
       });
       await runStartupLint(args);
@@ -134,6 +136,7 @@ describe('runStartupLint — success path', () => {
           checkPromptSurfaceValid: () => {},
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {},
         },
       });
       await runStartupLint(args);
@@ -162,6 +165,7 @@ describe('runStartupLint — failure path', () => {
           checkPromptSurfaceValid: () => {},
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {},
         },
       });
       const report = await runStartupLint(args);
@@ -186,6 +190,7 @@ describe('runStartupLint — failure path', () => {
           checkPromptSurfaceValid: () => {},
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {},
         },
       });
       const report = await runStartupLint(args);
@@ -213,6 +218,7 @@ describe('runStartupLint — failure path', () => {
           checkPromptSurfaceValid: () => {},
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {},
         },
       });
       await runStartupLint(args);
@@ -238,6 +244,7 @@ describe('runStartupLint — failure path', () => {
           checkPromptSurfaceValid: () => {},
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {},
         },
       });
       await runStartupLint(args);
@@ -264,6 +271,7 @@ describe('runStartupLint — failure path', () => {
           checkPromptSurfaceValid: () => {},
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => { throw new Error('probe denied: my_tool'); },
+          checkBoundaryInventoryConforming: () => {},
         },
       });
       const report = await runStartupLint(args);
@@ -290,10 +298,107 @@ describe('runStartupLint — reportPath invariant', () => {
           checkPromptSurfaceValid: () => {},
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {},
         },
       });
       const report = await runStartupLint(args);
       expect(report.reportPath).toBe(startupLintReportPath(projectRoot));
+    } finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// dsm2.5: BOUNDARY_INVENTORY_CONFORMING blocker tests
+// ---------------------------------------------------------------------------
+
+describe('runStartupLint — BOUNDARY_INVENTORY_CONFORMING (dsm2.5)', () => {
+  it('produces a BOUNDARY_INVENTORY_CONFORMING blocker when checkBoundaryInventoryConforming throws', async () => {
+    const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lint-test-')));
+    try {
+      const args = makeArgs({
+        projectRoot,
+        checks: {
+          checkCatalogValid: () => {},
+          checkSchemaRegistryValid: () => {},
+          checkToolSchemaContractsValid: () => {},
+          checkPromptSurfaceValid: () => {},
+          checkRequiredToolVerifiers: () => {},
+          checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {
+            throw new Error('[BCI_UNCOVERED_ACTION] action-missing-entry');
+          },
+        },
+      });
+      const report = await runStartupLint(args);
+      expect(report.ok).toBe(false);
+      const bciBlocker = report.blockers.find(b => b.ruleCode === 'BOUNDARY_INVENTORY_CONFORMING');
+      expect(bciBlocker).toBeDefined();
+      expect(bciBlocker!.source).toBe('assertBoundaryInventoryConforming');
+      expect(bciBlocker!.message).toContain('BCI_UNCOVERED_ACTION');
+    } finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('BOUNDARY_INVENTORY_CONFORMING blocker produces ok:false path with HARNESS_STARTUP_LINT_FAILED', async () => {
+    const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lint-test-')));
+    try {
+      const store = fakeEventStore();
+      const args = makeArgs({
+        projectRoot,
+        eventStore: store as any,
+        checks: {
+          checkCatalogValid: () => {},
+          checkSchemaRegistryValid: () => {},
+          checkToolSchemaContractsValid: () => {},
+          checkPromptSurfaceValid: () => {},
+          checkRequiredToolVerifiers: () => {},
+          checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {
+            throw new Error('[BCI_OPEN_BY_ACCIDENT] test.open.byaccident');
+          },
+        },
+      });
+      const report = await runStartupLint(args);
+      expect(report.ok).toBe(false);
+      // HARNESS_STARTUP_LINT_FAILED must be recorded; HARNESS_STARTUP_LINT_SUCCEEDED must NOT be
+      const failed = store.recorded.find(e => e.type === DomainEventName.HARNESS_STARTUP_LINT_FAILED);
+      const succeeded = store.recorded.find(e => e.type === DomainEventName.HARNESS_STARTUP_LINT_SUCCEEDED);
+      expect(failed).toBeDefined();
+      expect(succeeded).toBeUndefined();
+    } finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('blocker message contains compact rule code and schema id (no raw payload)', async () => {
+    const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lint-test-')));
+    try {
+      const args = makeArgs({
+        projectRoot,
+        checks: {
+          checkCatalogValid: () => {},
+          checkSchemaRegistryValid: () => {},
+          checkToolSchemaContractsValid: () => {},
+          checkPromptSurfaceValid: () => {},
+          checkRequiredToolVerifiers: () => {},
+          checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {
+            throw new Error('[BCI_UNCOVERED_TOOL] my_tool_name\n[BCI_UNCOVERED_ACTION] my_action_id');
+          },
+        },
+      });
+      const report = await runStartupLint(args);
+      expect(report.ok).toBe(false);
+      const bciBlocker = report.blockers.find(b => b.ruleCode === 'BOUNDARY_INVENTORY_CONFORMING');
+      expect(bciBlocker).toBeDefined();
+      // message contains compact codes
+      expect(bciBlocker!.message).toContain('BCI_UNCOVERED_TOOL');
+      expect(bciBlocker!.message).toContain('BCI_UNCOVERED_ACTION');
+      // subject is the rule code itself (not a raw payload body)
+      expect(bciBlocker!.subject).toBe('BOUNDARY_INVENTORY_CONFORMING');
     } finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
     }

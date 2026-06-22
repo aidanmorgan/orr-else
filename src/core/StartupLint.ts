@@ -74,6 +74,12 @@ export interface StartupLintCheckFunctions {
    * revalidation can run at TOOL_CALL time).
    */
   checkGateSatisfyingNativeToolContracts: VoidCheck;
+  /**
+   * dsm2.5: verify that every active boundary (state, action, handoff, tool,
+   * schema) has a conformance inventory entry with full metadata, and that no
+   * open schema is open-by-accident.
+   */
+  checkBoundaryInventoryConforming: VoidCheck;
 }
 
 // ---------------------------------------------------------------------------
@@ -168,6 +174,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
   const { runStartupProbeAdmission } = await import('../plugins/projectTools/readinessProbe.js');
 
   const { resolvePiToolCallSchemaId } = await import('./PiToolCallSchemas.js');
+  const { assertBoundaryInventoryConforming } = await import('./BoundaryConformanceInventory.js');
 
   const resolvedChecks: StartupLintCheckFunctions = {
     checkCatalogValid: checks?.checkCatalogValid ?? (() => {
@@ -231,6 +238,9 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
         }
       }
     }),
+    checkBoundaryInventoryConforming: checks?.checkBoundaryInventoryConforming ?? (() => {
+      assertBoundaryInventoryConforming(startupConfig, catalog, schemaRegistry);
+    }),
   };
 
   // ── Run checks — collect all blockers ──────────────────────────────────────
@@ -242,6 +252,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     { ruleCode: 'PROMPT_SURFACE_VALID', source: 'assertPromptSurfaceValid', fn: resolvedChecks.checkPromptSurfaceValid },
     { ruleCode: 'REQUIRED_TOOL_VERIFIERS', source: 'validateRequiredToolVerifiers', fn: resolvedChecks.checkRequiredToolVerifiers },
     { ruleCode: 'GATE_SATISFYING_NATIVE_TOOL_CONTRACTS', source: 'checkGateSatisfyingNativeToolContracts', fn: resolvedChecks.checkGateSatisfyingNativeToolContracts },
+    { ruleCode: 'BOUNDARY_INVENTORY_CONFORMING', source: 'assertBoundaryInventoryConforming', fn: resolvedChecks.checkBoundaryInventoryConforming },
   ];
 
   for (const { ruleCode, source, fn } of syncChecks) {
