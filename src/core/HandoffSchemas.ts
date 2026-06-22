@@ -152,6 +152,14 @@ const statusMutatingEventEntry: AnnotatedHandoffEntry = {
   owner: 'src/core/TeammateEvents.ts',
   replayPolicy: 'CRITICAL',
   compatibilityPolicy: 'ADDITIVE_ONLY',
+  // pi-experiment-1elr.1: declare open schema as named_extension_map to satisfy
+  // dsm2.2 startup lint. Extension fields are consumer-specific metadata that
+  // cannot be enumerated by the harness schema.
+  unknownPropertyPolicy: {
+    kind: 'named_extension_map',
+    valueSchemaId: HandoffSchemaId.STATUS_MUTATING_EVENT,
+    replayImpact: 'CRITICAL',
+  },
   llmAuthoredFields: ['summary', 'evidence', 'handover'],
   deterministicEvidenceFields: [
     'beadId', 'stateId', 'actionId', 'transitionEvent',
@@ -165,7 +173,7 @@ const statusMutatingEventEntry: AnnotatedHandoffEntry = {
       'timestamp', 'idempotencyKey',
       'actionId', 'transitionEvent', 'summary', 'evidence', 'handover'
     ],
-    additionalProperties: true,
+    additionalProperties: true, // unknownPropertyPolicy: named_extension_map — extension fields allowed by design
     properties: {
       type:            { type: 'string', minLength: 1 },
       beadId:          { type: 'string', minLength: 1 },
@@ -326,6 +334,12 @@ const checkpointAcceptedEventEntry: AnnotatedHandoffEntry = {
   owner: 'src/core/TeammateEvents.ts',
   replayPolicy: 'CRITICAL',
   compatibilityPolicy: 'ADDITIVE_ONLY',
+  // pi-experiment-1elr.1: declare open schema as named_extension_map (dsm2.2 lint).
+  unknownPropertyPolicy: {
+    kind: 'named_extension_map',
+    valueSchemaId: HandoffSchemaId.CHECKPOINT_ACCEPTED_EVENT,
+    replayImpact: 'CRITICAL',
+  },
   llmAuthoredFields: [],
   deterministicEvidenceFields: [
     'type', 'beadId', 'workerId', 'stateId', 'timestamp',
@@ -335,7 +349,7 @@ const checkpointAcceptedEventEntry: AnnotatedHandoffEntry = {
     $schema: 'http://json-schema.org/draft-07/schema#',
     type: 'object',
     required: ['type', 'beadId', 'workerId', 'stateId', 'timestamp', 'idempotencyKey', 'actionId'],
-    additionalProperties: true,
+    additionalProperties: true, // unknownPropertyPolicy: named_extension_map — extension fields allowed by design
     properties: {
       type:           { type: 'string', minLength: 1 },
       beadId:         { type: 'string', minLength: 1 },
@@ -399,6 +413,12 @@ const terminalTransitionEntry: AnnotatedHandoffEntry = {
   owner: 'src/extension.ts',
   replayPolicy: 'CRITICAL',
   compatibilityPolicy: 'ADDITIVE_ONLY',
+  // pi-experiment-1elr.1: declare open schema as named_extension_map (dsm2.2 lint).
+  unknownPropertyPolicy: {
+    kind: 'named_extension_map',
+    valueSchemaId: HandoffSchemaId.TERMINAL_TRANSITION,
+    replayImpact: 'CRITICAL',
+  },
   llmAuthoredFields: [],
   deterministicEvidenceFields: [
     'beadId', 'fromState', 'nextState', 'transitionEvent',
@@ -408,7 +428,7 @@ const terminalTransitionEntry: AnnotatedHandoffEntry = {
     $schema: 'http://json-schema.org/draft-07/schema#',
     type: 'object',
     required: ['beadId', 'fromState', 'nextState', 'transitionEvent', 'workerId', 'idempotencyKey'],
-    additionalProperties: true,
+    additionalProperties: true, // unknownPropertyPolicy: named_extension_map — extension fields allowed by design
     properties: {
       beadId:          { type: 'string', minLength: 1 },
       fromState:       { type: 'string', minLength: 1 },
@@ -497,13 +517,19 @@ const workerCommandEntry: AnnotatedHandoffEntry = {
   owner: 'src/core/Teammate.ts',
   replayPolicy: 'BEST_EFFORT',
   compatibilityPolicy: 'ADDITIVE_ONLY',
+  // pi-experiment-1elr.1: declare open schema as named_extension_map (dsm2.2 lint).
+  unknownPropertyPolicy: {
+    kind: 'named_extension_map',
+    valueSchemaId: HandoffSchemaId.WORKER_COMMAND,
+    replayImpact: 'BEST_EFFORT',
+  },
   llmAuthoredFields: [],
   deterministicEvidenceFields: ['beadId', 'stateId', 'actionId', 'workerId'],
   jsonSchema: {
     $schema: 'http://json-schema.org/draft-07/schema#',
     type: 'object',
     required: ['beadId', 'stateId'],
-    additionalProperties: true,
+    additionalProperties: true, // unknownPropertyPolicy: named_extension_map — extension fields allowed by design
     properties: {
       beadId:   { type: 'string', minLength: 1 },
       stateId:  { type: 'string', minLength: 1 },
@@ -551,13 +577,19 @@ const workerCompletionEntry: AnnotatedHandoffEntry = {
   owner: 'src/extension/SignalController.ts',
   replayPolicy: 'BEST_EFFORT',
   compatibilityPolicy: 'ADDITIVE_ONLY',
+  // pi-experiment-1elr.1: declare open schema as named_extension_map (dsm2.2 lint).
+  unknownPropertyPolicy: {
+    kind: 'named_extension_map',
+    valueSchemaId: HandoffSchemaId.WORKER_COMPLETION,
+    replayImpact: 'BEST_EFFORT',
+  },
   llmAuthoredFields: [],
   deterministicEvidenceFields: ['beadId', 'stateId', 'actionId', 'workerId', 'outcome'],
   jsonSchema: {
     $schema: 'http://json-schema.org/draft-07/schema#',
     type: 'object',
     required: ['beadId', 'stateId', 'outcome'],
-    additionalProperties: true,
+    additionalProperties: true, // unknownPropertyPolicy: named_extension_map — extension fields allowed by design
     properties: {
       beadId:   { type: 'string', minLength: 1 },
       stateId:  { type: 'string', minLength: 1 },
@@ -707,6 +739,12 @@ const fanoutBranchResultEntry: AnnotatedHandoffEntry = {
   owner: 'src/core/HandoffSchemas.ts',
   replayPolicy: 'CRITICAL',
   compatibilityPolicy: 'ADDITIVE_ONLY',
+  // pi-experiment-1elr.1: declare open schema as named_extension_map (dsm2.2 lint).
+  unknownPropertyPolicy: {
+    kind: 'named_extension_map',
+    valueSchemaId: HandoffSchemaId.FANOUT_BRANCH_RESULT,
+    replayImpact: 'CRITICAL',
+  },
   llmAuthoredFields: ['summary'],
   deterministicEvidenceFields: [
     'branchId', 'stateId', 'actionId', 'contextInstanceId',
@@ -716,7 +754,7 @@ const fanoutBranchResultEntry: AnnotatedHandoffEntry = {
     $schema: 'http://json-schema.org/draft-07/schema#',
     type: 'object',
     required: ['branchId', 'stateId', 'actionId', 'contextInstanceId', 'outcome', 'branchStatus', 'artifactRefs'],
-    additionalProperties: true,
+    additionalProperties: true, // unknownPropertyPolicy: named_extension_map — extension fields allowed by design
     properties: {
       branchId:          { type: 'string', minLength: 1 },
       stateId:           { type: 'string', minLength: 1 },
@@ -871,6 +909,12 @@ const fanoutJoinedOutcomeEntry: AnnotatedHandoffEntry = {
   owner: 'src/core/HandoffSchemas.ts',
   replayPolicy: 'CRITICAL',
   compatibilityPolicy: 'ADDITIVE_ONLY',
+  // pi-experiment-1elr.1: declare open schema as named_extension_map (dsm2.2 lint).
+  unknownPropertyPolicy: {
+    kind: 'named_extension_map',
+    valueSchemaId: HandoffSchemaId.FANOUT_JOINED_OUTCOME,
+    replayImpact: 'CRITICAL',
+  },
   llmAuthoredFields: [],
   deterministicEvidenceFields: [
     'branches', 'selectedRoute', 'collectedErrors',
@@ -880,7 +924,7 @@ const fanoutJoinedOutcomeEntry: AnnotatedHandoffEntry = {
     $schema: 'http://json-schema.org/draft-07/schema#',
     type: 'object',
     required: ['branches', 'selectedRoute', 'collectedErrors', 'succeededCount', 'failedCount'],
-    additionalProperties: true,
+    additionalProperties: true, // unknownPropertyPolicy: named_extension_map — extension fields allowed by design
     properties: {
       branches: {
         type: 'array',
@@ -1064,6 +1108,12 @@ const restartHandoffContractEntry: AnnotatedHandoffEntry = {
   owner: 'src/core/RestartHandoffValidation.ts',
   replayPolicy: 'CRITICAL',
   compatibilityPolicy: 'ADDITIVE_ONLY',
+  // pi-experiment-1elr.1: declare open schema as named_extension_map (dsm2.2 lint).
+  unknownPropertyPolicy: {
+    kind: 'named_extension_map',
+    valueSchemaId: HandoffSchemaId.RESTART_HANDOFF_CONTRACT,
+    replayImpact: 'CRITICAL',
+  },
   llmAuthoredFields: ['narrativeSummary', 'narrativeEvidence', 'narrativeHandover'],
   deterministicEvidenceFields: [
     'beadId', 'stateId', 'actionId', 'transitionEvent',
@@ -1074,7 +1124,7 @@ const restartHandoffContractEntry: AnnotatedHandoffEntry = {
     $schema: 'http://json-schema.org/draft-07/schema#',
     type: 'object',
     required: ['beadId', 'stateId', 'transitionEvent', 'restartId', 'targetState', 'evidenceRefs'],
-    additionalProperties: true,
+    additionalProperties: true, // unknownPropertyPolicy: named_extension_map — extension fields allowed by design
     properties: {
       beadId:          { type: 'string', minLength: 1 },
       stateId:         { type: 'string', minLength: 1 },

@@ -414,6 +414,33 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
       'lifecycleState', 'supervisorHealthStage', 'runMode',
     ]
   },
+
+  // pi-experiment-1elr.1: startup lint ordering events.
+  // HARNESS_STARTUP_LINT_SUCCEEDED: emitted once when all startup admission
+  //   checks pass. Carries: { reportPath, checkCount }. replayImpact: AUDIT.
+  [DomainEventName.HARNESS_STARTUP_LINT_SUCCEEDED]: {
+    version: 1,
+    replayImpact: 'AUDIT',
+    optionalFields: ['checkCount']
+  },
+  // HARNESS_STARTUP_LINT_FAILED: emitted (best-effort) when startup lint
+  //   aggregation detects one or more blockers. Carries: { reportPath,
+  //   firstBlocker, blockerCount }. replayImpact: INFORMATIONAL.
+  [DomainEventName.HARNESS_STARTUP_LINT_FAILED]: {
+    version: 1,
+    replayImpact: 'INFORMATIONAL',
+    optionalFields: ['firstBlocker', 'blockerCount']
+  },
+  // HARNESS_STARTUP_SUBSTRATE_FAILED: emitted (best-effort) when a hard
+  //   substrate (SignalingServer API bind, event-store init, plugin/tool
+  //   registration, or tmux Agents-window when spawning is enabled) fails
+  //   after lint succeeds. Carries: { substrate, diagnostic }.
+  //   replayImpact: INFORMATIONAL.
+  [DomainEventName.HARNESS_STARTUP_SUBSTRATE_FAILED]: {
+    version: 1,
+    replayImpact: 'INFORMATIONAL',
+    optionalFields: ['diagnostic']
+  },
   [DomainEventName.HARNESS_STOPPED]: {
     version: 1,
     replayImpact: 'AUDIT',
@@ -771,6 +798,14 @@ export const DOMAIN_EVENT_SCHEMAS: Readonly<Record<string, readonly string[]>> =
   [DomainEventName.BEAD_CREATED]: ['beadId'],
   [DomainEventName.HARNESS_STARTED]: [],
   [DomainEventName.HARNESS_STOPPED]: [],
+
+  // pi-experiment-1elr.1: startup lint ordering events.
+  // HARNESS_STARTUP_LINT_SUCCEEDED: reportPath is the only invariant field.
+  [DomainEventName.HARNESS_STARTUP_LINT_SUCCEEDED]: ['reportPath'],
+  // HARNESS_STARTUP_LINT_FAILED: reportPath is the only invariant field.
+  [DomainEventName.HARNESS_STARTUP_LINT_FAILED]: ['reportPath'],
+  // HARNESS_STARTUP_SUBSTRATE_FAILED: substrate name is the invariant field.
+  [DomainEventName.HARNESS_STARTUP_SUBSTRATE_FAILED]: ['substrate'],
 
   // ── Readiness probe (pi-experiment-8ieq) ──────────────────────────────────
   // All five fields are required: tool + configPath identify the probe;
