@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "1.0.0",
+  "toolName": "codemap",
+  "invocationId": "inv-codemap-zog2-6-rejected",
+  "runStatus": "REJECTED",
+  "failureCategory": "INFRA",
+  "semanticArtifactPath": "<ROOT>/codemap/codemap-no-op-1.json",
+  "semanticArtifactBytes": 64,
+  "toolOutputRoot": "<ROOT>",
+  "summaryMode": "none",
+  "noSummaryReason": "codemap was REJECTED and produced no semantic codemap response",
+  "admittedHarnessFingerprint": "sha256:zog2-6-fixture-fingerprint",
+  "admittedExecutionBoundary": "bead:bd-zog2.6/state:Implementation/action:exec"
+}

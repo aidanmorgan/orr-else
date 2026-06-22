@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "1.0.0",
+  "toolName": "run_quality_checks",
+  "invocationId": "inv-rqc-zog2-6-rejected",
+  "runStatus": "REJECTED",
+  "failureCategory": "INFRA",
+  "semanticArtifactPath": "<ROOT>/run_quality_checks/run_quality_checks-error-1.json",
+  "semanticArtifactBytes": 64,
+  "toolOutputRoot": "<ROOT>",
+  "summaryMode": "none",
+  "noSummaryReason": "run_quality_checks was REJECTED and produced no semantic quality-check report",
+  "admittedHarnessFingerprint": "sha256:zog2-6-fixture-fingerprint",
+  "admittedExecutionBoundary": "bead:bd-zog2.6/state:Implementation/action:exec"
+}

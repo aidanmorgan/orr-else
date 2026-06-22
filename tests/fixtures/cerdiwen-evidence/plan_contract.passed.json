@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "1.0.0",
+  "toolName": "plan_contract",
+  "invocationId": "inv-pc-zog2-6-fixture",
+  "runStatus": "PASSED",
+  "semanticArtifactPath": "<ROOT>/plan_contract/plan-contract-report.json",
+  "semanticArtifactBytes": 256,
+  "toolOutputRoot": "<ROOT>",
+  "summaryMode": "none",
+  "noSummaryReason": "plan_contract is a VERIFIER_BACKED_SEMANTIC_ARTIFACT tool; RTK summary not yet implemented (e6dc migration pending)",
+  "admittedHarnessFingerprint": "sha256:zog2-6-fixture-fingerprint",
+  "admittedExecutionBoundary": "bead:bd-zog2.6/state:Implementation/action:exec"
+}

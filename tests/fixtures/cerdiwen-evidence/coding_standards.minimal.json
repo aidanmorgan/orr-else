@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "1.0.0",
+  "toolName": "coding_standards",
+  "invocationId": "inv-cs-zog2-6-fixture",
+  "runStatus": "PASSED",
+  "semanticArtifactPath": "<ROOT>/coding_standards/coding-standards-report.json",
+  "semanticArtifactBytes": 64,
+  "toolOutputRoot": "<ROOT>",
+  "summaryMode": "none",
+  "noSummaryReason": "coding_standards is a PRESENCE_ONLY tool; no RTK summary required",
+  "admittedHarnessFingerprint": "sha256:zog2-6-fixture-fingerprint",
+  "admittedExecutionBoundary": "bead:bd-zog2.6/state:RequirementsAnalysis/action:exec"
+}
