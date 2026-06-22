@@ -163,9 +163,20 @@ export function registerConfiguredProjectTools(
     const callSchemaId = catalogEntry?.callSchemaId ?? ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS;
     const resultSchemaId = catalogEntry?.resultSchemaId ?? ToolSchemaId.EVIDENCE_HANDLE;
 
+    // pi-experiment-6q0y.5: forward config-provided promptSnippet/promptGuidelines to Pi's ToolDefinition.
+    // Read from configEntry (raw string[] for guidelines) so Pi receives the typed array.
+    const configSnippet = (definition as { promptSnippet?: string }).promptSnippet;
+    const configGuidelines = (definition as { promptGuidelines?: string[] }).promptGuidelines;
+    const promptSnippetForPi = configSnippet && configSnippet.trim() ? configSnippet : undefined;
+    const promptGuidelinesForPi = Array.isArray(configGuidelines) && configGuidelines.length > 0
+      ? configGuidelines
+      : undefined;
+
     pi.registerTool(wrapper({
       name: definition.name,
       description: projectToolDescription(definition),
+      ...(promptSnippetForPi !== undefined ? { promptSnippet: promptSnippetForPi } : {}),
+      ...(promptGuidelinesForPi !== undefined ? { promptGuidelines: promptGuidelinesForPi } : {}),
       parameters: definition.type === ProjectToolType.COMMAND
         ? Type.Object({
             [ProjectToolParameter.ARGUMENTS]: Type.Optional(Type.Any({

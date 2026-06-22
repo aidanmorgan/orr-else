@@ -962,6 +962,13 @@ export function buildToolSurfaceCatalog(
 
   // ── 7. PROJECT_TOOL, EXTENSION_TOOL, and OBSERVE_ONLY entries from config ──
   for (const tool of config.tools || []) {
+    // pi-experiment-6q0y.5: read config-level snippet/guidelines overrides
+    const configSnippet = (tool as { promptSnippet?: string }).promptSnippet;
+    const configGuidelinesArr = (tool as { promptGuidelines?: string[] }).promptGuidelines;
+    const configGuidelinesStr = Array.isArray(configGuidelinesArr) && configGuidelinesArr.length > 0
+      ? configGuidelinesArr.join('\n')
+      : undefined;
+
     if (tool.type === ProjectToolType.EXTENSION) {
       const isObserveOnly = !!(tool as { observeOnly?: boolean }).observeOnly;
       const extKind: ToolSurfaceKind = isObserveOnly ? 'OBSERVE_ONLY' : 'EXTENSION_TOOL';
@@ -969,6 +976,9 @@ export function buildToolSurfaceCatalog(
         tool.name, extKind, false, false,
         (tool as { description?: string }).description
       );
+      // Config-provided snippet/guidelines override the derived values (6q0y.5).
+      const effectiveSnippet = (configSnippet && configSnippet.trim()) ? configSnippet : extSurface.promptSnippet;
+      const effectiveGuidelines = configGuidelinesStr !== undefined ? configGuidelinesStr : extSurface.promptGuidelines;
       entries.push({
         name: tool.name,
         kind: extKind,
@@ -985,8 +995,8 @@ export function buildToolSurfaceCatalog(
         lifecycleRegistrationSite: 'EXTENSION_LOAD',
         owningPackage: 'harness.yaml',
         owningExtension: '',
-        promptSnippet: extSurface.promptSnippet,
-        promptGuidelines: extSurface.promptGuidelines,
+        promptSnippet: effectiveSnippet,
+        promptGuidelines: effectiveGuidelines,
         callSchemaId: isObserveOnly ? ToolSchemaId.NOT_CALLABLE : ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
         resultSchemaId: isObserveOnly ? ToolSchemaId.NOT_CALLABLE : ToolSchemaId.EVIDENCE_HANDLE,
         summarySchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
@@ -999,6 +1009,9 @@ export function buildToolSurfaceCatalog(
         tool.name, 'PROJECT_TOOL', false, false,
         (tool as { description?: string }).description
       );
+      // Config-provided snippet/guidelines override the derived values (6q0y.5).
+      const effectiveSnippet = (configSnippet && configSnippet.trim()) ? configSnippet : projectSurface.promptSnippet;
+      const effectiveGuidelines = configGuidelinesStr !== undefined ? configGuidelinesStr : projectSurface.promptGuidelines;
       entries.push({
         name: tool.name,
         kind: 'PROJECT_TOOL',
@@ -1015,8 +1028,8 @@ export function buildToolSurfaceCatalog(
         lifecycleRegistrationSite: 'CONFIG_DRIVEN',
         owningPackage: 'harness.yaml',
         owningExtension: '',
-        promptSnippet: projectSurface.promptSnippet,
-        promptGuidelines: projectSurface.promptGuidelines,
+        promptSnippet: effectiveSnippet,
+        promptGuidelines: effectiveGuidelines,
         callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
         resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
         summarySchemaId: ToolSchemaId.EVIDENCE_HANDLE,

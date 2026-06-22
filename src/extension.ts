@@ -3624,7 +3624,7 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
     const beadIdFromParamsForWrap = (params: Record<string, unknown> | undefined) => beadIdFromToolParams(params, session);
     const toolSpanAttrsForWrap = (toolName: string, params: unknown, beadId: string | undefined, externalPiTool?: boolean, toolInvocationId?: string) =>
       toolSpanAttributes(toolName, params, beadId, session, externalPiTool, toolInvocationId);
-    const wrapRuntimeTool = (tool: { name: string, description: string, parameters: unknown, execute(params: unknown, ctx?: unknown, signal?: AbortSignal): unknown | Promise<unknown> }) =>
+    const wrapRuntimeTool = (tool: { name: string, description: string, parameters: unknown, promptSnippet?: string, promptGuidelines?: string[], execute(params: unknown, ctx?: unknown, signal?: AbortSignal): unknown | Promise<unknown> }) =>
       wrapPluginTool(tool, runtimeObservability, wrapperPorts, session, beadIdFromParamsForWrap, toolSpanAttrsForWrap);
 
     if (!session.artifactPathsToolRegistered) {

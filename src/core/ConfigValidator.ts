@@ -2969,6 +2969,128 @@ export class ConfigValidator {
   }
 
   /**
+   * pi-experiment-6q0y.5: Fail-closed lint for tool promptSnippet and promptGuidelines.
+   *
+   * Rejects when a tool's promptSnippet or any promptGuidelines entry contains:
+   *   - {{...}} volatile template placeholders (must not appear in stable cache prefix)
+   *   - Bead-ID patterns (e.g. "abc-def.12") — runtime-specific identifiers
+   *   - Absolute cwd/worktree paths (/Users/, /worktrees/, /tmp/) — machine-specific
+   *   - ISO date literals (YYYY-MM-DD) — volatile date content
+   *   - Over-length text (>200 chars per field) — enforced at schema level but double-checked
+   *
+   * Modelled on validateToolPromptProfiles (volatile template rejection).
+   */
+  private validateToolPromptSnippets(config: HarnessConfig): void {
+    const tools = config.tools ?? [];
+    if (tools.length === 0) return;
+
+    // Volatile template placeholder — any {{word}} in snippet/guideline text.
+    const VOLATILE_PATTERN = /\{\{[^}]+\}\}/;
+    // Bead-ID pattern: lowercase alnum segments joined by hyphens WITH a required dot-number suffix.
+    // Requires the .N suffix to avoid matching ordinary hyphenated English words.
+    // Matches: "abc-def.12", "pi-experiment-6q0y.5", "ejv1.2"
+    const BEAD_ID_PATTERN = /\b[a-z][a-z0-9]*(-[a-z0-9]+)*\.[0-9]+\b/;
+    // Absolute paths under common machine-specific roots.
+    const ABSOLUTE_PATH_PATTERN = /\/(Users|worktrees|tmp|home|var|etc|opt)\//;
+    // ISO date literals.
+    const ISO_DATE_PATTERN = /\b\d{4}-\d{2}-\d{2}\b/;
+    const MAX_LENGTH = 200;
+
+    for (const tool of tools) {
+      const toolConfig = tool as { promptSnippet?: unknown; promptGuidelines?: unknown };
+      const snippetRaw = toolConfig.promptSnippet;
+      const guidelinesRaw = toolConfig.promptGuidelines;
+
+      if (snippetRaw !== undefined) {
+        if (typeof snippetRaw !== 'string') continue;
+        const snippet = snippetRaw as string;
+
+        if (snippet.length > MAX_LENGTH) {
+          throw new Error(
+            `Tool "${tool.name}" promptSnippet exceeds ${MAX_LENGTH} characters ` +
+            `(actual: ${snippet.length} chars). ` +
+            `Shorten the promptSnippet to at most ${MAX_LENGTH} characters.`
+          );
+        }
+        if (VOLATILE_PATTERN.test(snippet)) {
+          const match = snippet.match(VOLATILE_PATTERN)?.[0] ?? '';
+          throw new Error(
+            `Tool "${tool.name}" promptSnippet contains volatile template placeholder ${match}. ` +
+            `promptSnippet is placed in the stable cache prefix and must not contain runtime-specific templates. ` +
+            `Remove all {{...}} placeholders from promptSnippet.`
+          );
+        }
+        if (ABSOLUTE_PATH_PATTERN.test(snippet)) {
+          throw new Error(
+            `Tool "${tool.name}" promptSnippet contains an absolute machine-specific path. ` +
+            `promptSnippet must not contain cwd, worktree, or system paths (/Users/, /worktrees/, /tmp/, etc.). ` +
+            `Use relative or symbolic references instead.`
+          );
+        }
+        if (ISO_DATE_PATTERN.test(snippet)) {
+          throw new Error(
+            `Tool "${tool.name}" promptSnippet contains an ISO date literal. ` +
+            `promptSnippet is placed in the stable cache prefix and must not contain date-specific content. ` +
+            `Remove the date from promptSnippet.`
+          );
+        }
+        if (BEAD_ID_PATTERN.test(snippet)) {
+          throw new Error(
+            `Tool "${tool.name}" promptSnippet appears to contain a bead ID or volatile identifier. ` +
+            `promptSnippet must not contain bead IDs or run-specific identifiers. ` +
+            `Remove the bead ID from promptSnippet.`
+          );
+        }
+      }
+
+      if (guidelinesRaw !== undefined) {
+        if (!Array.isArray(guidelinesRaw)) continue;
+        for (let idx = 0; idx < guidelinesRaw.length; idx++) {
+          const entry = guidelinesRaw[idx];
+          if (typeof entry !== 'string') continue;
+
+          if (entry.length > MAX_LENGTH) {
+            throw new Error(
+              `Tool "${tool.name}" promptGuidelines[${idx}] exceeds ${MAX_LENGTH} characters ` +
+              `(actual: ${entry.length} chars). ` +
+              `Shorten each guideline to at most ${MAX_LENGTH} characters.`
+            );
+          }
+          if (VOLATILE_PATTERN.test(entry)) {
+            const match = entry.match(VOLATILE_PATTERN)?.[0] ?? '';
+            throw new Error(
+              `Tool "${tool.name}" promptGuidelines[${idx}] contains volatile template placeholder ${match}. ` +
+              `promptGuidelines are placed in the stable cache prefix and must not contain runtime-specific templates. ` +
+              `Remove all {{...}} placeholders from promptGuidelines.`
+            );
+          }
+          if (ABSOLUTE_PATH_PATTERN.test(entry)) {
+            throw new Error(
+              `Tool "${tool.name}" promptGuidelines[${idx}] contains an absolute machine-specific path. ` +
+              `promptGuidelines must not contain cwd, worktree, or system paths (/Users/, /worktrees/, /tmp/, etc.). ` +
+              `Use relative or symbolic references instead.`
+            );
+          }
+          if (ISO_DATE_PATTERN.test(entry)) {
+            throw new Error(
+              `Tool "${tool.name}" promptGuidelines[${idx}] contains an ISO date literal. ` +
+              `promptGuidelines are placed in the stable cache prefix and must not contain date-specific content. ` +
+              `Remove the date from promptGuidelines.`
+            );
+          }
+          if (BEAD_ID_PATTERN.test(entry)) {
+            throw new Error(
+              `Tool "${tool.name}" promptGuidelines[${idx}] appears to contain a bead ID or volatile identifier. ` +
+              `promptGuidelines must not contain bead IDs or run-specific identifiers. ` +
+              `Remove the bead ID from promptGuidelines.`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  /**
    * pi-experiment-6q0y.6: Reject configs with duplicate project tool names,
    * duplicate skill paths, or duplicate worker extension paths.
    *
@@ -3268,6 +3390,7 @@ export class ConfigValidator {
     // built — see the call site at the bottom of this method.
     this.validateNoDuplicateStableArrays(config);
     this.validateToolPromptProfiles(config);
+    this.validateToolPromptSnippets(config);
     this.validateStateContextPolicies(config);
     this.validateNoLegacySameContextMode(config);
     lintActiveToolSets(config);
