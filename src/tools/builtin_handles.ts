@@ -57,8 +57,9 @@ export interface BuiltInExecutionIdentity {
 export function resolveBuiltInExecutionIdentity(): BuiltInExecutionIdentity {
   const projectRoot = process.env[EnvVars.PROJECT_ROOT] || process.cwd();
   const toolOutputRoot = path.resolve(projectRoot, '.pi', 'tool-output');
-  // PI_HARNESS_FINGERPRINT is not in the EnvVars const (injected by the harness build pipeline).
-  const admittedHarnessFingerprint = process.env['PI_HARNESS_FINGERPRINT'] || 'unknown';
+  // pi-experiment-1elr.6: HARNESS_FINGERPRINT is now canonical in EnvVars.
+  // 'unknown' is the fallback ONLY for the genuine pre-admission / no-coordinator case.
+  const admittedHarnessFingerprint = process.env[EnvVars.HARNESS_FINGERPRINT] || 'unknown';
   const beadId = process.env[EnvVars.BEAD_ID] || 'unknown';
   const stateId = process.env[EnvVars.STATE_ID] || 'unknown';
   const actionId = process.env[EnvVars.ACTION_ID] || 'unknown';
