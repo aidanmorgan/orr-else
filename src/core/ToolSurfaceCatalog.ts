@@ -72,7 +72,7 @@ import type { ProjectToolConfig } from './domain/StateModels.js';
 import { PiLifecycleState } from './PiLifecycleStateMachine.js';
 import { ToolSchemaId } from './SchemaRegistry.js';
 import { TOKEN_ESTIMATE_DIVISOR } from './BootstrapDigest.js';
-import { normalizeExtensionToolSemantics, type ExtensionToolSemantics } from './vocabulary.js';
+import { normalizeExtensionToolSemantics, ExtensionToolSemantics } from './vocabulary.js';
 
 // ---------------------------------------------------------------------------
 // Lifecycle registration site
@@ -386,15 +386,19 @@ export class ToolSurfaceCatalog {
 
   /**
    * zog2.10: Returns native Pi extension tool names that are gate-satisfying
-   * (semantics='gateSatisfying', i.e. EXTENSION_TOOL kind — non-observeOnly).
+   * (extensionSemantics==='gateSatisfying').
    *
    * These tools must emit a canonical ToolEvidenceHandle on the TOOL_RESULT path.
    * Distinct from OBSERVE_ONLY tools (which keep the raw-summary behaviour).
+   *
+   * Filtering on extensionSemantics (not kind) ensures that a tool with an explicit
+   * semantics:'observeOnly' declaration is never treated as gate-satisfying, even if
+   * kind disagrees (e.g. observeOnly:false + semantics:'observeOnly' config error).
    */
   getGateSatisfyingNativeExtensionToolNames(): ReadonlySet<string> {
     return new Set(
       this._entries
-        .filter(e => e.kind === 'EXTENSION_TOOL')
+        .filter(e => e.extensionSemantics === ExtensionToolSemantics.GATE_SATISFYING)
         .map(e => e.name)
     );
   }

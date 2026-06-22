@@ -15,6 +15,14 @@
  * Additionally:
  *   (j) verifier gate consumes ONLY canonical handles: raw Pi summary with no evidenceHandle → EVIDENCE_HANDLE_INVALID.
  *   (k) valid canonical handle from PASSED gate-satisfying tool → VerifierGate passes.
+ *
+ * Review finding additions (adversarial review, round 2):
+ *   (l) E2E: registerPiToolObservers TOOL_RESULT handler — gate-satisfying tool gets evidenceHandle,
+ *       observeOnly tool does NOT; goes RED when gateSatisfyingNativeTools is empty.
+ *   (m) StartupLint: checkGateSatisfyingNativeToolContracts rejects a gate-satisfying tool in
+ *       requiredTools whose schema id is not registered in the schema registry.
+ *   (n) getGateSatisfyingNativeExtensionToolNames semantics/flag disagreement: a tool with
+ *       observeOnly:false but explicit semantics:'observeOnly' is NOT returned as gate-satisfying.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -64,6 +72,22 @@ import { ProjectToolType } from '../src/constants/domain.js';
 import type { DomainEvent } from '../src/core/EventStoreTypes.js';
 import type { HarnessConfig } from '../src/core/ConfigLoader.js';
 import type { BeadId, StateId, ActionId } from '../src/types/index.js';
+
+// (l) E2E: registerPiToolObservers TOOL_RESULT handler
+import {
+  registerPiToolObservers,
+  type PiToolObserverSession,
+  type PiToolObserverCallbacks,
+} from '../src/extension/PiObservers.js';
+import { ToolCallPathFactory } from '../src/core/ToolCallPathFactory.js';
+import { PiEventName } from '../src/constants/infra.js';
+
+// (m) StartupLint: checkGateSatisfyingNativeToolContracts
+import {
+  runStartupLint,
+  type StartupLintArgs,
+} from '../src/core/StartupLint.js';
+import { SchemaRegistry } from '../src/core/SchemaRegistry.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -669,5 +693,406 @@ describe('NativeExtensionHandleAssembler', () => {
     expect(handle.failureCategory).toBe('TRANSPORT');
     expect(handle.semanticArtifactPath).toBeUndefined();
     expect(handle.noSummaryReason).toBe('test rejection');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (l) E2E: registerPiToolObservers TOOL_RESULT handler
+//
+// Drives the real registerPiToolObservers() path with minimal fakes.
+// Proves:
+//   - gate-satisfying tool in gateSatisfyingNativeTools → evidenceHandle attached on recorded event.
+//   - observeOnly tool NOT in gateSatisfyingNativeTools → no evidenceHandle.
+//   - When gateSatisfyingNativeTools is EMPTY (simulates removal of extension.ts:3556 population),
+//     the gate-satisfying tool loses its handle → test goes RED on the EMPTY variant.
+// ---------------------------------------------------------------------------
+
+function makeFakePi() {
+  const callbacks: Record<string, (event: unknown) => Promise<unknown>> = {};
+  return {
+    callbacks,
+    pi: {
+      on: (name: string, cb: (event: unknown) => Promise<unknown>) => {
+        callbacks[name] = cb;
+      },
+    } as any,
+  };
+}
+
+function makeFakeEventStore() {
+  const recorded: Array<{ type: string; data: Record<string, unknown> }> = [];
+  return {
+    recorded,
+    record: async (type: string, data: Record<string, unknown>) => {
+      recorded.push({ type, data });
+    },
+  };
+}
+
+function makeFakeObservability() {
+  return {
+    recordToolInvocation: () => {},
+    startSpan: () => undefined,
+    endSpan: () => {},
+  } as any;
+}
+
+function makeFakeFileMutationPolicy() {
+  return {
+    apply: async () => null,
+  } as any;
+}
+
+function makeFakeConfigLoader() {
+  return {
+    load: async () => ({ settings: {}, states: {}, tools: [] }),
+  } as any;
+}
+
+function makeFakeLogger() {
+  return { info: () => {}, warn: () => {}, debug: () => {} } as any;
+}
+
+/**
+ * Minimal session for registerPiToolObservers.
+ * observedPiTools: tools the harness is observing (must contain the tool for TOOL_RESULT to process it).
+ * gateSatisfyingNativeTools: tools that should emit a canonical evidenceHandle.
+ */
+function makeSession(observedPiTools: Set<string>, gateSatisfyingNativeTools: Set<string>): PiToolObserverSession {
+  return {
+    piToolObservability: null,
+    observedPiTools,
+    blockedObservedPiToolCallIds: new Set(),
+    observedPiToolSpans: new Map(),
+    observedPiToolInvocationIds: new Map(),
+    gateSatisfyingNativeTools,
+    observedPiToolMutationRecords: new Map(),
+    piToolObserverRegistered: false,
+    activeRun: null,
+  };
+}
+
+/**
+ * Minimal callbacks for registerPiToolObservers.
+ * All policy checks pass (no rejection) so TOOL_RESULT processing is reached.
+ */
+function makeCallbacks(): PiToolObserverCallbacks {
+  return {
+    beadIdFromToolParams: () => 'bd-e2e',
+    toolSpanAttributes: () => ({}),
+    terminalFailureLimitRejection: async () => null,
+    checkToolValidationRules: async () => null,
+    getObservability: () => makeFakeObservability(),
+    isWorkerMode: () => true,
+    commandInvokesToolName: () => false,
+    commandMatchesPattern: () => false,
+    resolvePiToolCallSchemaId: () => 'harness.pi.toolCall.native' as any,
+  };
+}
+
+/** Build a fake CustomToolResultEvent (non-error). */
+function makeToolResultEvent(toolName: string, toolCallId: string): unknown {
+  return {
+    type: 'tool_result',
+    toolName,
+    toolCallId,
+    input: { beadId: 'bd-e2e' },
+    content: [{ type: 'text', text: 'result output' }],
+    isError: false,
+    details: undefined,
+  };
+}
+
+describe('(l) registerPiToolObservers TOOL_RESULT handler — evidenceHandle wiring', () => {
+  it('gate-satisfying tool gets canonical evidenceHandle on TOOL_INVOCATION_SUCCEEDED event', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-10-l1-'));
+    const origProjectRoot = process.env['PROJECT_ROOT'];
+    try {
+      process.env['PROJECT_ROOT'] = tmpDir;
+      process.env['BEAD_ID'] = 'bd-e2e';
+      process.env['STATE_ID'] = 'Implementing';
+      process.env['ACTION_ID'] = 'code';
+
+      const eventStore = makeFakeEventStore();
+      const { pi, callbacks: piCallbacks } = makeFakePi();
+      const session = makeSession(
+        new Set(['native_search']),
+        new Set(['native_search']), // gate-satisfying
+      );
+
+      const services = {
+        projectRoot: tmpDir,
+        eventStore,
+        fileMutationPolicy: makeFakeFileMutationPolicy(),
+        configLoader: makeFakeConfigLoader(),
+        toolCallPathFactory: new ToolCallPathFactory(),
+        logger: makeFakeLogger(),
+        observability: makeFakeObservability(),
+      } as any;
+
+      registerPiToolObservers(pi, services, session, makeCallbacks());
+
+      // Fire TOOL_RESULT for the gate-satisfying tool.
+      await piCallbacks[PiEventName.TOOL_RESULT]?.(makeToolResultEvent('native_search', 'tc-l1'));
+
+      const evt = eventStore.recorded.find(e => e.type === DomainEventName.TOOL_INVOCATION_SUCCEEDED);
+      expect(evt).toBeDefined();
+      expect(evt!.data['evidenceHandle']).toBeDefined();
+      const handle = evt!.data['evidenceHandle'] as Record<string, unknown>;
+      expect(handle['runStatus']).toBe('PASSED');
+      expect(handle['toolName']).toBe('native_search');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      if (origProjectRoot !== undefined) process.env['PROJECT_ROOT'] = origProjectRoot;
+      else delete process.env['PROJECT_ROOT'];
+      delete process.env['BEAD_ID'];
+      delete process.env['STATE_ID'];
+      delete process.env['ACTION_ID'];
+    }
+  });
+
+  it('observeOnly tool (not in gateSatisfyingNativeTools) gets NO evidenceHandle', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-10-l2-'));
+    const origProjectRoot = process.env['PROJECT_ROOT'];
+    try {
+      process.env['PROJECT_ROOT'] = tmpDir;
+
+      const eventStore = makeFakeEventStore();
+      const { pi, callbacks: piCallbacks } = makeFakePi();
+      // watch_tool is observed but NOT gate-satisfying.
+      const session = makeSession(
+        new Set(['native_search', 'watch_tool']),
+        new Set(['native_search']), // only native_search is gate-satisfying
+      );
+
+      const services = {
+        projectRoot: tmpDir,
+        eventStore,
+        fileMutationPolicy: makeFakeFileMutationPolicy(),
+        configLoader: makeFakeConfigLoader(),
+        toolCallPathFactory: new ToolCallPathFactory(),
+        logger: makeFakeLogger(),
+        observability: makeFakeObservability(),
+      } as any;
+
+      registerPiToolObservers(pi, services, session, makeCallbacks());
+
+      // Fire TOOL_RESULT for the observeOnly tool.
+      await piCallbacks[PiEventName.TOOL_RESULT]?.(makeToolResultEvent('watch_tool', 'tc-l2'));
+
+      const evt = eventStore.recorded.find(e =>
+        e.type === DomainEventName.TOOL_INVOCATION_SUCCEEDED ||
+        e.type === DomainEventName.TOOL_INVOCATION_FAILED
+      );
+      expect(evt).toBeDefined();
+      // observeOnly path: NO evidenceHandle.
+      expect(evt!.data['evidenceHandle']).toBeUndefined();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      if (origProjectRoot !== undefined) process.env['PROJECT_ROOT'] = origProjectRoot;
+      else delete process.env['PROJECT_ROOT'];
+    }
+  });
+
+  it('gate-satisfying tool with EMPTY gateSatisfyingNativeTools → NO evidenceHandle (proves extension.ts:3556 matters)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-10-l3-'));
+    const origProjectRoot = process.env['PROJECT_ROOT'];
+    try {
+      process.env['PROJECT_ROOT'] = tmpDir;
+
+      const eventStore = makeFakeEventStore();
+      const { pi, callbacks: piCallbacks } = makeFakePi();
+      // gateSatisfyingNativeTools is EMPTY — simulates removal of extension.ts:3556 population.
+      const session = makeSession(
+        new Set(['native_search']),
+        new Set(), // intentionally empty
+      );
+
+      const services = {
+        projectRoot: tmpDir,
+        eventStore,
+        fileMutationPolicy: makeFakeFileMutationPolicy(),
+        configLoader: makeFakeConfigLoader(),
+        toolCallPathFactory: new ToolCallPathFactory(),
+        logger: makeFakeLogger(),
+        observability: makeFakeObservability(),
+      } as any;
+
+      registerPiToolObservers(pi, services, session, makeCallbacks());
+
+      await piCallbacks[PiEventName.TOOL_RESULT]?.(makeToolResultEvent('native_search', 'tc-l3'));
+
+      const evt = eventStore.recorded.find(e =>
+        e.type === DomainEventName.TOOL_INVOCATION_SUCCEEDED ||
+        e.type === DomainEventName.TOOL_INVOCATION_FAILED
+      );
+      expect(evt).toBeDefined();
+      // With empty gateSatisfyingNativeTools the tool falls through to the observeOnly path.
+      // The event MUST have no evidenceHandle (this test goes RED if the isGateSatisfying
+      // branch is removed from PiObservers and ALL tools get a handle unconditionally).
+      expect(evt!.data['evidenceHandle']).toBeUndefined();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      if (origProjectRoot !== undefined) process.env['PROJECT_ROOT'] = origProjectRoot;
+      else delete process.env['PROJECT_ROOT'];
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (m) StartupLint: checkGateSatisfyingNativeToolContracts rejects when schema not registered
+//
+// Exercises the DEFAULT checkGateSatisfyingNativeToolContracts implementation (not injected)
+// with a real catalog containing a gate-satisfying tool in requiredTools and a fresh empty
+// SchemaRegistry.  The check calls schemaRegistry.getValidator(schemaId) which throws when
+// the schema is not registered — proving the contract enforcement can actually fail.
+// ---------------------------------------------------------------------------
+
+describe('(m) StartupLint checkGateSatisfyingNativeToolContracts rejects unregistered schema', () => {
+  it('blocks with GATE_SATISFYING_NATIVE_TOOL_CONTRACTS when schema id is not in registry', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-10-m-'));
+    try {
+      const config = makeConfig([extensionTool('native_search')]);
+      // Add native_search to requiredTools in a state so the check triggers.
+      (config as any).states = {
+        Implementing: {
+          requiredTools: [{ name: 'native_search' }],
+          actions: [],
+        },
+      };
+
+      const catalog = buildToolSurfaceCatalog(config, [], []);
+      // Confirm native_search is gate-satisfying in the catalog.
+      expect(catalog.getGateSatisfyingNativeExtensionToolNames().has('native_search')).toBe(true);
+
+      // Fresh empty SchemaRegistry — NATIVE schema id is NOT registered.
+      const emptyRegistry = new SchemaRegistry();
+
+      const fakeEventStore = {
+        record: async () => {},
+      };
+
+      const args: StartupLintArgs = {
+        startupConfig: config,
+        catalog,
+        schemaRegistry: emptyRegistry,
+        knownSchemaInventory: new Set<string>(),
+        verifierRegistry: { has: () => true },
+        configPath: '/fake/harness.yaml',
+        projectRoot: tmpDir,
+        eventStore: fakeEventStore as any,
+        checks: {
+          // Override all other checks to pass; leave checkGateSatisfyingNativeToolContracts
+          // as the DEFAULT implementation so it exercises the real schema-registry lookup.
+          checkCatalogValid: () => {},
+          checkSchemaRegistryValid: () => {},
+          checkToolSchemaContractsValid: () => {},
+          checkPromptSurfaceValid: () => {},
+          checkRequiredToolVerifiers: () => {},
+          checkStartupProbeAdmission: async () => {},
+        },
+      };
+
+      const report = await runStartupLint(args);
+
+      expect(report.ok).toBe(false);
+      const blocker = report.blockers.find(b => b.ruleCode === 'GATE_SATISFYING_NATIVE_TOOL_CONTRACTS');
+      expect(blocker).toBeDefined();
+      expect(blocker!.message).toContain('native_search');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('passes checkGateSatisfyingNativeToolContracts when gate-satisfying tool schema IS registered', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-10-m2-'));
+    try {
+      const config = makeConfig([extensionTool('native_search')]);
+      (config as any).states = {
+        Implementing: {
+          requiredTools: [{ name: 'native_search' }],
+          actions: [],
+        },
+      };
+
+      const catalog = buildToolSurfaceCatalog(config, [], []);
+
+      // Registry that has the NATIVE schema registered.
+      const registry = new SchemaRegistry();
+      registry.register({
+        id: 'harness.pi.toolCall.native',
+        version: '1.0.0',
+        owner: 'test',
+        replayPolicy: 'BEST_EFFORT',
+        compatibilityPolicy: 'FULL_COMPATIBLE',
+        unknownPropertyPolicy: { kind: 'named_extension_map', valueSchemaId: 'harness.pi.toolCall.native', replayImpact: 'BEST_EFFORT' },
+        jsonSchema: { $schema: 'http://json-schema.org/draft-07/schema#', type: 'object', additionalProperties: true },
+        positiveFixtures: [{ label: 'empty', value: {} }],
+        negativeFixtures: [{ label: 'non-object', value: null }],
+      });
+
+      const fakeEventStore = { record: async () => {} };
+
+      const args: StartupLintArgs = {
+        startupConfig: config,
+        catalog,
+        schemaRegistry: registry,
+        knownSchemaInventory: new Set<string>(),
+        verifierRegistry: { has: () => true },
+        configPath: '/fake/harness.yaml',
+        projectRoot: tmpDir,
+        eventStore: fakeEventStore as any,
+        checks: {
+          checkCatalogValid: () => {},
+          checkSchemaRegistryValid: () => {},
+          checkToolSchemaContractsValid: () => {},
+          checkPromptSurfaceValid: () => {},
+          checkRequiredToolVerifiers: () => {},
+          checkStartupProbeAdmission: async () => {},
+        },
+      };
+
+      const report = await runStartupLint(args);
+      const blocker = report.blockers.find(b => b.ruleCode === 'GATE_SATISFYING_NATIVE_TOOL_CONTRACTS');
+      expect(blocker).toBeUndefined();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (n) getGateSatisfyingNativeExtensionToolNames: semantics/flag disagreement
+//
+// A tool with observeOnly:false but explicit semantics:'observeOnly' must NOT be
+// returned by getGateSatisfyingNativeExtensionToolNames() — the explicit semantics
+// field wins over the flag (normalizeExtensionToolSemantics contract).
+// ---------------------------------------------------------------------------
+
+describe('(n) getGateSatisfyingNativeExtensionToolNames filters on extensionSemantics, not kind alone', () => {
+  it('tool with observeOnly:false and explicit semantics:observeOnly is NOT gate-satisfying', () => {
+    const config = makeConfig([
+      // observeOnly:false (default) BUT semantics explicitly set to 'observeOnly'
+      extensionTool('confusing_tool', { observeOnly: false, semantics: ExtensionToolSemantics.OBSERVE_ONLY }),
+      extensionTool('normal_gate', {}), // genuinely gate-satisfying
+    ]);
+    const catalog = buildToolSurfaceCatalog(config, [], []);
+
+    const gateNames = catalog.getGateSatisfyingNativeExtensionToolNames();
+    // The explicitly-observeOnly tool must NOT be treated as gate-satisfying.
+    expect(gateNames.has('confusing_tool')).toBe(false);
+    // The normal gate-satisfying tool must be included.
+    expect(gateNames.has('normal_gate')).toBe(true);
+  });
+
+  it('tool with observeOnly:true and explicit semantics:gateSatisfying IS gate-satisfying', () => {
+    // Explicit semantics wins over the observeOnly flag (normalizeExtensionToolSemantics contract).
+    const config = makeConfig([
+      extensionTool('override_tool', { observeOnly: true, semantics: ExtensionToolSemantics.GATE_SATISFYING }),
+    ]);
+    const catalog = buildToolSurfaceCatalog(config, [], []);
+
+    const gateNames = catalog.getGateSatisfyingNativeExtensionToolNames();
+    expect(gateNames.has('override_tool')).toBe(true);
   });
 });
