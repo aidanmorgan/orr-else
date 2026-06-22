@@ -60,6 +60,11 @@ import {
   ROUTE_EVENT_EMITTED_SCHEMA_VERSION,
   ROUTE_EVENT_EMITTED_JSON_SCHEMA,
 } from './RouteEventContract.js';
+import {
+  ARTIFACT_MANIFEST_JSON_SCHEMA,
+  ARTIFACT_MANIFEST_SCHEMA_ID,
+  ARTIFACT_MANIFEST_SCHEMA_VERSION,
+} from './ArtifactManifest.js';
 
 const Ajv = AjvModule.default ?? AjvModule;
 const addFormats = addFormatsModule.default ?? addFormatsModule;
@@ -1240,6 +1245,145 @@ schemaRegistry.register(toolPayloadAccountingSchema);
 })();
 
 // ---------------------------------------------------------------------------
+// pi-experiment-dsm2.4: harness.artifact.manifest — semantic artifact sidecar
+//
+// Registered here (same module as the other seed schemas) so the singleton
+// registry is fully seeded when SchemaRegistry.ts is imported.
+// The schema object and constants are defined in ArtifactManifest.ts (the
+// canonical owner); registration is handled here to avoid circular imports
+// (ArtifactManifest.ts → SchemaRegistry.ts → ArtifactManifest.ts).
+// ---------------------------------------------------------------------------
+
+(function registerArtifactManifestSchema(): void {
+  if (schemaRegistry.has(ARTIFACT_MANIFEST_SCHEMA_ID)) return;
+
+  const artifactManifestSchema: SchemaRegistryEntry = {
+    id: ARTIFACT_MANIFEST_SCHEMA_ID,
+    version: '1.0.0',
+    owner: 'src/core/ArtifactManifest.ts',
+    replayPolicy: 'CRITICAL',
+    compatibilityPolicy: 'ADDITIVE_ONLY',
+    jsonSchema: ARTIFACT_MANIFEST_JSON_SCHEMA as unknown as Record<string, unknown>,
+    positiveFixtures: [
+      {
+        label: 'minimal valid semantic artifact manifest',
+        value: {
+          schemaVersion: ARTIFACT_MANIFEST_SCHEMA_VERSION,
+          artifactId: 'planContract',
+          producingTool: 'plan_contract',
+          producingAction: 'verify',
+          runId: 'run-abc123',
+          beadId: 'bead-001',
+          stateId: 'Planning',
+          actionId: 'formulate-plan',
+          semanticType: 'planContract',
+          contentSchemaId: 'cerdiwen.artifact.planContract',
+          contentSchemaVersion: '1.0.0',
+          path: '/project/.pi/artifacts/plan.json',
+          byteCount: 4096,
+          sha256: 'abc123def456abcd',
+          retentionClass: 'semantic',
+          replayCritical: true,
+          verifierConsumptionPolicy: 'required'
+        }
+      },
+      {
+        label: 'transport artifact manifest (advisory policy, with optional toolInvocationId)',
+        value: {
+          schemaVersion: ARTIFACT_MANIFEST_SCHEMA_VERSION,
+          artifactId: 'contextSummary',
+          producingTool: 'context_compactor',
+          producingAction: 'compact',
+          toolInvocationId: 'inv-001',
+          runId: 'run-abc123',
+          beadId: 'bead-001',
+          stateId: 'Planning',
+          actionId: 'compact-action',
+          semanticType: 'contextCompactionSummary',
+          contentSchemaId: 'cerdiwen.artifact.contextSummary',
+          contentSchemaVersion: '1.0.0',
+          path: '/project/.pi/artifacts/context-summary.json',
+          byteCount: 512,
+          sha256: 'fedcba9876543210',
+          retentionClass: 'transport',
+          replayCritical: false,
+          verifierConsumptionPolicy: 'advisory'
+        }
+      }
+    ],
+    negativeFixtures: [
+      {
+        label: 'missing required field contentSchemaId (old shape rejected — no backcompat)',
+        value: {
+          schemaVersion: ARTIFACT_MANIFEST_SCHEMA_VERSION,
+          artifactId: 'planContract',
+          producingTool: 'plan_contract',
+          producingAction: 'verify',
+          runId: 'run-abc123',
+          beadId: 'bead-001',
+          stateId: 'Planning',
+          actionId: 'formulate-plan',
+          semanticType: 'planContract',
+          // contentSchemaId intentionally absent — proves old shapes without this field are rejected
+          contentSchemaVersion: '1.0.0',
+          path: '/project/.pi/artifacts/plan.json',
+          byteCount: 4096,
+          sha256: 'abc123def456abcd',
+          retentionClass: 'semantic',
+          replayCritical: true,
+          verifierConsumptionPolicy: 'required'
+        }
+      },
+      {
+        label: 'unknown retentionClass value',
+        value: {
+          schemaVersion: ARTIFACT_MANIFEST_SCHEMA_VERSION,
+          artifactId: 'planContract',
+          producingTool: 'plan_contract',
+          producingAction: 'verify',
+          runId: 'run-abc123',
+          beadId: 'bead-001',
+          stateId: 'Planning',
+          actionId: 'formulate-plan',
+          semanticType: 'planContract',
+          contentSchemaId: 'cerdiwen.artifact.planContract',
+          contentSchemaVersion: '1.0.0',
+          path: '/project/.pi/artifacts/plan.json',
+          byteCount: 4096,
+          sha256: 'abc123def456abcd',
+          retentionClass: 'permanent',
+          replayCritical: true,
+          verifierConsumptionPolicy: 'required'
+        }
+      },
+      {
+        label: 'OLD manifest shape — missing schemaVersion (rejected, no backcompat)',
+        value: {
+          artifactId: 'planContract',
+          producingTool: 'plan_contract',
+          producingAction: 'verify',
+          runId: 'run-abc123',
+          beadId: 'bead-001',
+          stateId: 'Planning',
+          actionId: 'formulate-plan',
+          semanticType: 'planContract',
+          contentSchemaId: 'cerdiwen.artifact.planContract',
+          contentSchemaVersion: '1.0.0',
+          path: '/project/.pi/artifacts/plan.json',
+          byteCount: 4096,
+          sha256: 'abc123def456abcd',
+          retentionClass: 'semantic',
+          replayCritical: true,
+          verifierConsumptionPolicy: 'required'
+        }
+      }
+    ]
+  };
+
+  schemaRegistry.register(artifactManifestSchema);
+})();
+
+// ---------------------------------------------------------------------------
 // Convenience re-exports for the seeded schema ids
 // ---------------------------------------------------------------------------
 
@@ -1258,6 +1402,8 @@ export const SchemaId = {
   TOOL_PAYLOAD:      'harness.accounting.toolPayload',
   /** pi-experiment-6k8e: v2 route-event boundary contract. */
   ROUTE_EVENT_EMITTED: ROUTE_EVENT_EMITTED_SCHEMA_ID,
+  /** pi-experiment-dsm2.4: semantic artifact manifest sidecar contract. */
+  ARTIFACT_MANIFEST: 'harness.artifact.manifest',
 } as const;
 
 export type SchemaId = typeof SchemaId[keyof typeof SchemaId];
@@ -1352,6 +1498,7 @@ export const REQUIRED_BOUNDARY_IDS: ReadonlySet<string> = new Set<string>([
   SchemaId.MODEL_TURN_USAGE,
   SchemaId.TOOL_PAYLOAD,
   SchemaId.ROUTE_EVENT_EMITTED,
+  SchemaId.ARTIFACT_MANIFEST,
 ]);
 
 // ---------------------------------------------------------------------------

@@ -12,6 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { RetentionAreaSummary } from './RetentionTypes.js';
 import { resolveExemptSegments, isExemptCurrentTransition, hasExceededAge } from './ToolOutputRetentionPolicy.js';
+import { loadValidatedManifest } from '../ArtifactManifest.js';
 
 export type { LogFn };
 
@@ -191,6 +192,18 @@ export function scanArea(
       continue;
     }
 
+    // dsm2.4: manifest protection — a file whose manifest sidecar marks it
+    // replayCritical:true + retentionClass:'semantic' CANNOT be reclaimed unless
+    // the manifest itself is invalid/absent (meaning a current-schema replacement
+    // has already overwritten it, making the old manifest stale/gone).
+    // The protection is: valid replayCritical semantic manifest → skip entry.
+    // When the replacement is committed, the old manifest is replaced/invalidated,
+    // causing loadValidatedManifest to fail → the old artifact can then be reclaimed.
+    if (isProtectedByManifest(entryPath, log)) {
+      log('debug', 'Skipping retention reclaim: entry is protected by a valid replay-critical semantic manifest', { entryPath });
+      continue;
+    }
+
     // Measure bytes before removal so we can report reclaimed space.
     const bytes = calcSizeBytes(entryPath);
 
@@ -204,6 +217,29 @@ export function scanArea(
   }
 
   return summary;
+}
+
+/**
+ * Return true if `entryPath` has a valid `.manifest.json` sidecar that marks
+ * it as replayCritical:true + retentionClass:'semantic' (dsm2.4 protection).
+ *
+ * Fail-safe: any read/parse error → returns false (do NOT protect on error, to
+ * avoid leaving stale files around forever when the manifest file is corrupted).
+ * The intent is: an INTENTIONALLY committed valid manifest = protection.
+ * A missing or invalid manifest = no protection.
+ */
+function isProtectedByManifest(entryPath: string, log: LogFn): boolean {
+  const manifestPath = `${entryPath}.manifest.json`;
+  if (!fs.existsSync(manifestPath)) return false;
+
+  try {
+    const result = loadValidatedManifest(entryPath);
+    if (!result.valid) return false;
+    return result.manifest.replayCritical === true && result.manifest.retentionClass === 'semantic';
+  } catch {
+    log('debug', 'Failed to check manifest protection for retention entry', { entryPath });
+    return false;
+  }
 }
 
 /**

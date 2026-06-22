@@ -20,6 +20,7 @@
  */
 
 import * as path from 'path';
+import * as fs from 'node:fs';
 import type { ArtifactPaths } from './ArtifactPaths.js';
 import { ArtifactQueryDefaults, EnvVars, OperationalArtifactPath } from '../constants/infra.js';
 import { projections as globalProjections, type ProjectionDef } from '../contract.js';
@@ -28,6 +29,7 @@ import { nodePathScopeService, type PathScopeService } from './PathScopeService.
 import { nodeFileSystemPort, type FileSystemPort } from './FileSystemPort.js';
 import { nodeArtifactReader, type ArtifactReader } from './ArtifactReader.js';
 import type { RegistryPort } from './ContractRegistrySet.js';
+import { loadValidatedManifest } from './ArtifactManifest.js';
 
 /**
  * Build the list of allowed roots for an explicit artifactPath:
@@ -662,6 +664,23 @@ export class ArtifactQuery {
         false,
         resolvedId
       );
+    }
+
+    // 2b. dsm2.4: manifest gate — if a manifest sidecar exists, validate it before serving content.
+    // This is generic: any artifact with a .manifest.json sidecar is validated through it.
+    // A present-but-invalid manifest causes a structured rejection (fail-closed).
+    const manifestPath = `${resolvedPath}.manifest.json`;
+    if (fs.existsSync(manifestPath)) {
+      const manifestResult = loadValidatedManifest(resolvedPath);
+      if (!manifestResult.valid) {
+        const diagnosticKinds = manifestResult.diagnostics.map(d => d.kind).join(', ');
+        return this.rejection(
+          `Artifact "${resolvedId}" has an invalid manifest sidecar [${diagnosticKinds}]: ${manifestResult.errors.join('; ')}`,
+          resolvedPath,
+          true,
+          resolvedId
+        );
+      }
     }
 
     // 3. Parse artifact JSON
