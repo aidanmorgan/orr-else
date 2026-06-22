@@ -90,6 +90,8 @@ export class ConfigParser {
         name,
         description,
         usageNotes,
+        promptSnippet,
+        promptGuidelines,
         failureLimit,
         optional,
         validationRules,
@@ -129,6 +131,8 @@ export class ConfigParser {
       // Apply remaining per-tool fields (only if defined)
       if (description !== undefined) expanded['description'] = description;
       if (usageNotes !== undefined) expanded['usageNotes'] = usageNotes;
+      if (promptSnippet !== undefined) expanded['promptSnippet'] = promptSnippet;
+      if (promptGuidelines !== undefined) expanded['promptGuidelines'] = promptGuidelines;
       if (failureLimit !== undefined) expanded['failureLimit'] = failureLimit;
       if (optional !== undefined) expanded['optional'] = optional;
       if (validationRules !== undefined) expanded['validationRules'] = validationRules;

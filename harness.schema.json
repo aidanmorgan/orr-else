@@ -937,6 +937,19 @@
                   "type": "string"
                 }
               },
+              "promptSnippet": {
+                "type": "string",
+                "description": "pi-experiment-6q0y.5: Optional compact one-line prompt snippet. Overrides the derived promptSnippet for this tool. Max 200 characters. Must be volatile-free (no {{...}}, no absolute paths, no bead IDs, no ISO dates).",
+                "maxLength": 200
+              },
+              "promptGuidelines": {
+                "type": "array",
+                "description": "pi-experiment-6q0y.5: Optional prompt guidelines for this tool. Each entry must name the tool explicitly. Max 200 characters per entry. Must be volatile-free.",
+                "items": {
+                  "type": "string",
+                  "maxLength": 200
+                }
+              },
               "failureLimit": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1132,6 +1145,19 @@
                   "type": "string"
                 }
               },
+              "promptSnippet": {
+                "type": "string",
+                "description": "pi-experiment-6q0y.5: Optional compact one-line prompt snippet. Overrides the derived promptSnippet for this tool. Max 200 characters. Must be volatile-free (no {{...}}, no absolute paths, no bead IDs, no ISO dates).",
+                "maxLength": 200
+              },
+              "promptGuidelines": {
+                "type": "array",
+                "description": "pi-experiment-6q0y.5: Optional prompt guidelines for this tool. Each entry must name the tool explicitly. Max 200 characters per entry. Must be volatile-free.",
+                "items": {
+                  "type": "string",
+                  "maxLength": 200
+                }
+              },
               "failureLimit": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1314,6 +1340,19 @@
                   "type": "string"
                 }
               },
+              "promptSnippet": {
+                "type": "string",
+                "description": "pi-experiment-6q0y.5: Optional compact one-line prompt snippet. Overrides the derived promptSnippet for this tool. Max 200 characters. Must be volatile-free (no {{...}}, no absolute paths, no bead IDs, no ISO dates).",
+                "maxLength": 200
+              },
+              "promptGuidelines": {
+                "type": "array",
+                "description": "pi-experiment-6q0y.5: Optional prompt guidelines for this tool. Each entry must name the tool explicitly. Max 200 characters per entry. Must be volatile-free.",
+                "items": {
+                  "type": "string",
+                  "maxLength": 200
+                }
+              },
               "failureLimit": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1408,6 +1447,19 @@
                 "type": "array",
                 "items": {
                   "type": "string"
+                }
+              },
+              "promptSnippet": {
+                "type": "string",
+                "description": "pi-experiment-6q0y.5: Optional compact one-line prompt snippet. Overrides the derived promptSnippet for this tool. Max 200 characters. Must be volatile-free (no {{...}}, no absolute paths, no bead IDs, no ISO dates).",
+                "maxLength": 200
+              },
+              "promptGuidelines": {
+                "type": "array",
+                "description": "pi-experiment-6q0y.5: Optional prompt guidelines for this tool. Each entry must name the tool explicitly. Max 200 characters per entry. Must be volatile-free.",
+                "items": {
+                  "type": "string",
+                  "maxLength": 200
                 }
               },
               "type": {

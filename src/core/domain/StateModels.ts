@@ -279,6 +279,22 @@ export interface BaseProjectToolConfig {
    * idempotencyClass before admitting any retry. non_idempotent tools are NEVER retried.
    */
   retryPolicy?: ToolRetryPolicy;
+  /**
+   * Optional compact one-line prompt snippet for this tool (pi-experiment-6q0y.5).
+   * When present, overrides the derived promptSnippet on the ToolSurfaceEntry and
+   * is forwarded to Pi's native ToolDefinition.promptSnippet.
+   * Must be volatile-free (no {{...}} placeholders, no absolute paths, no bead IDs,
+   * no ISO dates). Max 200 characters.
+   */
+  promptSnippet?: string;
+  /**
+   * Optional prompt guidelines for this tool (pi-experiment-6q0y.5).
+   * When present, overrides the derived promptGuidelines on the ToolSurfaceEntry and
+   * is forwarded to Pi's native ToolDefinition.promptGuidelines.
+   * Each entry must name the tool explicitly (satisfying AMBIGUOUS_THIS_TOOL rule).
+   * Must be volatile-free. Max 200 characters per entry.
+   */
+  promptGuidelines?: string[];
 }
 
 /**

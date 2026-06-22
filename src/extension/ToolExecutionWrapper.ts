@@ -291,7 +291,7 @@ async function applyToolPayloadBudget(
  * @param toolSpanAttrs - Build span attributes for a tool call.
  */
 export function wrapPluginTool(
-  tool: { name: string, description: string, parameters: unknown, execute(params: unknown, ctx?: unknown, signal?: AbortSignal): unknown | Promise<unknown> },
+  tool: { name: string, description: string, parameters: unknown, promptSnippet?: string, promptGuidelines?: string[], execute(params: unknown, ctx?: unknown, signal?: AbortSignal): unknown | Promise<unknown> },
   runtimeObservability: Observability,
   ports: ToolExecutionWrapperPorts,
   session: ToolExecutionSession,
@@ -303,6 +303,8 @@ export function wrapPluginTool(
     name: tool.name,
     label: tool.name,
     description: tool.description,
+    ...(tool.promptSnippet !== undefined ? { promptSnippet: tool.promptSnippet } : {}),
+    ...(tool.promptGuidelines !== undefined ? { promptGuidelines: tool.promptGuidelines } : {}),
     parameters: tool.parameters || Type.Object({}),
     execute: async (_toolCallId: string, params: any, _signal: AbortSignal | undefined, _onUpdate: any, ctx: ExtensionContext) => {
       // zog2.16: generate toolInvocationId and resolve context vars at invocation

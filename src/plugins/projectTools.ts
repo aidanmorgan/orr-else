@@ -162,9 +162,14 @@ export function describeConfiguredProjectTools(
   const descriptions = sortedTools.map(tool => {
     // Profile text overrides tool.description; all other summary fields are preserved
     // (transport, mcpDetails, commandDetails, usageNotes are structural — not overridden).
+    // pi-experiment-6q0y.5: use promptSnippet as compact description in stable listing
+    // when no profile override is active and a snippet is configured.
+    const toolAny = tool as { promptSnippet?: string };
     const effectiveDescription = profileOverrides.has(tool.name)
       ? profileOverrides.get(tool.name)!
-      : (tool.description || 'No description provided.');
+      : (toolAny.promptSnippet && toolAny.promptSnippet.trim())
+        ? toolAny.promptSnippet
+        : (tool.description || 'No description provided.');
     const transport = tool.type === ProjectToolType.MCP
       ? ` MCP server \`${(tool as ProjectMcpToolConfig).server}\`.`
       : tool.type === ProjectToolType.EXTENSION
