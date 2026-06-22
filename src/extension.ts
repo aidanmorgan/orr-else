@@ -381,6 +381,16 @@ interface ExtensionSession {
   /** Maps Pi toolCallId → harness toolInvocationId (generated at TOOL_CALL time). */
   observedPiToolInvocationIds: Map<string, string>;
   /**
+   * zog2.10: gate-satisfying native extension tool names (non-observeOnly EXTENSION_TOOL).
+   * Populated from catalog.getGateSatisfyingNativeExtensionToolNames() at SESSION_START.
+   */
+  gateSatisfyingNativeTools: Set<string>;
+  /**
+   * zog2.10: per-toolCallId mutation records captured at TOOL_CALL time for
+   * gate-satisfying native extension tools.
+   */
+  observedPiToolMutationRecords: Map<string, unknown>;
+  /**
    * Per-worker-run runtime budget tracker (pi-experiment-6q0y.48).
    * Null when no runtime budget is configured (true no-op, AC1).
    * Created in initializeWorkerRun; cleared at the start of each new run.
@@ -442,6 +452,8 @@ function createExtensionSession(): ExtensionSession {
     blockedObservedPiToolCallIds: new Set(),
     observedPiToolSpans: new Map(),
     observedPiToolInvocationIds: new Map(),
+    gateSatisfyingNativeTools: new Set(),
+    observedPiToolMutationRecords: new Map(),
     artifactPathsToolRegistered: false,
     queryArtifactToolRegistered: false,
     queryHarnessEventsToolRegistered: false,
@@ -3132,6 +3144,8 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
     session.blockedObservedPiToolCallIds = new Set<string>();
     session.observedPiToolSpans = new Map<string, SpanContext>();
     session.observedPiToolInvocationIds = new Map<string, string>();
+    session.gateSatisfyingNativeTools = new Set<string>();
+    session.observedPiToolMutationRecords = new Map<string, unknown>();
     const runtimeObservability = services.observability;
     // Return the cleanup promise so the Pi host can await it (pi-experiment-2xho AC5).
     // forceFlush drains any pending telemetry spans; shutdown closes the exporter.
@@ -3537,6 +3551,9 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
     // Derive the observed Pi tool set FROM the catalog (single source of truth).
     // Replaces the ad-hoc wrappedToolNames + getObservedPiToolNames + getNativePiExtensionProjectToolNames combo.
     session.observedPiTools = new Set(catalog.getObservedPiToolNames());
+    // zog2.10: derive gate-satisfying native extension tool names from the catalog.
+    // These tools must emit a canonical ToolEvidenceHandle on the TOOL_RESULT path.
+    session.gateSatisfyingNativeTools = new Set(catalog.getGateSatisfyingNativeExtensionToolNames());
     registerPiToolObservers(pi, services, session, {
       beadIdFromToolParams: (input) => beadIdFromToolParams(input, session),
       toolSpanAttributes: (toolName, params, beadId, externalPiTool) => toolSpanAttributes(toolName, params, beadId, session, externalPiTool),

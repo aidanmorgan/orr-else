@@ -58,6 +58,10 @@ import {
 import { handleAgentLifecycleFailure } from './AgentLifecycleController.js';
 import type { ActiveRun } from './SessionTypes.js';
 import { ToolResultRecorder } from '../core/ToolResultRecorder.js';
+import {
+  assembleNativeExtensionHandle,
+  buildRejectedNativeExtensionHandle,
+} from './NativeExtensionHandleAssembler.js';
 import { v7 as uuidv7 } from 'uuid';
 
 // ── Narrow dependency surface (pi-experiment-amq0.6) ─────────────────────────
@@ -85,6 +89,18 @@ export interface PiToolObserverSession {
   observedPiToolSpans: Map<string, import('../core/Observability.js').SpanContext>;
   /** Maps Pi toolCallId → harness toolInvocationId (generated at TOOL_CALL time). */
   observedPiToolInvocationIds: Map<string, string>;
+  /**
+   * zog2.10: gate-satisfying native extension tool names (non-observeOnly EXTENSION_TOOL).
+   * Populated from catalog.getGateSatisfyingNativeExtensionToolNames() at SESSION_START.
+   * Used by the TOOL_RESULT handler to decide whether to assemble a canonical handle.
+   */
+  gateSatisfyingNativeTools: Set<string>;
+  /**
+   * zog2.10: per-toolCallId mutation records captured at TOOL_CALL time.
+   * Keyed by toolCallId; consumed + deleted at TOOL_RESULT time to attach
+   * dsm2.8 mutation evidence to the canonical ToolEvidenceHandle.
+   */
+  observedPiToolMutationRecords: Map<string, unknown>;
   piToolObserverRegistered: boolean;
   activeRun: ActiveRun | null;
 }
@@ -532,6 +548,14 @@ export function registerPiToolObservers(
       };
     }
 
+    // zog2.10: persist mutation record at TOOL_CALL time so TOOL_RESULT can attach
+    // dsm2.8 mutation evidence to the canonical ToolEvidenceHandle for gate-satisfying
+    // native extension tools. Store only when toolCallId is present and the tool is
+    // gate-satisfying (no-op for observeOnly tools — they don't emit handles).
+    if (toolCallId && session.gateSatisfyingNativeTools.has(event.toolName)) {
+      session.observedPiToolMutationRecords.set(toolCallId, revalidationResult.mutationRecord);
+    }
+
     const beadId = callbacks.beadIdFromToolParams(input);
     runtimeObservability?.recordToolInvocation(event.toolName);
     const span = runtimeObservability?.startSpan(`tool:${event.toolName}`, callbacks.toolSpanAttributes(event.toolName, input, beadId, true));
@@ -622,6 +646,8 @@ export function registerPiToolObservers(
     if (toolCallId && session.blockedObservedPiToolCallIds.delete(toolCallId)) {
       session.observedPiToolSpans.delete(toolCallId);
       session.observedPiToolInvocationIds.delete(toolCallId);
+      // zog2.10: also clean up mutation record for blocked calls
+      if (toolCallId) session.observedPiToolMutationRecords.delete(toolCallId);
       return;
     }
     const result = externalPiToolResultFromEvent(event);
@@ -642,6 +668,81 @@ export function registerPiToolObservers(
     if (toolCallId) session.observedPiToolInvocationIds.delete(toolCallId);
     const toolInvocationId = rawInvocationId ?? uuidv7();
     const piIdMapping = mapPiToolCallIdToInvocationId(toolCallId, toolInvocationId);
+
+    // zog2.10: gate-satisfying native extension tools must emit a canonical
+    // ToolEvidenceHandle on the TOOL_RESULT path so VerifierGate can admit their
+    // evidence. observeOnly tools keep the existing raw-summary behaviour (no handle).
+    const isGateSatisfying = session.gateSatisfyingNativeTools.has(event.toolName);
+    const mutationRecord = toolCallId ? session.observedPiToolMutationRecords.get(toolCallId) : undefined;
+    if (toolCallId) session.observedPiToolMutationRecords.delete(toolCallId);
+
+    if (isGateSatisfying) {
+      // Allocate a persistent output directory for the canonical artifact.
+      const nativeProjectRoot = process.env[EnvVars.PROJECT_ROOT] || services.projectRoot;
+      const nativePaths = services.toolCallPathFactory.allocate({
+        projectRoot: nativeProjectRoot,
+        // Tool-output is PROJECT-scoped; worktreePath is unused by factory path math
+        // but TemplateContext requires it (mirrors RawToolResultStore.ts pattern).
+        worktreePath: nativeProjectRoot,
+        beadId: beadId ?? '',
+        stateId: session.activeRun?.stateId ?? '',
+        actionId: session.activeRun?.action?.id ?? '',
+        toolName: event.toolName,
+        toolInvocationId,
+      });
+
+      let evidenceHandle;
+      if (result.isError) {
+        // FAILED native tool — build a REJECTED handle.
+        evidenceHandle = buildRejectedNativeExtensionHandle({
+          toolName: event.toolName,
+          invocationId: toolInvocationId,
+          noSummaryReason: `native-extension-tool error: ${summarizeForEvent(result)}`,
+          failureCategory: 'TRANSPORT',
+        });
+      } else {
+        // PASSED native tool — assemble and write canonical artifact + handle.
+        evidenceHandle = assembleNativeExtensionHandle({
+          toolName: event.toolName,
+          invocationId: toolInvocationId,
+          outputDir: nativePaths.outputDir,
+          resultSummary: summarizeForEvent(result),
+          mutationRecord,
+        });
+        // If no semanticArtifactPath was set (write failed), downgrade to REJECTED.
+        if (!evidenceHandle.semanticArtifactPath) {
+          evidenceHandle = buildRejectedNativeExtensionHandle({
+            toolName: event.toolName,
+            invocationId: toolInvocationId,
+            noSummaryReason: 'native-extension-tool: artifact write failed — gate-satisfying tool result cannot be admitted without a persisted semantic artifact',
+            failureCategory: 'INFRA',
+          });
+        }
+      }
+
+      const eventName = evidenceHandle.runStatus === 'PASSED'
+        ? DomainEventName.TOOL_INVOCATION_SUCCEEDED
+        : DomainEventName.TOOL_INVOCATION_FAILED;
+      await services.eventStore.record(eventName, {
+        beadId,
+        tool: event.toolName,
+        toolName: event.toolName,
+        stateId: session.activeRun?.stateId,
+        actionId: session.activeRun?.action?.id,
+        externalPiTool: true,
+        ...piIdMapping,
+        result: summarizeForEvent(result),
+        evidenceHandle,
+      }).catch(error => {
+        Logger.warn(Component.ORR_ELSE, 'Failed to record gate-satisfying native Pi tool result', {
+          tool: event.toolName,
+          error: String(error)
+        });
+      });
+      return;
+    }
+
+    // observeOnly tools: keep existing raw-summary behaviour — no evidenceHandle.
     await services.eventStore.record(
       result.isError ? DomainEventName.TOOL_INVOCATION_FAILED : DomainEventName.TOOL_INVOCATION_SUCCEEDED,
       {

@@ -265,6 +265,50 @@ export function parseToolEvidenceSummaryMode(raw: unknown): VocabularyParseResul
 }
 
 // ---------------------------------------------------------------------------
+// 10. ExtensionToolSemantics
+//
+// Explicit two-value semantics declaration for native Pi extension project tools
+// (tools registered outside Orr Else command execution and observed via Pi
+// TOOL_CALL/TOOL_RESULT hooks). zog2.10.
+//
+//   observeOnly    — recorded for observation only; cannot satisfy a gate.
+//                   Corresponds to `observeOnly: true` on ProjectExtensionToolConfig.
+//   gateSatisfying — a required extension tool that must emit a canonical
+//                   ToolEvidenceHandle on the TOOL_RESULT path to satisfy gates.
+//                   Corresponds to absent/false `observeOnly` on config.
+//
+// Internally produced — no boundary parser needed; compile-time types enforce.
+// The normalizeExtensionToolSemantics helper derives this from the config flag.
+// ---------------------------------------------------------------------------
+
+export const ExtensionToolSemantics = {
+  OBSERVE_ONLY: 'observeOnly',
+  GATE_SATISFYING: 'gateSatisfying',
+} as const satisfies Record<string, string>;
+
+export type ExtensionToolSemantics = typeof ExtensionToolSemantics[keyof typeof ExtensionToolSemantics];
+
+/**
+ * Derive the explicit two-value semantics for a native Pi extension project tool.
+ *
+ * Normalization rule:
+ *   observeOnly: true  → ExtensionToolSemantics.OBSERVE_ONLY
+ *   absent/false       → ExtensionToolSemantics.GATE_SATISFYING
+ *
+ * Called by lint, the catalog entry builder, observers, and audit output so all
+ * sites share a single derivation of the two-value semantics.
+ */
+export function normalizeExtensionToolSemantics(
+  tool: { observeOnly?: boolean; semantics?: ExtensionToolSemantics }
+): ExtensionToolSemantics {
+  // Explicit `semantics` field wins when present and valid.
+  if (tool.semantics === ExtensionToolSemantics.OBSERVE_ONLY) return ExtensionToolSemantics.OBSERVE_ONLY;
+  if (tool.semantics === ExtensionToolSemantics.GATE_SATISFYING) return ExtensionToolSemantics.GATE_SATISFYING;
+  // Fall back to the load-bearing `observeOnly` flag.
+  return tool.observeOnly ? ExtensionToolSemantics.OBSERVE_ONLY : ExtensionToolSemantics.GATE_SATISFYING;
+}
+
+// ---------------------------------------------------------------------------
 // Exhaustive switch helper
 //
 // Used at consuming sites to ensure all vocabulary members are handled.
