@@ -427,6 +427,51 @@ export interface ProjectMcpToolConfig extends BaseProjectToolConfig {
   argumentDefaults?: Record<string, Record<string, unknown>>;
   argumentAllowlist?: Record<string, string[]>;
   pathArguments?: Record<string, Record<string, ProjectToolPathArgumentConfig>>;
+  /**
+   * zog2.14: Declared exposure mode for this MCP-backed tool.
+   *
+   * REQUIRED on every type:mcp tool — ConfigValidator.validateMcpExposureModeDeclared
+   * rejects any type:mcp tool that omits this field or uses an unknown value.
+   *
+   *   proxy           — harness proxies backend ops through compact search/list/describe/call
+   *                     with explicit integer result+token limits (proxyLimits required).
+   *   direct_allowlist — bounded allowlist of backend ops directly exposed.
+   *                     Requires: operations[], metadataCacheFingerprint,
+   *                     directTokenBudget, backendReadinessRef.
+   *   direct_denylist — all ops exposed except those in a denylist; denylisted ops
+   *                     are hidden from the model-facing prompt surface.
+   *   hidden          — tool is present in config but hidden from the model-facing
+   *                     prompt surface (empty promptSnippet/promptGuidelines).
+   *
+   * Enforced by validateMcpExposurePolicy startup lint (zog2.14 fail-closed).
+   */
+  exposureMode?: import('../vocabulary.js').McpExposureMode;
+  /**
+   * zog2.14: Stable sha256 fingerprint over server+sorted operations+argumentAllowlist.
+   *
+   * Required for direct_allowlist tools. The startup lint recomputes
+   * computeMcpMetadataFingerprint() and compares — a mismatch produces
+   * STALE_METADATA; absent produces FIRST_RUN_CACHE_MISS.
+   * Must be set after first successful tool metadata resolution.
+   */
+  metadataCacheFingerprint?: string;
+  /**
+   * zog2.14: Maximum estimated per-operation prompt token surface for direct exposure.
+   *
+   * Required for direct_allowlist tools. The lint checks that the estimated
+   * per-op token surface (byte sum / TOKEN_ESTIMATE_DIVISOR) is <= this budget.
+   * If the surface exceeds the budget, DIRECT_SURFACE_OVER_BUDGET is reported.
+   */
+  directTokenBudget?: number;
+  /**
+   * zog2.14: Reference to a BackendManifest entry name in the registered backend
+   * readiness registry.
+   *
+   * Required for direct_allowlist and direct_denylist tools. The startup lint
+   * checks that the referenced entry exists in the registered BackendManifest
+   * (MISSING_BACKEND_READINESS_POLICY if absent or unresolvable).
+   */
+  backendReadinessRef?: string;
 }
 
 export interface ProjectToolPathArgumentConfig {

@@ -1439,3 +1439,106 @@ describe('ToolSurfaceCatalog — cerdiwen registration manifest admission (pi-ex
     }
   );
 });
+
+// ---------------------------------------------------------------------------
+// zog2.14: MCP exposure mode catalog entries
+// ---------------------------------------------------------------------------
+
+import { McpExposureMode } from '../src/core/vocabulary.js';
+import { computeMcpMetadataFingerprint, validateMcpExposurePolicy as validateMcpExposurePolicyFn } from '../src/core/McpExposurePolicy.js';
+import { ProjectToolType } from '../src/constants/domain.js';
+
+describe('ToolSurfaceCatalog — zog2.14 MCP exposure mode', () => {
+  it('MCP entry carries mcpExposureMode from config', () => {
+    const tool = {
+      name: 'my_mcp_tool',
+      type: ProjectToolType.MCP,
+      server: 'srv',
+      exposureMode: McpExposureMode.DIRECT_ALLOWLIST,
+      operations: ['search'],
+      directTokenBudget: 500,
+      backendReadinessRef: 'my_backend',
+    };
+    (tool as any)['metadataCacheFingerprint'] = computeMcpMetadataFingerprint(tool as any);
+    const config = {
+      ...emptyConfig(),
+      tools: [tool],
+    } as unknown as HarnessConfig;
+    const catalog = buildToolSurfaceCatalog(config, [], []);
+    const entry = catalog.get('my_mcp_tool')!;
+    expect(entry).toBeDefined();
+    expect(entry.mcpExposureMode).toBe(McpExposureMode.DIRECT_ALLOWLIST);
+    expect(entry.kind).toBe('PROJECT_TOOL');
+  });
+
+  it('hidden MCP tool has empty promptSnippet and promptGuidelines (no raw op leakage)', () => {
+    const tool = {
+      name: 'hidden_mcp',
+      type: ProjectToolType.MCP,
+      server: 'srv',
+      description: 'should not appear',
+      exposureMode: McpExposureMode.HIDDEN,
+    };
+    const config = { ...emptyConfig(), tools: [tool] } as unknown as HarnessConfig;
+    const catalog = buildToolSurfaceCatalog(config, [], []);
+    const entry = catalog.get('hidden_mcp')!;
+    expect(entry.promptSnippet).toBe('');
+    expect(entry.promptGuidelines).toBe('');
+    expect(entry.hidden).toBe(true);
+    expect(entry.mcpExposureMode).toBe(McpExposureMode.HIDDEN);
+  });
+
+  it('direct_denylist MCP tool has empty promptSnippet and promptGuidelines', () => {
+    const tool = {
+      name: 'denylist_mcp',
+      type: ProjectToolType.MCP,
+      server: 'srv',
+      description: 'should not appear',
+      exposureMode: McpExposureMode.DIRECT_DENYLIST,
+    };
+    const config = { ...emptyConfig(), tools: [tool] } as unknown as HarnessConfig;
+    const catalog = buildToolSurfaceCatalog(config, [], []);
+    const entry = catalog.get('denylist_mcp')!;
+    expect(entry.promptSnippet).toBe('');
+    expect(entry.promptGuidelines).toBe('');
+    expect(entry.hidden).toBe(true);
+    expect(entry.mcpExposureMode).toBe(McpExposureMode.DIRECT_DENYLIST);
+  });
+
+  it('non-MCP PROJECT_TOOL entry has mcpExposureMode === undefined', () => {
+    const tool = {
+      name: 'my_cmd',
+      type: ProjectToolType.COMMAND,
+      command: 'echo hello',
+    };
+    const config = { ...emptyConfig(), tools: [tool] } as unknown as HarnessConfig;
+    const catalog = buildToolSurfaceCatalog(config, [], []);
+    const entry = catalog.get('my_cmd')!;
+    expect(entry).toBeDefined();
+    expect(entry.mcpExposureMode).toBeUndefined();
+  });
+
+  it.skipIf(!fs.existsSync('/Users/aidan/dev/bankwest/cerdiwen/harness.yaml'))(
+    'cerdiwen: MCP exposure policy admits with zero violations (vacuously: no type:mcp tools)',
+    () => {
+      const cerdiwenYaml = '/Users/aidan/dev/bankwest/cerdiwen/harness.yaml';
+      const raw = fs.readFileSync(cerdiwenYaml, 'utf-8');
+      const parsed = parseYaml(raw) as {
+        tools?: Array<Record<string, unknown>>;
+        settings?: { pi?: { tools?: string[] } };
+        states?: Record<string, unknown>;
+      };
+      const tools = parsed.tools ?? [];
+      const piToolNames = parsed.settings?.pi?.tools ?? [];
+      const minimalConfig = {
+        ...emptyConfig(),
+        tools: tools as any,
+        settings: { ...emptyConfig().settings, pi: { tools: piToolNames } },
+        states: (parsed.states ?? {}) as any,
+      } as HarnessConfig;
+      const catalog = buildToolSurfaceCatalog(minimalConfig, piToolNames, []);
+      const violations = validateMcpExposurePolicyFn(catalog, minimalConfig, {} as any);
+      expect(violations).toHaveLength(0);
+    }
+  );
+});

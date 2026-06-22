@@ -26,9 +26,10 @@ import { resolveProjectFrom } from './Paths.js';
 import { Logger, type LoggerPort } from './Logger.js'
 import { getPackagedSchemaPath } from './SchemaRegistry.js';
 import { isRecord } from './RecordUtils.js';
-import { ActionContextMode, ActionRunContext, BeadStatus, EventName, ProjectToolRootKind, RECOGNIZED_COARSE_SINK_STATUSES, StateContextPolicy, ThinkingLevel } from '../constants/domain.js';
+import { ActionContextMode, ActionRunContext, BeadStatus, EventName, ProjectToolRootKind, RECOGNIZED_COARSE_SINK_STATUSES, StateContextPolicy, ThinkingLevel, ProjectToolType } from '../constants/domain.js';
 import { Component } from '../constants/infra.js';
 import { lintActiveToolSets } from './ActiveToolSetResolver.js';
+import { normalizeMcpExposureMode, McpExposureMode } from './vocabulary.js';
 
 const Ajv = AjvModule.default || AjvModule;
 const addFormats = addFormatsModule.default || addFormatsModule;
@@ -3538,6 +3539,8 @@ export class ConfigValidator {
     // contexts, context policy modes, and worktree provisioning modes are
     // rejected here with deterministic diagnostics. NO compat adapter/migration.
     this.validateEnumAdmission(config);
+    // zog2.14: hard-reject type:mcp tools with missing or unknown exposureMode at admission.
+    this.validateMcpExposureModeDeclared(config);
     this.validateNoCompatibilityFields(config);
     this.validateNoLegacyOrrElseFrameworkRoot(config);
     this.validateNoDeprecatedTools(config);
@@ -4156,6 +4159,62 @@ export class ConfigValidator {
         details + '\n' +
         `Unknown enum values are hard-rejected (no compatibility adapters, no warning-only migration). ` +
         `Correct each value to a canonical member listed above.`
+      );
+    }
+  }
+
+  /**
+   * zog2.14: validate that every type:mcp tool declares a known exposureMode.
+   *
+   * Called from validateSemantics (after AJV schema validation). Mirrors
+   * validateEnumAdmission: unknown enum value → hard rejection, no compat adapters.
+   *
+   * Rules:
+   *   - Every tool with type === 'mcp' MUST declare exposureMode.
+   *   - The declared value must be a valid McpExposureMode (proxy | direct_allowlist |
+   *     direct_denylist | hidden). Unknown/missing values are rejected.
+   *
+   * This check runs at config LOAD time (admission boundary), before the catalog or
+   * any startup lint. It is the load-bearing gate that ensures the type:mcp/exposureMode
+   * contract is enforced at the earliest possible point.
+   */
+  public validateMcpExposureModeDeclared(config: unknown): void {
+    if (!isRecord(config)) return;
+    const tools = config['tools'];
+    if (!Array.isArray(tools)) return;
+
+    const rejections: string[] = [];
+
+    for (const tool of tools) {
+      if (!isRecord(tool)) continue;
+      if (tool['type'] !== ProjectToolType.MCP) continue;
+      const name = typeof tool['name'] === 'string' ? tool['name'] : '(unknown)';
+      const exposureMode = tool['exposureMode'];
+
+      if (exposureMode === undefined || exposureMode === null) {
+        rejections.push(
+          `tools.${name}.exposureMode: every type:mcp tool MUST declare exposureMode. ` +
+          `Valid values: ${Object.values(McpExposureMode).join(', ')}. ` +
+          `(zog2.14 fail-closed: absent exposureMode is a hard rejection at config load.)`
+        );
+        continue;
+      }
+
+      const parseResult = normalizeMcpExposureMode(exposureMode);
+      if (!parseResult.ok) {
+        rejections.push(
+          `tools.${name}.exposureMode: ${parseResult.diagnostic}`
+        );
+      }
+    }
+
+    if (rejections.length > 0) {
+      const details = rejections.map(r => `  ${r}`).join('\n');
+      throw new Error(
+        `Harness config MCP tool exposureMode validation rejected ${rejections.length} violation(s):\n` +
+        details + '\n' +
+        `Unknown/absent exposureMode values are hard-rejected (zog2.14 fail-closed). ` +
+        `Declare a valid exposureMode on every type:mcp tool.`
       );
     }
   }

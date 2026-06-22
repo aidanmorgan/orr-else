@@ -72,7 +72,7 @@ import type { ProjectToolConfig } from './domain/StateModels.js';
 import type { PiLifecycleState } from './PiLifecycleStateMachine.js';
 import { ToolSchemaId } from './SchemaRegistry.js';
 import { TOKEN_ESTIMATE_DIVISOR } from './BootstrapDigest.js';
-import { normalizeExtensionToolSemantics, ExtensionToolSemantics } from './vocabulary.js';
+import { normalizeExtensionToolSemantics, ExtensionToolSemantics, McpExposureMode } from './vocabulary.js';
 
 // ---------------------------------------------------------------------------
 // Lifecycle registration site
@@ -167,6 +167,14 @@ export interface ToolSurfaceEntry {
    * undefined for all other kinds (non-extension tools have no semantics declaration).
    */
   readonly extensionSemantics?: ExtensionToolSemantics;
+  /**
+   * zog2.14: declared exposure mode for PROJECT_TOOL entries with type MCP.
+   * Populated from ProjectMcpToolConfig.exposureMode for type:mcp tools.
+   * undefined for all non-MCP entries (BUILTIN_TOOL, PLUGIN_TOOL, EXTENSION_TOOL,
+   * NATIVE_PI_TOOL, COMMAND, OBSERVE_ONLY, and COMMAND/MCP project tools without an
+   * exposureMode declaration — though the startup lint requires one on type:mcp).
+   */
+  readonly mcpExposureMode?: McpExposureMode;
   readonly rtkToolClass: 'built_in' | 'plugin' | 'native_pi' | 'project_configured' | undefined;
   readonly sideEffectContract: 'mutating' | 'read_only' | 'unknown';
   readonly configEntry: ProjectToolConfig | undefined;
@@ -1036,13 +1044,27 @@ export function buildToolSurfaceCatalog(
       });
     } else {
       // COMMAND or MCP type — harness-registered project tools
+      // zog2.14: for type:mcp tools, derive exposure mode and whether to hide
+      const isMcp = tool.type === ProjectToolType.MCP;
+      const mcpExposureModeValue = isMcp
+        ? (tool as { exposureMode?: McpExposureMode }).exposureMode
+        : undefined;
+      // hidden/direct_denylist MCP tools contribute empty prompt surface (no raw op leakage)
+      const isHiddenByExposureMode = mcpExposureModeValue === McpExposureMode.HIDDEN
+        || mcpExposureModeValue === McpExposureMode.DIRECT_DENYLIST;
       const projectSurface = deriveToolPromptSurface(
-        tool.name, 'PROJECT_TOOL', false, false,
+        tool.name, 'PROJECT_TOOL', isHiddenByExposureMode, false,
         (tool as { description?: string }).description
       );
       // Config-provided snippet/guidelines override the derived values (6q0y.5).
-      const effectiveSnippet = (configSnippet && configSnippet.trim()) ? configSnippet : projectSurface.promptSnippet;
-      const effectiveGuidelines = configGuidelinesStr !== undefined ? configGuidelinesStr : projectSurface.promptGuidelines;
+      // For hidden/denylist MCP tools: deriveToolPromptSurface already returns empty
+      // strings — we never override with config snippets for hidden ops.
+      const effectiveSnippet = isHiddenByExposureMode
+        ? ''
+        : ((configSnippet && configSnippet.trim()) ? configSnippet : projectSurface.promptSnippet);
+      const effectiveGuidelines = isHiddenByExposureMode
+        ? ''
+        : (configGuidelinesStr !== undefined ? configGuidelinesStr : projectSurface.promptGuidelines);
       entries.push({
         name: tool.name,
         kind: 'PROJECT_TOOL',
@@ -1050,9 +1072,10 @@ export function buildToolSurfaceCatalog(
         sourceInfo: '',
         callable: true,
         admissibleForRequiredTools: true,
-        hidden: false,
+        hidden: isHiddenByExposureMode,
         deprecated: false,
         observeOnly: false,
+        mcpExposureMode: mcpExposureModeValue,
         rtkToolClass: 'project_configured',
         sideEffectContract: 'unknown',
         configEntry: tool,

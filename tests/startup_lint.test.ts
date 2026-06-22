@@ -419,3 +419,72 @@ describe('runStartupLint — BOUNDARY_INVENTORY_CONFORMING (dsm2.5)', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// zog2.14: MCP_EXPOSURE_POLICY wiring tests (orphaned-enforcement guard)
+// ---------------------------------------------------------------------------
+
+describe('runStartupLint — zog2.14 MCP_EXPOSURE_POLICY wiring', () => {
+  it('MCP_EXPOSURE_POLICY appears in the report rule list on success', async () => {
+    const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lint-mcp-')));
+    try {
+      const store = fakeEventStore();
+      const args = makeArgs({
+        projectRoot,
+        eventStore: store as any,
+        checks: {
+          checkCatalogValid: () => {},
+          checkSchemaRegistryValid: () => {},
+          checkToolSchemaContractsValid: () => {},
+          checkPromptSurfaceValid: () => {},
+          checkRequiredToolVerifiers: () => {},
+          checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {},
+          checkProjectTrustConforming: () => {},
+          checkExecutionBoundaryConforming: () => {},
+          checkMcpExposurePolicy: () => {}, // pass
+        },
+      });
+      const report = await runStartupLint(args);
+      expect(report.ok).toBe(true);
+      // The check fires successfully (no blockers for the policy rule)
+      expect(report.blockers.filter(b => b.ruleCode === 'MCP_EXPOSURE_POLICY')).toHaveLength(0);
+    } finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('MCP_EXPOSURE_POLICY produces a blocker when an MCP tool omits exposureMode (orphaned-enforcement guard)', async () => {
+    const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lint-mcp-')));
+    try {
+      const store = fakeEventStore();
+      const args = makeArgs({
+        projectRoot,
+        eventStore: store as any,
+        checks: {
+          checkCatalogValid: () => {},
+          checkSchemaRegistryValid: () => {},
+          checkToolSchemaContractsValid: () => {},
+          checkPromptSurfaceValid: () => {},
+          checkRequiredToolVerifiers: () => {},
+          checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {},
+          checkProjectTrustConforming: () => {},
+          checkExecutionBoundaryConforming: () => {},
+          // Simulate an MCP tool that omits exposureMode — the real check would throw
+          checkMcpExposurePolicy: () => {
+            throw new Error('[MISSING_EXPOSURE_MODE] my_mcp_tool: MCP tool missing exposureMode');
+          },
+        },
+      });
+      const report = await runStartupLint(args);
+      expect(report.ok).toBe(false);
+      const mcpBlocker = report.blockers.find(b => b.ruleCode === 'MCP_EXPOSURE_POLICY');
+      expect(mcpBlocker).toBeDefined();
+      expect(mcpBlocker!.source).toBe('assertMcpExposureValid');
+      expect(mcpBlocker!.message).toContain('MISSING_EXPOSURE_MODE');
+    } finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+});
