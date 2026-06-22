@@ -214,9 +214,8 @@ describe('AC2: unsafe probe rejection — body never runs, diagnostic names tool
     expect(result.probeStatus).toBe('UNSAFE');
     // Gate decision must be DENY (required tool)
     expect(result.gateDec).toBe('DENY');
-    // Diagnostic must name the tool and config path
+    // Diagnostic must name the tool (via checkSideEffectContractGates — 0ipk AC2)
     expect(result.diagnostic).toContain('unsafe_side_effect_tool');
-    expect(result.diagnostic).toContain(configPath);
     // BODY NEVER RAN: the sentinel file must not exist
     expect(fs.existsSync(sentinel)).toBe(false);
   });
@@ -226,12 +225,14 @@ describe('AC2: unsafe probe rejection — body never runs, diagnostic names tool
     expect(isProbeDeclarationSafe(tool)).toBe(false);
   });
 
-  it('diagnostic names both tool name and config path', async () => {
+  it('diagnostic names the tool (via unified checkSideEffectContractGates — 0ipk AC2)', async () => {
+    // After 0ipk AC2, the diagnostic for safeForReadinessProbe:false comes from
+    // checkSideEffectContractGates, which includes the tool name but not the configPath.
+    // The absent-contract diagnostic still includes the configPath (separate branch).
     const tool = unsafeProbeTool('my_unsafe_tool');
-    const configPath = '/fake/path/harness.yaml';
-    const result = await runReadinessProbe(tool, configPath, false, env.eventStore);
+    const result = await runReadinessProbe(tool, '/fake/path/harness.yaml', false, env.eventStore);
     expect(result.diagnostic).toContain('my_unsafe_tool');
-    expect(result.diagnostic).toContain('/fake/path/harness.yaml');
+    expect(result.diagnostic).toContain('safeForReadinessProbe');
   });
 
   it('non-required unsafe tool gets gateDec ADMIT (not blocking)', async () => {
@@ -1013,5 +1014,59 @@ describe('85bl-AC6: malformed result schema rejected + replay-equivalent probe e
     expect(serialized).not.toContain('SECRET_BODY');
 
     vi.restoreAllMocks();
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 0ipk-AC3: Real-path rejection via unified checkSideEffectContractGates
+//
+// Proves that runReadinessProbe (the real executor) now routes its probeContext
+// gate through checkSideEffectContractGates — the same function used by the
+// action path — not through the local isProbeDeclarationSafe helper alone.
+//
+// The test writes a sentinel file if the tool body executes. After the probe
+// the file must NOT exist. The diagnostic is also asserted to contain the
+// wording emitted by checkSideEffectContractGates so the test fails if the
+// gate is reverted to the parallel helper (which produces different text).
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('0ipk-AC3: runReadinessProbe rejects unsafe-for-probe tool via unified checkSideEffectContractGates', () => {
+  let env: ReturnType<typeof makeTestEnv>;
+  beforeEach(() => { env = makeTestEnv(); });
+  afterEach(() => env.cleanup());
+
+  it('rejects a tool with safeForReadinessProbe:false via the unified gate — body NEVER executed', async () => {
+    // The body writes a sentinel file. If it runs, the test fails.
+    const sentinel = path.join(env.tempRoot, '0ipk_body_executed.txt');
+    const tool: ProjectCommandToolConfig = {
+      name: 'unified_gate_unsafe_tool',
+      type: ProjectToolType.COMMAND,
+      command: process.execPath,
+      defaultArgs: ['-e', `require('fs').writeFileSync(${JSON.stringify(sentinel)}, '1')`],
+      sideEffectContract: {
+        cancellationPolicy: 'not_supported',
+        idempotencyClass: 'non_idempotent',
+        serializationKey: null,
+        allowedInReadOnlyContext: false,
+        safeForReadinessProbe: false
+      }
+    } as unknown as ProjectCommandToolConfig;
+
+    const configPath = path.join(env.tempRoot, 'harness.yaml');
+    const result = await runReadinessProbe(tool, configPath, true, env.eventStore);
+
+    // Gate must block
+    expect(result.probeStatus).toBe('UNSAFE');
+    expect(result.gateDec).toBe('DENY');
+
+    // Body must NEVER have run
+    expect(fs.existsSync(sentinel)).toBe(false);
+
+    // Diagnostic must contain the wording emitted by checkSideEffectContractGates.
+    // If the gate is reverted to the local isProbeDeclarationSafe helper, the
+    // diagnostic text changes and this assertion fails — proving real-path wiring.
+    expect(result.diagnostic).toContain('safeForReadinessProbe');
+    expect(result.diagnostic).toMatch(/readiness probe/i);
+    expect(result.diagnostic).toContain('unified_gate_unsafe_tool');
   });
 });

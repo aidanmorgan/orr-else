@@ -34,6 +34,7 @@ import {
   GateDecision as GateDecisionVocab,
   assertNever
 } from '../../core/vocabulary.js';
+import { checkSideEffectContractGates } from './preflight.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -170,11 +171,28 @@ export async function runReadinessProbe(
   const startMs = clock.now();
 
   // ── Gate 1: safe-for-probe declaration ────────────────────────────────────
-  if (!isProbeDeclarationSafe(definition)) {
+  //
+  // Absent-contract tools are fail-closed: they MUST NOT run as probes.
+  // validateProbeContextDeclarations (AC5) already rejects probeContext:true tools
+  // without safeForReadinessProbe:true at config load, so at runtime an absent
+  // contract in a probe context means a misconfiguration that was not caught at
+  // load time — block it here as defense-in-depth.
+  //
+  // For tools with a contract, route through the shared checkSideEffectContractGates
+  // with {probeContext:true} so the readiness path uses the SAME gate as the action
+  // path, eliminating the divergence (pi-experiment-0ipk, AC2).
+  // checkSideEffectContractGates intentionally returns undefined for absent-contract
+  // tools (no gate = proceed), so we check absence separately first.
+  const contractAbsent = definition.sideEffectContract === undefined;
+  const contractRejection = contractAbsent
+    ? undefined
+    : checkSideEffectContractGates(definition, { probeContext: true });
+
+  if (contractAbsent || contractRejection !== undefined) {
     const elapsedMs = clock.now() - startMs;
-    const diagnostic = definition.sideEffectContract === undefined
+    const diagnostic = contractAbsent
       ? `Tool "${definition.name}" (${configPath}) has no sideEffectContract — missing declaration blocks readiness probing fail-closed.`
-      : `Tool "${definition.name}" (${configPath}) declares sideEffectContract.safeForReadinessProbe: false — blocked from readiness probing.`;
+      : (contractRejection as string);
     const result: ProbeResult = {
       tool: definition.name,
       configPath,

@@ -66,6 +66,7 @@ import {
   NativePiToolName,
 } from '../src/constants/infra.js';
 
+import { ConfigLoader } from '../src/core/ConfigLoader.js';
 import type { HarnessConfig } from '../src/core/ConfigLoader.js';
 
 // ---------------------------------------------------------------------------
@@ -1031,6 +1032,42 @@ describe('D: CERDIWEN CONSUMING-PROJECT FIXTURE — read-only harness.yaml + cla
     // Placeholder: assert the flag is set and log.
     console.info('[zog2.5] PI_LIVE_CONFORMANCE=1 detected — live path enabled');
     expect(liveEnabled).toBe(true);
+  });
+
+  // ── D6: 0ipk cerdiwen end-to-end: ConfigLoader validates cerdiwen harness.yaml ─
+  // pi-experiment-0ipk (AC5 cerdiwen end-to-end): cerdiwen's real harness.yaml
+  // must load and validate cleanly through the harness-source ConfigLoader/ConfigValidator
+  // after the readiness-gate unification, AND cerdiwen must declare no probeContext:true
+  // tool and no retryPolicy (proving the unified gate + retry enforcement are a no-op).
+
+  it('D6: 0ipk cerdiwen end-to-end — harness.yaml loads+validates cleanly, no probeContext/retryPolicy', () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) {
+      console.warn('[0ipk] Cerdiwen harness.yaml not found — skipping D6');
+      return;
+    }
+
+    // Load through the REAL harness-source ConfigLoader (full parse + validate path)
+    const loader = new ConfigLoader(undefined, CERDIWEN_ROOT);
+    let config: HarnessConfig;
+    // Must not throw — clean load proves the gate unification does not break cerdiwen
+    expect(() => { config = loader.load(CERDIWEN_HARNESS_YAML); }).not.toThrow();
+
+    // Assert no probeContext:true tool — the unified gate and retry enforcement are no-op for cerdiwen
+    const tools = (config!.tools ?? []) as Array<Record<string, unknown>>;
+    const probeContextTools = tools.filter(t => t.probeContext === true);
+    expect(
+      probeContextTools.map(t => t.name),
+      'cerdiwen must declare no probeContext:true tool (unified gate is no-op)'
+    ).toHaveLength(0);
+
+    // Assert no retryPolicy on any tool
+    const retryPolicyTools = tools.filter(t => t.retryPolicy !== undefined && t.retryPolicy !== null);
+    expect(
+      retryPolicyTools.map(t => t.name),
+      'cerdiwen must declare no retryPolicy (retry enforcement is no-op)'
+    ).toHaveLength(0);
+
+    loader.reset();
   });
 
 });
