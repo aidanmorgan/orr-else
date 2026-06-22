@@ -50,6 +50,9 @@
 
 import { schemaRegistry, type SchemaRegistryEntry } from './SchemaRegistry.js';
 import type { ValidateFunction } from 'ajv';
+// pi-experiment-dsm2.11: import ChildSessionBoundary so its schema registration
+// side-effect fires when HandoffSchemas is imported (anti-drift conformance).
+import './ChildSessionBoundary.js';
 
 // ---------------------------------------------------------------------------
 // Stable schema ids for the handoff boundary contracts
@@ -74,7 +77,15 @@ export const HandoffSchemaId = {
    * either a handoverArtifactPath or a configured compaction-artifact pointer.
    * Summary-only restarts (no evidenceRefs, no artifact) FAIL this schema.
    */
-  RESTART_HANDOFF_CONTRACT:  'harness.restart.handoffContract'
+  RESTART_HANDOFF_CONTRACT:  'harness.restart.handoffContract',
+  /**
+   * pi-experiment-dsm2.11: child-session boundary record admitted at every
+   * teammate spawn. Binds per-spawn facts: role, allowedTools,
+   * inheritedContextMode, maxDepth/noRecursion, worktreeScope, artifactOutputDir,
+   * handoffSchemaId, admittedFingerprint, executionBoundaryRef, lifecycleState,
+   * parentStatusEventContract, runId, beadId, stateId, contextInstanceId.
+   */
+  CHILD_SESSION_BOUNDARY:    'harness.childSession.boundary'
 } as const;
 
 export type HandoffSchemaId = typeof HandoffSchemaId[keyof typeof HandoffSchemaId];

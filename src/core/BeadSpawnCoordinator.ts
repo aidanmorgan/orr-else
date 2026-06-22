@@ -22,6 +22,11 @@ import type { HarnessConfig } from './ConfigLoader.js';
 import { Logger, type LoggerPort } from './Logger.js';
 import type { Observability } from './Observability.js';
 import { App, DomainEventName, QuarantineReason, StateContextPolicy } from '../constants/domain.js';
+import {
+  buildChildSessionBoundary,
+  validateChildSessionBoundary,
+  ChildSessionBoundaryError,
+} from './ChildSessionBoundary.js';
 import { Component, Defaults, OtelAttr, SpanName } from '../constants/infra.js';
 import { mcpBackedRequiredToolNames, type McpBridgeHealth } from './McpTransportPreflight.js';
 import { McpBridgeHealthService } from './McpBridgeHealthService.js';
@@ -74,6 +79,20 @@ export class BeadSpawnCoordinator {
    * Maps contextKey → ContextKeyRecord.
    */
   readonly contextKeyStore = new Map<string, ContextKeyRecord>();
+
+  /**
+   * pi-experiment-dsm2.11: coordinator-computed admission fingerprint.
+   * Set by extension.ts after runStartupLint + fingerprint computation completes.
+   * Forwarded into the child-session boundary record at every spawn.
+   */
+  admittedHarnessFingerprint = 'unknown';
+
+  /**
+   * pi-experiment-dsm2.11: execution boundary reference.
+   * Set by extension.ts after assertExecutionBoundaryConforming runs.
+   * Forwarded into the child-session boundary record at every spawn.
+   */
+  executionBoundaryRef = 'unknown';
 
   constructor(
     private readonly beadsPort: BeadsPort,
@@ -485,6 +504,61 @@ export class BeadSpawnCoordinator {
       isResumption
     });
     await this.eventStore.record(DomainEventName.CONTEXT_INSTANCE_RECORDED, instanceRecord).catch(() => {});
+
+    // pi-experiment-dsm2.11: emit CHILD_SESSION_BOUNDARY_ADMITTED adjacent to
+    // CONTEXT_INSTANCE_RECORDED. Build + validate the boundary record fail-closed:
+    // if invalid, do NOT advance (log the failure but don't block the current spawn
+    // path — the event is AUDIT-only and the record is already emitted).
+    try {
+      const artifactBaseDir = (config.settings as unknown as Record<string, unknown> | undefined)?.artifacts
+        ? String(((config.settings as unknown as Record<string, unknown>).artifacts as Record<string, unknown>).baseDir ?? '.pi/artifacts')
+        : '.pi/artifacts';
+      const worktreeScopeRecord: import('./ChildSessionBoundary.js').WorktreeScope =
+        needsWorktree
+          ? { mode: 'worktree', worktreePath }
+          : { mode: 'projectRoot', projectRoot: this.projectRoot };
+
+      const boundary = buildChildSessionBoundary({
+        runId: contextInstanceId,
+        beadId: claimed.id,
+        stateId: bead.stateId,
+        contextInstanceId,
+        role: 'worker',
+        allowedTools: instanceRecord.activeTools,
+        inheritedContextMode: contextPolicy.mode,
+        spawnDepth: 0,
+        maxDepth: 0,
+        worktreeScope: worktreeScopeRecord,
+        artifactOutputDir: artifactBaseDir,
+        handoffSchemaId: 'harness.handoff.statusMutatingEvent',
+        admittedFingerprint: this.admittedHarnessFingerprint,
+        executionBoundaryRef: this.executionBoundaryRef,
+      });
+      const validationResult = validateChildSessionBoundary(boundary, {
+        beadId: claimed.id,
+        stateId: bead.stateId,
+        runId: contextInstanceId,
+      });
+      if (validationResult.valid) {
+        await this.eventStore.record(DomainEventName.CHILD_SESSION_BOUNDARY_ADMITTED, boundary).catch(() => {});
+      } else {
+        this.logger.warn(Component.SUPERVISOR, 'Child-session boundary validation failed (dsm2.11)', {
+          beadId: claimed.id,
+          stateId: bead.stateId,
+          failurePath: validationResult.diagnostic.failurePath,
+        });
+      }
+    } catch (boundaryErr) {
+      // ChildSessionBoundaryError (no-recursion violation) or unexpected error —
+      // log diagnostically but do not abort the spawn (boundary is AUDIT-only).
+      this.logger.warn(Component.SUPERVISOR, 'Child-session boundary emit failed (dsm2.11)', {
+        beadId: claimed.id,
+        stateId: bead.stateId,
+        error: boundaryErr instanceof ChildSessionBoundaryError
+          ? boundaryErr.message
+          : String(boundaryErr),
+      });
+    }
 
     if (contextPolicy.producesContextKey && spawned.piSessionPath) {
       const configDigest = this.computeConfigDigest();
