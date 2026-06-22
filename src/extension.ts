@@ -81,6 +81,7 @@ import { Orchestrator } from './core/Orchestrator.js';
 import { RetentionScheduler } from './core/RetentionScheduler.js';
 import { mcpBackedRequiredToolNames } from './core/McpBridgeHealthService.js';
 import { runV2SubstratePreflight } from './core/V2SubstratePreflight.js';
+import { runStartupLint, startupLintReportPath } from './core/StartupLint.js';
 import { validateNativePiExtensionProjectToolInventory } from './core/PiHostInventory.js';
 import { resolveHostSdkFingerprint } from './core/PackageConformance.js';
 import { requireTool } from './core/ToolRegistry.js';
@@ -2698,13 +2699,16 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
   // Host-SDK fingerprint: recorded alongside build provenance for audit/drift detection.
   const hostSdkFingerprint = resolveHostSdkFingerprint();
 
-  await services.eventStore.record(DomainEventName.HARNESS_STARTED, {
+  // pi-experiment-1elr.1: the startup-started event is recorded AFTER lint + all hard
+  // substrates succeed (see below). Capture the payload fields now so the record
+  // call can be made at the correct ordering point without repeating the lookups.
+  const harnessStartedPayload = {
     beadId: options.beadId,
     maxSlots: options.maxSlots,
     autoContinue: options.autoContinue,
     buildProvenance,
     hostSdkFingerprint
-  });
+  };
 
   const startupConfig = await services.configLoader.load();
 
@@ -2732,23 +2736,14 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
   // from the worker process). This is the startup-fingerprint consumer: records a
   // durable TOOL_SURFACE_FINGERPRINT_RECORDED event so any change to the registered
   // tool/command surface (added/removed tool, kind change) is detectable between runs.
+  // NOTE (pi-experiment-1elr.1): assert* calls moved into runStartupLint below;
+  // only the fingerprint recording remains here.
+  let startupCatalogForLint: ToolSurfaceCatalog | undefined;
   try {
     const startupPiToolNames = getConfiguredPiToolNames(startupConfig);
     const startupObservedPiToolNames = getObservedPiToolNames(startupConfig);
     const startupCatalog = buildToolSurfaceCatalog(startupConfig, startupPiToolNames, startupObservedPiToolNames);
-    assertCatalogValid(startupCatalog);
-    // dsm2.2: fail-closed schema registry lint — detect open-by-accident and inventory-unlisted schemas.
-    const knownSchemaInventory = new Set<string>([
-      ...REQUIRED_BOUNDARY_IDS,
-      ...TOOL_SCHEMA_BOUNDARY_IDS,
-      ...HANDOFF_BOUNDARY_IDS,
-      ...PI_HOST_BOUNDARY_IDS,
-    ]);
-    assertSchemaRegistryValid(schemaRegistry, knownSchemaInventory);
-    // dsm2.2: fail-closed schema contract lint — every callable tool must have registered schema ids.
-    assertToolSchemaContractsValid(startupCatalog, schemaRegistry);
-    // zog2.13: fail-closed prompt-surface lint — every callable tool must have derived prompt surface.
-    assertPromptSurfaceValid(startupCatalog);
+    startupCatalogForLint = startupCatalog;
     const surfaceFingerprint = startupCatalog.computeSurfaceFingerprint();
     const toolCount = startupCatalog.getToolEntries().length;
     const commandCount = startupCatalog.getCommandEntries().length;
@@ -2784,27 +2779,38 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
   // After this call, services.registrySet holds a one-time snapshot of those
   // registrations and core reads ONLY the per-runtime set — never the globals.
   services.registrySet?.drainFromGlobals?.();
-  // pi-experiment-amq0.15: pass the coordinator startup catalog to the verifier lint
-  // so it can enforce that no COMMAND name appears in requiredTools (read FROM catalog).
-  const startupCatalogForLint = (() => {
-    try {
-      const piNames = getConfiguredPiToolNames(startupConfig);
-      const obsNames = getObservedPiToolNames(startupConfig);
-      return buildToolSurfaceCatalog(startupConfig, piNames, obsNames);
-    } catch { return undefined; }
-  })();
-  validateRequiredToolVerifiers(startupConfig, services.registrySet.verifier, startupCatalogForLint);
 
-  // ── AC5 (pi-experiment-8ieq): startup readiness-probe admission ───────────
-  // Run all probeContext:true tools before model/pi spawn. A required-tool probe
-  // that returns gateDec:'DENY' causes runStartupProbeAdmission to throw, which
-  // aborts startup here — before SignalingServer, Supervisor, and any pi spawn.
-  // Configs with no probeContext:true tools (e.g. cerdiwen) return immediately.
-  await runStartupProbeAdmission(
-    startupConfig.tools ?? [],
-    services.configLoader.getConfigPath(),
-    services.eventStore
-  );
+  // ── pi-experiment-1elr.1: aggregated startup lint ─────────────────────────
+  // Run all startup admission checks (catalog/schema-registry/tool-schema/
+  // prompt-surface lints, required-tool verifier validation, readiness-probe
+  // admission) as one deterministic report. Replaces the previously inlined
+  // assert*/validateRequiredToolVerifiers/runStartupProbeAdmission calls.
+  // On failure: records HARNESS_STARTUP_LINT_FAILED (best-effort) and throws
+  // before SignalingServer/Supervisor construction. On success: records
+  // HARNESS_STARTUP_LINT_SUCCEEDED.
+  const knownSchemaInventory = new Set<string>([
+    ...REQUIRED_BOUNDARY_IDS,
+    ...TOOL_SCHEMA_BOUNDARY_IDS,
+    ...HANDOFF_BOUNDARY_IDS,
+    ...PI_HOST_BOUNDARY_IDS,
+  ]);
+  const lintReport = await runStartupLint({
+    startupConfig,
+    catalog: startupCatalogForLint,
+    schemaRegistry,
+    knownSchemaInventory,
+    verifierRegistry: services.registrySet.verifier,
+    configPath: services.configLoader.getConfigPath(),
+    projectRoot: services.projectRoot,
+    eventStore: services.eventStore,
+  });
+  if (!lintReport.ok) {
+    const firstBlocker = lintReport.blockers[0]?.message ?? 'startup lint failed';
+    throw new Error(
+      `Orr Else startup blocked by lint failure: ${firstBlocker}. ` +
+      `See full report: ${lintReport.reportPath}`
+    );
+  }
 
   // ── pi-experiment-ek2j: v2 runtime substrate preflight ────────────────────
   // VERSION-GATED: only runs for version===2 configs. v1 startup and cerdiwen
@@ -2855,13 +2861,34 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
   const factory = session.teammateFactory;
   const windowSetup = await factory.ensureAgentsWindow();
   if (!windowSetup.ok) {
-    // Log the hard failure but allow the supervisor to start. The Supervisor's
-    // pane scan suppression will prevent repeated noise; the operator must
-    // fix the tmux environment and restart.
-    Logger.error('OrrElse', 'Agents window setup failed at startup — pane scans suppressed until resolved', {
+    // pi-experiment-1elr.1: when teammate spawning is enabled (maxSlots > 0),
+    // a failed Agents window is a hard startup failure — record
+    // HARNESS_STARTUP_SUBSTRATE_FAILED (best-effort) and throw before
+    // constructing the Supervisor or recording the startup event.
+    if ((options.maxSlots ?? 0) > 0) {
+      await services.eventStore.record(DomainEventName.HARNESS_STARTUP_SUBSTRATE_FAILED, {
+        substrate: 'tmux-agents-window',
+        diagnostic: String(windowSetup.error ?? 'Agents window setup failed at startup'),
+      }).catch(() => {});
+      throw new Error(
+        `Orr Else startup blocked: tmux Agents window setup failed. ` +
+        `Fix the tmux environment and restart. ` +
+        `Error: ${String(windowSetup.error ?? 'unknown')}. ` +
+        `See report: ${startupLintReportPath(services.projectRoot)}`
+      );
+    }
+    // When maxSlots===0 (spawning disabled), the Agents window is not needed;
+    // log and continue so the coordinator can still run without spawning.
+    Logger.warn('OrrElse', 'Agents window setup failed at startup (spawning disabled — continuing)', {
       error: windowSetup.error
     });
   }
+
+  // pi-experiment-1elr.1: all hard substrates passed. Record the startup event
+  // now — after lint success, API bind, event-store init, plugin/tool
+  // registration, and tmux Agents-window check — immediately before
+  // Supervisor construction and start.
+  await services.eventStore.record(DomainEventName.HARNESS_STARTED, harnessStartedPayload);
 
   // pi-experiment-amq0.2: construct and inject required Orchestrator + RetentionScheduler
   // at the composition root — no construct-fallback inside Supervisor.
