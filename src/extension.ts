@@ -118,6 +118,7 @@ import { systemClock } from './core/Clock.js';
 import { createRuntimeServices, type RuntimeServices } from './composition/createRuntimeServices.js';
 import { assertDeclaredOutcome, isAdvanceOutcome, isTerminalState, buildV2EventVocabulary, v2ApplyTransition } from './core/FlowManager.js';
 import { emitActionRouteEvent } from './core/ActionRouteEventEmitter.js';
+import { type EvidenceBundle, type EvidenceBundleDeps } from './core/EvidenceBundleCommit.js';
 import { computeConfigFingerprint } from './core/RouteEventContract.js';
 import { ArtifactQuery } from './core/ArtifactQuery.js';
 import { HarnessEventQuery } from './core/HarnessEventQuery.js';
@@ -1332,7 +1333,7 @@ async function applyV2EvidenceDrivenTransition(
     );
   } catch (gateError) {
     Logger.error(Component.ORR_ELSE, 'v2 evidence gate threw; treating as fail', { beadId, stateId, actionId, error: String(gateError) });
-    gateOutcome = { ran: true, pass: false, failures: [], rejectMessage: String(gateError), perTool: [], evaluatedTools: [] };
+    gateOutcome = { ran: true, pass: false, failures: [], rejectMessage: String(gateError), perTool: [], evaluatedTools: [], validatedHandles: new Map() };
   }
 
   // Map gate verdict to action emits verdict.
@@ -1347,6 +1348,27 @@ async function applyV2EvidenceDrivenTransition(
   // Emit ROUTE_EVENT_EMITTED via the hutg contract.
   const configFingerprint = computeConfigFingerprint(services.configLoader.getConfigPath() || 'v2-config');
   const runId = (event as unknown as Record<string, unknown>)['sessionStateId'] as string || uuidv7();
+
+  // pi-experiment-dsm2.7: build evidence bundle from the first validated handle with a
+  // semantic artifact path, so emitActionRouteEvent can gate ROUTE_EVENT_EMITTED on the
+  // cross-check (hash/byte/boundary). Only wired when a handle with a semanticArtifactPath
+  // is available from the gate; absent when no tools produced a semantic artifact.
+  let evidenceBundle: EvidenceBundle | undefined;
+  let evidenceBundleDeps: EvidenceBundleDeps | undefined;
+  for (const [tool, handle] of gateOutcome.validatedHandles) {
+    if (handle.semanticArtifactPath) {
+      const bundleId = `${tool}:${handle.invocationId}`;
+      evidenceBundle = { bundleId, handle, artifactPath: handle.semanticArtifactPath };
+      const executionBoundaryRef = `bead:${beadId}/state:${stateId}/action:${actionId || ''}`;
+      evidenceBundleDeps = {
+        // Fingerprint is only available in worker mode; undefined skips the stale-fingerprint check.
+        currentHarnessFingerprint: session.admittedHarnessFingerprint,
+        executionBoundaryRef,
+      };
+      break;
+    }
+  }
+
   const routeResult = await emitActionRouteEvent({
     emits: action.emits,
     verdict,
@@ -1360,7 +1382,9 @@ async function applyV2EvidenceDrivenTransition(
     v2Vocab,
     v2NextState,
     evidenceRefs: [],   // coordinator gate produces no artifact refs; evidence is in the event store
-    store: services.eventStore
+    store: services.eventStore,
+    evidenceBundle,
+    evidenceBundleDeps,
   });
 
   if (!routeResult.emitted) {

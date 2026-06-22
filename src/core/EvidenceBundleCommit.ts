@@ -111,8 +111,12 @@ export interface EvidenceBundleDeps {
    * The current harness fingerprint to compare against
    * handle.admittedHarnessFingerprint (stale-fingerprint check).
    * Must be a deterministic, stable string.
+   *
+   * When absent (undefined), the fingerprint check is skipped. This is correct
+   * for coordinator-side callers that do not compute build provenance (the
+   * coordinator's admittedHarnessFingerprint is only set in worker mode).
    */
-  readonly currentHarnessFingerprint: string;
+  readonly currentHarnessFingerprint?: string;
 
   /**
    * The expected execution boundary ref (e.g. 'bead:B1/state:S1/action:A1')
@@ -350,8 +354,10 @@ export function crossCheckEvidenceBundle(
     }
   }
 
-  // STEP 5: Harness fingerprint match.
-  if (bundle.handle.admittedHarnessFingerprint !== deps.currentHarnessFingerprint) {
+  // STEP 5: Harness fingerprint match. Skipped when currentHarnessFingerprint is absent
+  // (coordinator-mode callers that do not compute build provenance).
+  if (deps.currentHarnessFingerprint !== undefined &&
+      bundle.handle.admittedHarnessFingerprint !== deps.currentHarnessFingerprint) {
     return {
       complete: false,
       reason: 'STALE_FINGERPRINT',

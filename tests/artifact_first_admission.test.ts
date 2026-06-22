@@ -474,6 +474,11 @@ describe('AC7 LOAD-BEARING: prose-only terminal advance REJECTED via real handle
     fs.mkdirSync(path.join(projectRoot, '.pi', 'npm'), { recursive: true });
     fs.writeFileSync(path.join(projectRoot, '.pi', 'settings.json'), JSON.stringify({ packages: [] }));
     fs.writeFileSync(path.join(projectRoot, '.pi', 'npm', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
+    // 1elr.12: execution-policy.json required by assertExecutionBoundaryConforming at startup.
+    fs.writeFileSync(path.join(projectRoot, '.pi', 'execution-policy.json'), JSON.stringify({
+      surfaces: { pi_process: 'host', builtin_tool: 'host', extension_tool: 'host', user_bash: 'host', mcp_server: 'host', command_project_tool: 'host', subagent: 'host' },
+      riskClasses: { writes: 'allow', external_dir_read: 'deny', external_dir_write: 'deny', network: 'deny', credential_access: 'deny', browser_oauth: 'deny', mutating_shell: 'deny', backend_side_effect: 'allow' },
+    }));
 
     const savedEnv = saveEnv(
       EnvVars.PROJECT_ROOT, EnvVars.API_PORT, EnvVars.API_BASE,
@@ -662,6 +667,11 @@ describe('AC4 UNIVERSAL FAIL-CLOSED LOAD-BEARING: state-level requiredTools gate
     fs.mkdirSync(path.join(projectRoot, '.pi', 'npm'), { recursive: true });
     fs.writeFileSync(path.join(projectRoot, '.pi', 'settings.json'), JSON.stringify({ packages: [] }));
     fs.writeFileSync(path.join(projectRoot, '.pi', 'npm', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
+    // 1elr.12: execution-policy.json required by assertExecutionBoundaryConforming at startup.
+    fs.writeFileSync(path.join(projectRoot, '.pi', 'execution-policy.json'), JSON.stringify({
+      surfaces: { pi_process: 'host', builtin_tool: 'host', extension_tool: 'host', user_bash: 'host', mcp_server: 'host', command_project_tool: 'host', subagent: 'host' },
+      riskClasses: { writes: 'allow', external_dir_read: 'deny', external_dir_write: 'deny', network: 'deny', credential_access: 'deny', browser_oauth: 'deny', mutating_shell: 'deny', backend_side_effect: 'allow' },
+    }));
 
     const savedEnv = saveEnv(
       EnvVars.PROJECT_ROOT, EnvVars.API_PORT, EnvVars.API_BASE,

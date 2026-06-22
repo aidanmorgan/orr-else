@@ -241,7 +241,7 @@ describe('AC1 — end-to-end coordinator gate with a fixture dual-mode tool', ()
     // it falsifiably by pinning the outcome's own keys to the verdict surface
     // (a future field that smuggled in a routing decision would fail here).
     expect(Object.keys(outcome).sort()).toEqual(
-      ['evaluatedTools', 'failures', 'pass', 'perTool', 'rejectMessage', 'ran'].sort()
+      ['evaluatedTools', 'failures', 'pass', 'perTool', 'rejectMessage', 'ran', 'validatedHandles'].sort()
     );
   });
 

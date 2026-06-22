@@ -717,6 +717,12 @@ export interface V2ReplayProjectionOptions {
    * Callers typically call isEvidenceBundleComplete() inside this predicate and
    * return its result. The predicate is injected here to avoid a circular import
    * (RouteEventContract ← SchemaRegistry ← EvidenceBundleCommit → SchemaRegistry).
+   *
+   * PRODUCTION WIRING DEFERRAL (dsm2.7 finding 2): replayProjectV2Transitions has
+   * no production caller in the harness yet. The replay path is currently exercised
+   * only in tests (v2_replay_quarantine.test.ts, dsm2_7_replay_bundle_wiring.test.ts).
+   * Wiring isBundleComplete into a production replay caller is deferred to the bead
+   * that introduces the harness replay/audit surface (post-dsm2.7 scope).
    */
   readonly isBundleComplete?: (
     eventData: Record<string, unknown>

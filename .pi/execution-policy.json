@@ -1,0 +1,21 @@
+{
+  "surfaces": {
+    "pi_process": "host",
+    "builtin_tool": "host",
+    "extension_tool": "host",
+    "user_bash": "host",
+    "mcp_server": "host",
+    "command_project_tool": "host",
+    "subagent": "host"
+  },
+  "riskClasses": {
+    "writes": "allow",
+    "external_dir_read": "deny",
+    "external_dir_write": "deny",
+    "network": "deny",
+    "credential_access": "deny",
+    "browser_oauth": "deny",
+    "mutating_shell": "deny",
+    "backend_side_effect": "allow"
+  }
+}
