@@ -33,6 +33,8 @@ import { DomainEventName } from '../src/constants/domain.js';
 import { PaneTranscriptDefaults } from '../src/constants/infra.js';
 import { PANE_TRANSCRIPT_SCANNER_VERSION } from '../src/core/PaneTranscriptScanner.js';
 import { BeadStateProjection } from '../src/core/BeadStateProjection.js';
+import { SlotHealthMonitor } from '../src/core/SlotHealthMonitor.js';
+import { FailureClass, LifecyclePhase, RetryBudget, NextAction } from '../src/core/FailureTaxonomy.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -488,5 +490,222 @@ describe('(g) correct diagnostic linkage: linkedRecoveryEventType matches recove
     expect(PaneTranscriptDefaults.EVIDENCE_MAX_LINES).toBeGreaterThan(0);
     expect(Number.isInteger(PaneTranscriptDefaults.EVIDENCE_SCAN_WINDOW_MS)).toBe(true);
     expect(PaneTranscriptDefaults.EVIDENCE_SCAN_WINDOW_MS).toBeGreaterThan(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Helpers for SlotHealthMonitor integration tests
+// ---------------------------------------------------------------------------
+
+/**
+ * Build a minimal SlotHealthMonitor with real-enough fakes.
+ * The event store mock returns {id} from record() so that
+ * npTranscriptEvidenceEventId gets populated correctly.
+ */
+function makeSlotHealthMonitor(opts: {
+  projectRoot?: string;
+  getAdmittedHarnessFingerprint?: () => string;
+  captureBeadPaneTextResult?: string;
+}) {
+  const records: Array<{ event: string; data: Record<string, unknown>; id: string }> = [];
+  let seq = 0;
+
+  const eventStore = {
+    records,
+    record: vi.fn(async (event: string, data: Record<string, unknown>) => {
+      const id = `ev-${++seq}`;
+      records.push({ event, data, id });
+      return { id };
+    }),
+    latestEventsForBeads: vi.fn(async () => new Map()),
+    eventsForBeads: vi.fn(async () => new Map()),
+    readAll: vi.fn(async () => [])
+  };
+
+  const captureBeadPaneText = vi.fn(async (_beadId: string) =>
+    opts.captureBeadPaneTextResult ?? 'error: command failed\nprocess exited\n'
+  );
+
+  const factory = {
+    getLiveTeammateBeadIds: vi.fn(async () => new Set<string>()),
+    getActiveTeammateCount: vi.fn(async () => 0),
+    getAvailableSlots: vi.fn(async () => 1),
+    terminateTeammatesForBead: vi.fn(async () => ({ terminatedPaneIds: [] })),
+    captureBeadPaneText,
+    spawnTeammateInTmux: vi.fn(async () => ({ success: true, paneId: '%1' }))
+  };
+
+  const configLoader = {
+    load: vi.fn(async () => ({ settings: { harnessRestartEvent: 'HARNESS_RESTART' } })),
+    getConfigPath: () => '/fake/config'
+  };
+
+  const server = {
+    getHeartbeatSnapshot: () => [] as Array<{ workerId: string; beadId?: string; stateId?: string; timestampMs: number }>
+  };
+
+  const beadsPort = {
+    ready: vi.fn(async () => []),
+    list: vi.fn(async () => ({ items: [] })),
+    getBead: vi.fn(async (id: string) => ({ id, status: 'open' })),
+    claim: vi.fn(async ({ id }: { id: string }) => ({ id })),
+    release: vi.fn(async () => {}),
+    updateStatus: vi.fn(async () => {}),
+    invalidateCache: vi.fn()
+  };
+
+  const clock = {
+    now: () => 1_700_000_000_000,
+    date: (ms?: number) => new Date(ms ?? 1_700_000_000_000)
+  };
+
+  const taxonomyFields = vi.fn(() => ({
+    taxonomyClass: 'worker_process_loss',
+    lifecyclePhase: LifecyclePhase.RUNNING,
+    taxonomyRowId: 'worker_process_loss.running.available',
+    taxonomyAction: 'bounded_retry',
+    retryBudget: RetryBudget.AVAILABLE
+  }));
+
+  const routeTaxonomy = vi.fn((_cls: FailureClass, _phase: LifecyclePhase, _budget: RetryBudget) => ({
+    rowId: 'worker_process_loss.running.available',
+    nextAction: NextAction.BOUNDED_RETRY,
+    description: 'Teammate process exited during run — bounded retry within budget.'
+  }));
+
+  const markBeadExited = vi.fn();
+  const quarantineBead = vi.fn(async () => {});
+  const harnessRestartEvent = vi.fn(async () => 'HARNESS_RESTART');
+  const isSchedulingPaused = vi.fn(() => false);
+  const pruneDurablyInactiveStartedBeads = vi.fn(async () => {});
+
+  const monitor = new SlotHealthMonitor(
+    eventStore as any,
+    configLoader as any,
+    factory as any,
+    server as any,
+    beadsPort as any,
+    1,
+    clock as any,
+    new Set<string>(),
+    new Map<string, number>(),
+    () => new Set<string>(),
+    pruneDurablyInactiveStartedBeads,
+    markBeadExited,
+    quarantineBead,
+    taxonomyFields,
+    routeTaxonomy,
+    harnessRestartEvent,
+    isSchedulingPaused,
+    undefined, // logger — use default
+    opts.projectRoot,
+    opts.getAdmittedHarnessFingerprint
+  );
+
+  return { monitor, records, eventStore, captureBeadPaneText };
+}
+
+// ---------------------------------------------------------------------------
+// (h) Real SlotHealthMonitor recovery path with projectRoot set
+// ---------------------------------------------------------------------------
+
+describe('(h) real SlotHealthMonitor/recoverInactiveBeads recovery path with services.projectRoot set', () => {
+  let root: string;
+  beforeEach(() => { root = makeTempRoot(); });
+  afterEach(() => cleanup(root));
+
+  it('records TMUX_TRANSCRIPT_EVIDENCE_RECORDED and AGENT_TURN_FAILED carries matching artifactPath and eventId', async () => {
+    const { monitor, records } = makeSlotHealthMonitor({ projectRoot: root });
+
+    await monitor.recoverInactiveBeads(
+      ['bead-test'],          // inactiveBeadIds
+      [],                      // effectiveLiveBeadIds (empty so final-blocked path is skipped)
+      new Map(),               // latestProgressEvents
+      [],                      // heartbeatDetails
+      1                        // noProgressTimeoutMs — effectively zero, so the bead is processed
+    );
+
+    const evidenceRecord = records.find(r => r.event === DomainEventName.TMUX_TRANSCRIPT_EVIDENCE_RECORDED);
+    expect(evidenceRecord, 'TMUX_TRANSCRIPT_EVIDENCE_RECORDED must be recorded when projectRoot is set').toBeDefined();
+
+    const turnFailedRecord = records.find(r => r.event === DomainEventName.AGENT_TURN_FAILED);
+    expect(turnFailedRecord, 'AGENT_TURN_FAILED must be recorded').toBeDefined();
+
+    // The recovery event must reference the artifact that was written.
+    expect(turnFailedRecord!.data.transcriptEvidenceArtifactPath).toBe(evidenceRecord!.data.artifactPath);
+    // The recovery event must reference the evidence event id.
+    expect(turnFailedRecord!.data.transcriptEvidenceEventId).toBe(evidenceRecord!.id);
+
+    // The artifact file must exist on disk.
+    expect(fs.existsSync(evidenceRecord!.data.artifactPath as string)).toBe(true);
+  });
+
+  it('TMUX_TRANSCRIPT_EVIDENCE_RECORDED.linkedRecoveryEventType matches the actual recovery event type, and recovery event transcriptEvidenceEventId matches evidence event id', async () => {
+    const { monitor, records } = makeSlotHealthMonitor({ projectRoot: root });
+
+    await monitor.recoverInactiveBeads(
+      ['bead-link'],
+      [],
+      new Map(),
+      [],
+      1
+    );
+
+    const evidenceRecord = records.find(r => r.event === DomainEventName.TMUX_TRANSCRIPT_EVIDENCE_RECORDED);
+    expect(evidenceRecord).toBeDefined();
+
+    // Find the actual recovery event emitted after the evidence event.
+    const recoveryRecord = records.find(r =>
+      r.event === DomainEventName.AGENT_TURN_FAILED ||
+      r.event === DomainEventName.HARNESS_RESTART_REQUESTED
+    );
+    expect(recoveryRecord).toBeDefined();
+
+    // Linkage assertion against actual emitted events (not hardcoded literals):
+    // 1. The evidence event's linkedRecoveryEventType must equal the type of the recovery event.
+    expect(evidenceRecord!.data.linkedRecoveryEventType).toBe(recoveryRecord!.event);
+    // 2. The recovery event's transcriptEvidenceEventId must equal the evidence event's actual id.
+    expect(recoveryRecord!.data.transcriptEvidenceEventId).toBe(evidenceRecord!.id);
+    // 3. HARNESS_RESTART_REQUESTED (if present) must also carry both fields.
+    const restartRecord = records.find(r => r.event === DomainEventName.HARNESS_RESTART_REQUESTED);
+    if (restartRecord) {
+      expect(restartRecord.data.transcriptEvidenceArtifactPath).toBe(evidenceRecord!.data.artifactPath);
+      expect(restartRecord.data.transcriptEvidenceEventId).toBe(evidenceRecord!.id);
+    }
+  });
+
+  it('AGENT_TURN_FAILED carries transcriptEvidenceMissing when projectRoot cannot be written to', async () => {
+    // Use a file path as projectRoot — mkdir will fail inside persistTmuxTranscriptEvidence.
+    const blockingFile = path.join(os.tmpdir(), `dsm29-block-shm-${Date.now()}.txt`);
+    fs.writeFileSync(blockingFile, 'blocking');
+    const badRoot = blockingFile + '/notadir';
+    try {
+      const { monitor, records } = makeSlotHealthMonitor({
+        projectRoot: badRoot,
+        captureBeadPaneTextResult: 'error: fatal crash\nprocess exited 1\n'
+      });
+
+      await monitor.recoverInactiveBeads(
+        ['bead-missing'],
+        [],
+        new Map(),
+        [],
+        1
+      );
+
+      // No evidence event should be recorded (write failed).
+      const evidenceRecord = records.find(r => r.event === DomainEventName.TMUX_TRANSCRIPT_EVIDENCE_RECORDED);
+      expect(evidenceRecord).toBeUndefined();
+
+      // AGENT_TURN_FAILED must still be recorded (recovery is not blocked).
+      const turnFailedRecord = records.find(r => r.event === DomainEventName.AGENT_TURN_FAILED);
+      expect(turnFailedRecord, 'AGENT_TURN_FAILED must still be recorded when evidence write fails').toBeDefined();
+
+      // transcriptEvidenceMissing must be set with a reason string.
+      expect(typeof turnFailedRecord!.data.transcriptEvidenceMissing).toBe('string');
+      expect((turnFailedRecord!.data.transcriptEvidenceMissing as string).length).toBeGreaterThan(0);
+    } finally {
+      fs.rmSync(blockingFile, { force: true });
+    }
   });
 });
