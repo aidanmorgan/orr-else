@@ -524,3 +524,186 @@ describe('AC4 replay: progress event ignored when bundle is incomplete (replay p
     expect(complete).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// NOT in REPLAY_CRITICAL: sentinel block (acceptance criteria check)
+// ---------------------------------------------------------------------------
+
+describe('NOT in REPLAY_CRITICAL', () => {
+  it('EVIDENCE_BUNDLE_QUARANTINED is NOT in REPLAY_CRITICAL_EVENT_TYPES (load-bearing registration check)', () => {
+    expect(REPLAY_CRITICAL_EVENT_TYPES.has(DomainEventName.EVIDENCE_BUNDLE_QUARANTINED)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Wiring: emitActionRouteEvent + bundle gate (finding 1)
+// ---------------------------------------------------------------------------
+// These tests prove commitEvidenceBundle() is wired into the real emitter path.
+// A ROUTE_EVENT_EMITTED cannot be recorded until the referenced bundle passes
+// crossCheckEvidenceBundle. Removing the wiring would flip tampered-bundle
+// tests from quarantined→committed.
+// ---------------------------------------------------------------------------
+
+import {
+  emitActionRouteEvent,
+  type EmitsMapping,
+} from '../src/core/ActionRouteEventEmitter.js';
+import { computeConfigFingerprint } from '../src/core/RouteEventContract.js';
+
+const TEST_VOCAB = new Map([
+  ['PLAN_ACCEPTED', 'advance'],
+  ['PLAN_REJECTED', 'failure'],
+]);
+
+const EMIT_FINGERPRINT = computeConfigFingerprint('test-dsm2.7-wiring');
+
+const EMITS: EmitsMapping = { pass: 'PLAN_ACCEPTED', fail: 'PLAN_REJECTED' };
+
+describe('Wiring: emitActionRouteEvent() gated by commitEvidenceBundle() (finding 1)', () => {
+  it(
+    'LOAD-BEARING: complete bundle → ROUTE_EVENT_EMITTED is recorded (wiring pass path)',
+    async () => {
+      const dir = makeTmpDir(); tmpDirs.push(dir);
+      const { bundle } = writeFullBundle(dir);
+
+      const recorded: Array<{ event: string; data: unknown }> = [];
+      const store = {
+        async record(event: string, data: unknown) { recorded.push({ event, data }); }
+      };
+
+      const result = await emitActionRouteEvent({
+        emits: EMITS,
+        verdict: 'pass',
+        emitterType: 'verifier',
+        emitterId: 'plan-verifier',
+        beadId: 'B1',
+        stateId: 'Planning',
+        actionId: 'formulate-plan',
+        runId: 'run-001',
+        configFingerprint: EMIT_FINGERPRINT,
+        v2Vocab: TEST_VOCAB,
+        v2NextState: 'Implementing',
+        evidenceRefs: [],
+        store,
+        evidenceBundle: bundle,
+        evidenceBundleDeps: makeDeps(),
+      });
+
+      // Bundle passed — ROUTE_EVENT_EMITTED must be written
+      expect(result.emitted).toBe(true);
+      // The ROUTE_EVENT_EMITTED must be in the store (written by commitEvidenceBundle→store.record)
+      const routeEvt = recorded.find(r => r.event === DomainEventName.ROUTE_EVENT_EMITTED);
+      expect(routeEvt).toBeDefined();
+      const quarantineEvt = recorded.find(r => r.event === DomainEventName.EVIDENCE_BUNDLE_QUARANTINED);
+      expect(quarantineEvt).toBeUndefined();
+    }
+  );
+
+  it(
+    'LOAD-BEARING: tampered bundle (HASH_MISMATCH) → EVIDENCE_BUNDLE_QUARANTINED, NOT ROUTE_EVENT_EMITTED',
+    async () => {
+      const dir = makeTmpDir(); tmpDirs.push(dir);
+      const { artifactPath, bundle } = writeFullBundle(dir);
+      // Tamper — same byte count, different content
+      fs.writeFileSync(artifactPath, '{"hello":"XXXXX"}', 'utf8');
+
+      const recorded: Array<{ event: string; data: unknown }> = [];
+      const store = {
+        async record(event: string, data: unknown) { recorded.push({ event, data }); }
+      };
+
+      const result = await emitActionRouteEvent({
+        emits: EMITS,
+        verdict: 'pass',
+        emitterType: 'verifier',
+        emitterId: 'plan-verifier',
+        beadId: 'B1',
+        stateId: 'Planning',
+        actionId: 'formulate-plan',
+        runId: 'run-001',
+        configFingerprint: EMIT_FINGERPRINT,
+        v2Vocab: TEST_VOCAB,
+        v2NextState: 'Implementing',
+        evidenceRefs: [],
+        store,
+        evidenceBundle: bundle,
+        evidenceBundleDeps: makeDeps(),
+      });
+
+      // LOAD-BEARING: removing the commitEvidenceBundle wiring would flip this to emitted:true
+      expect(result.emitted).toBe(false);
+      const quarantineEvt = recorded.find(r => r.event === DomainEventName.EVIDENCE_BUNDLE_QUARANTINED);
+      expect(quarantineEvt).toBeDefined();
+      const routeEvt = recorded.find(r => r.event === DomainEventName.ROUTE_EVENT_EMITTED);
+      expect(routeEvt).toBeUndefined();
+    }
+  );
+
+  it(
+    'LOAD-BEARING: stale fingerprint → EVIDENCE_BUNDLE_QUARANTINED, NOT ROUTE_EVENT_EMITTED',
+    async () => {
+      const dir = makeTmpDir(); tmpDirs.push(dir);
+      const { bundle } = writeFullBundle(dir);
+
+      const recorded: Array<{ event: string; data: unknown }> = [];
+      const store = {
+        async record(event: string, data: unknown) { recorded.push({ event, data }); }
+      };
+
+      const result = await emitActionRouteEvent({
+        emits: EMITS,
+        verdict: 'pass',
+        emitterType: 'verifier',
+        emitterId: 'plan-verifier',
+        beadId: 'B1',
+        stateId: 'Planning',
+        actionId: 'formulate-plan',
+        runId: 'run-001',
+        configFingerprint: EMIT_FINGERPRINT,
+        v2Vocab: TEST_VOCAB,
+        v2NextState: 'Implementing',
+        evidenceRefs: [],
+        store,
+        evidenceBundle: bundle,
+        // STALE: different fingerprint
+        evidenceBundleDeps: makeDeps({ currentHarnessFingerprint: 'sha256:DIFFERENT_FINGERPRINT' }),
+      });
+
+      // LOAD-BEARING: removing the wiring would flip this to emitted:true
+      expect(result.emitted).toBe(false);
+      const quarantineEvt = recorded.find(r => r.event === DomainEventName.EVIDENCE_BUNDLE_QUARANTINED);
+      expect(quarantineEvt).toBeDefined();
+    }
+  );
+
+  it(
+    'no evidenceBundle provided → emitActionRouteEvent falls through to applyV2RouteEvent (existing behaviour)',
+    async () => {
+      // Without a bundle, emitActionRouteEvent must behave as before (no bundle check).
+      const recorded: Array<{ event: string; data: unknown }> = [];
+      const store = {
+        async record(event: string, data: unknown) { recorded.push({ event, data }); }
+      };
+
+      const result = await emitActionRouteEvent({
+        emits: EMITS,
+        verdict: 'pass',
+        emitterType: 'verifier',
+        emitterId: 'plan-verifier',
+        beadId: 'B1',
+        stateId: 'Planning',
+        actionId: 'formulate-plan',
+        runId: 'run-001',
+        configFingerprint: EMIT_FINGERPRINT,
+        v2Vocab: TEST_VOCAB,
+        v2NextState: 'Implementing',
+        evidenceRefs: [],
+        store,
+        // No evidenceBundle — existing behaviour
+      });
+
+      expect(result.emitted).toBe(true);
+      expect(recorded.find(r => r.event === DomainEventName.ROUTE_EVENT_EMITTED)).toBeDefined();
+    }
+  );
+});

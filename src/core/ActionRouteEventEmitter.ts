@@ -38,6 +38,12 @@ import {
   type RouteEventStore,
   type EmitterType,
 } from './RouteEventContract.js';
+import {
+  commitEvidenceBundle,
+  type EvidenceBundle,
+  type EvidenceBundleDeps,
+  type EvidenceBundleStore,
+} from './EvidenceBundleCommit.js';
 
 // ---------------------------------------------------------------------------
 // Verdict type
@@ -110,6 +116,19 @@ export interface EmitActionRouteEventOptions {
   readonly evidenceRefs: readonly RouteEvidenceRef[];
   /** Event store to record ROUTE_EVENT_EMITTED into. */
   readonly store: RouteEventStore;
+  /**
+   * Optional: evidence bundle for cross-check gating (pi-experiment-dsm2.7).
+   * When provided, the progress-visible event is ONLY recorded after
+   * commitEvidenceBundle() passes crossCheckEvidenceBundle(). If the cross-check
+   * fails, EVIDENCE_BUNDLE_QUARANTINED is recorded instead and { emitted:false }
+   * is returned. When absent, no bundle check is performed (existing behaviour).
+   */
+  readonly evidenceBundle?: EvidenceBundle;
+  /**
+   * Required when evidenceBundle is provided. Cross-check dependencies for
+   * commitEvidenceBundle(): current harness fingerprint + execution boundary ref.
+   */
+  readonly evidenceBundleDeps?: EvidenceBundleDeps;
 }
 
 // ---------------------------------------------------------------------------
@@ -127,7 +146,10 @@ export interface EmitActionRouteEventOptions {
  *   1. Look up the configured event name for the verdict in emits mapping.
  *   2. If no event is configured for this verdict (e.g. blocked without emits.blocked),
  *      return { emitted: false, rejectReason: 'NOT_IN_VOCABULARY' }.
- *   3. Call applyV2RouteEvent with the resolved event name + all identity/evidence fields.
+ *   3a. If options.evidenceBundle is provided: call commitEvidenceBundle(). If the bundle
+ *       cross-check fails, EVIDENCE_BUNDLE_QUARANTINED is recorded (by commitEvidenceBundle)
+ *       and { emitted:false } is returned immediately.
+ *   3b. If no evidenceBundle: call applyV2RouteEvent directly (existing behaviour).
  *   4. Return the V2RouteEventResult (with routeEventId for STATE_TRANSITION_APPLIED linkage).
  *
  * ANTI-PROSE GUARANTEE:
@@ -159,6 +181,8 @@ export async function emitActionRouteEvent(
     v2NextState,
     evidenceRefs,
     store,
+    evidenceBundle,
+    evidenceBundleDeps,
   } = options;
 
   // Step 1: look up the configured event name for this verdict.
@@ -175,9 +199,70 @@ export async function emitActionRouteEvent(
     return { emitted: false, rejectReason: 'NOT_IN_VOCABULARY' };
   }
 
-  // Step 3: delegate to applyV2RouteEvent (6k8e) for schema validation, vocab check,
-  // evidence strictness, uuidv7 routeEventId generation, and event store recording.
-  // This is the ONLY path that produces ROUTE_EVENT_EMITTED for tool/verifier actions.
+  // Step 3a: evidence-bundle cross-check gate (dsm2.7).
+  // When a bundle is provided, ROUTE_EVENT_EMITTED is ONLY written after
+  // commitEvidenceBundle() passes crossCheckEvidenceBundle(). On failure,
+  // EVIDENCE_BUNDLE_QUARANTINED is written to store instead.
+  //
+  // Implementation: applyV2RouteEvent first builds + validates the payload and
+  // writes to a capturing store (no side effects). commitEvidenceBundle then
+  // either forwards the captured write to the real store (pass) or writes
+  // EVIDENCE_BUNDLE_QUARANTINED to the real store (fail).
+  if (evidenceBundle !== undefined && evidenceBundleDeps !== undefined) {
+    // Capture the validated payload from applyV2RouteEvent without writing it.
+    let capturedEventType: string | undefined;
+    let capturedPayload: unknown;
+    const capturingStore: EvidenceBundleStore = {
+      async record(evtType: string, payload: unknown): Promise<void> {
+        capturedEventType = evtType;
+        capturedPayload = payload;
+      }
+    };
+
+    const routeResult = await applyV2RouteEvent(
+      {
+        beadId,
+        stateId,
+        actionId,
+        runId,
+        emitterType,
+        emitterId,
+        eventName,
+        evidenceRefs,
+        configFingerprint,
+        v2Vocab,
+        v2NextState,
+      },
+      capturingStore
+    );
+
+    // If applyV2RouteEvent rejected (vocab/evidence check), nothing was captured;
+    // return its result directly without a bundle check (no event to gate).
+    if (!routeResult.emitted || capturedEventType === undefined) {
+      return routeResult;
+    }
+
+    // commitEvidenceBundle runs crossCheckEvidenceBundle:
+    //   - pass  → writes the captured ROUTE_EVENT_EMITTED to the real store.
+    //   - fail  → writes EVIDENCE_BUNDLE_QUARANTINED to the real store.
+    const bundleResult = await commitEvidenceBundle(
+      evidenceBundle,
+      capturedEventType,
+      capturedPayload,
+      store,
+      evidenceBundleDeps
+    );
+
+    if (bundleResult.committed) {
+      return routeResult;
+    }
+    // Bundle failed; EVIDENCE_BUNDLE_QUARANTINED already written by commitEvidenceBundle.
+    return { emitted: false };
+  }
+
+  // Step 3b: no bundle check — delegate to applyV2RouteEvent directly (existing
+  // behaviour). This is the ONLY path that produces ROUTE_EVENT_EMITTED for
+  // tool/verifier actions without bundle gating.
   return applyV2RouteEvent(
     {
       beadId,
