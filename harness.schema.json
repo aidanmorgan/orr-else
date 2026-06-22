@@ -590,6 +590,32 @@
                       "ensureDir": {
                         "type": "boolean",
                         "description": "Harness ensures the artifact's parent directory exists (mkdir -p)."
+                      },
+                      "semanticType": {
+                        "type": "string",
+                        "description": "pi-experiment-dsm2.4: Human-readable semantic classification of this artifact (e.g. 'planContract', 'requirementsAnalysis'). Propagated into the artifact manifest."
+                      },
+                      "contentSchemaId": {
+                        "type": "string",
+                        "description": "pi-experiment-dsm2.4: Schema registry ID for the artifact content (e.g. 'cerdiwen.artifact.planContract'). Propagated into the artifact manifest."
+                      },
+                      "contentSchemaVersion": {
+                        "type": "string",
+                        "description": "pi-experiment-dsm2.4: Semver version of the content schema. Propagated into the artifact manifest."
+                      },
+                      "retentionClass": {
+                        "type": "string",
+                        "enum": ["semantic", "transport", "scratch"],
+                        "description": "pi-experiment-dsm2.4: Retention class for the artifact manifest. 'semantic' = kept for replay/audit; 'transport' = transient coordination; 'scratch' = ephemeral."
+                      },
+                      "replayCritical": {
+                        "type": "boolean",
+                        "description": "pi-experiment-dsm2.4: If true, the artifact is protected from retention cleanup when a valid manifest with retentionClass='semantic' is present."
+                      },
+                      "verifierConsumptionPolicy": {
+                        "type": "string",
+                        "enum": ["required", "advisory", "none"],
+                        "description": "pi-experiment-dsm2.4: Policy for verifier manifest consumption. 'required' = verifier must validate manifest; 'advisory' = soft check; 'none' = no manifest verification."
                       }
                     }
                   }

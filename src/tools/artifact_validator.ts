@@ -32,6 +32,7 @@ import {
   type VerifyContext,
   type VerifyResult
 } from '../contract.js';
+import { loadValidatedManifest } from '../core/ArtifactManifest.js';
 
 /** The tool name this built-in registers its verify() under. */
 export const ARTIFACT_VALIDATOR_TOOL = 'artifact_validator';
@@ -53,8 +54,16 @@ type ArtifactCheck =
  *                 (An absent artifact means the producing tool did-not-run for
  *                 this artifact; the fold turns this into NOT_APPLICABLE.)
  *   - valid     — present, non-empty, and (if it looks like JSON) parses cleanly.
+ *                 When a manifest sidecar exists it is also validated.
  *   - malformed — present but structurally invalid: whitespace-only despite a
- *                 non-zero size, or JSON-looking content that fails to parse.
+ *                 non-zero size, JSON-looking content that fails to parse, OR
+ *                 a manifest sidecar that exists but fails validation (dsm2.4).
+ *
+ * dsm2.4 manifest gate: if `<artifactPath>.manifest.json` exists, it is loaded
+ * and validated via loadValidatedManifest(). A missing manifest for an artifact
+ * that declares one in the sidecar path is a malformed outcome (fail-closed).
+ * This is GENERIC — the validator does not inspect artifact names; it responds
+ * to the presence of a manifest sidecar for any artifact.
  */
 function checkArtifact(name: string, artifactPath: string): ArtifactCheck {
   if (!artifactPath) {
@@ -62,6 +71,29 @@ function checkArtifact(name: string, artifactPath: string): ArtifactCheck {
   }
 
   const absolute = resolve(artifactPath);
+
+  // ---- dsm2.4: manifest sidecar gate (generic, fail-closed) ----
+  // If a manifest sidecar exists for this artifact, validate it BEFORE checking
+  // artifact presence. A manifest present-but-invalid is always a FAIL regardless
+  // of whether the artifact itself is present.
+  //
+  // NOTE: when the artifact file does not exist but the manifest DOES exist, the
+  // manifest validation will fail with 'stale' (integrity check fails). This is
+  // correct: a manifest pointing at a missing artifact is a malformed outcome.
+  const manifestPath = `${absolute}.manifest.json`;
+  if (existsSync(manifestPath)) {
+    const manifestResult = loadValidatedManifest(absolute);
+    if (!manifestResult.valid) {
+      const diagnosticKinds = manifestResult.diagnostics.map(d => d.kind).join(', ');
+      return {
+        name,
+        outcome: 'malformed',
+        reason: `${name}: artifact manifest validation failed [${diagnosticKinds}]: ${manifestResult.errors.join('; ')}`
+      };
+    }
+    // Manifest is valid — continue to artifact presence check below.
+  }
+
   if (!existsSync(absolute)) {
     return { name, outcome: 'absent', reason: `${name}: artifact path does not exist (${absolute}).` };
   }

@@ -481,6 +481,48 @@ export interface ArtifactTemplate {
   writable?: boolean;
   /** When true, the harness ensures the artifact's parent directory exists (mkdir -p). */
   ensureDir?: boolean;
+
+  // ---- dsm2.4: consumer-declared manifest metadata ----
+  // When retentionClass is 'semantic', the harness writes a validated sidecar
+  // manifest next to the artifact and consumer boundaries (gate, query, replay,
+  // retention) must load and validate it before trusting the artifact.
+
+  /**
+   * Consumer-declared semantic type for this artifact
+   * (e.g. 'requirementsAnalysis', 'planContract').
+   * Required when retentionClass is 'semantic'.
+   */
+  semanticType?: string;
+  /**
+   * Schema id for the artifact content (e.g. 'cerdiwen.artifact.planContract').
+   * Required when retentionClass is 'semantic' (startup lint enforces this).
+   */
+  contentSchemaId?: string;
+  /** Version of the content schema (semver, e.g. '1.0.0'). */
+  contentSchemaVersion?: string;
+  /**
+   * Retention class for this artifact.
+   *   semantic  — harness-owned, schema-validated; manifest required.
+   *   transport — intermediate wire artifact; may compact after bead closes.
+   *   scratch   — ephemeral; may reclaim at any time.
+   * Default: 'scratch' when absent.
+   */
+  retentionClass?: 'semantic' | 'transport' | 'scratch';
+  /**
+   * Whether this artifact is replay-critical.
+   * A replay-critical semantic artifact cannot be reclaimed by retention unless
+   * a current-schema validated replacement manifest has already been committed.
+   * Required when retentionClass is 'semantic' (startup lint enforces this).
+   */
+  replayCritical?: boolean;
+  /**
+   * How the verifier gate should treat this artifact.
+   *   required  — gate FAILS if the artifact or manifest is absent/invalid.
+   *   advisory  — gate records a warning but does not fail.
+   *   none      — gate does not check this artifact.
+   * Default: 'none' when absent.
+   */
+  verifierConsumptionPolicy?: 'required' | 'advisory' | 'none';
 }
 
 export type ArtifactTemplateConfig = string | ArtifactTemplate;

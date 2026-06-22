@@ -2645,3 +2645,136 @@ describe('RetentionCleanup — cp8u: bounded batch ceilings', () => {
     expect(result.backpressureActive).toBe(false); // nothing removed, no ceiling hit
   });
 });
+
+// ---------------------------------------------------------------------------
+// dsm2.4: manifest protection in scanArea — replay-critical semantic artifacts
+// cannot be reclaimed unless a current-schema replacement manifest is committed
+// ---------------------------------------------------------------------------
+
+import {
+  buildArtifactManifest as buildRetentionManifest,
+  writeArtifactManifest as writeRetentionManifest,
+  type BuildArtifactManifestInput as RetentionManifestInput,
+} from '../src/core/ArtifactManifest.js';
+import { scanArea } from '../src/core/retention/RetentionScanner.js';
+import type { RetentionAreaSummary } from '../src/core/retention/RetentionTypes.js';
+
+function makeRetentionManifestInput(artifactPath: string, replayCritical = true, retentionClass: 'semantic' | 'transport' | 'scratch' = 'semantic'): RetentionManifestInput {
+  return {
+    artifactId: 'semanticArtifact',
+    producingTool: 'plan_contract',
+    producingAction: 'verify',
+    runId: 'run-001',
+    beadId: 'bead-001',
+    stateId: 'Planning',
+    actionId: 'a1',
+    semanticType: 'planContract',
+    contentSchemaId: 'cerdiwen.artifact.planContract',
+    contentSchemaVersion: '1.0.0',
+    artifactPath,
+    retentionClass,
+    replayCritical,
+    verifierConsumptionPolicy: 'required',
+  };
+}
+
+describe('dsm2.4: manifest protection — replay-critical semantic artifacts survive retention', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'retention-manifest-test-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('replay-critical semantic artifact WITH valid manifest is NOT removed by scanArea (even when aged out)', () => {
+    const artifactPath = path.join(tmpDir, 'semantic.json');
+    fs.writeFileSync(artifactPath, JSON.stringify({ data: 'important' }));
+    const manifest = buildRetentionManifest(makeRetentionManifestInput(artifactPath));
+    writeRetentionManifest(manifest);
+
+    // Set mtime to very old (8 days ago)
+    const oldMtimeMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
+    const oldMtimeSec = oldMtimeMs / 1000;
+    fs.utimesSync(artifactPath, oldMtimeSec, oldMtimeSec);
+
+    const summary: RetentionAreaSummary = scanArea(tmpDir, 'test-area', NOW_MS, TWO_DAYS_MS);
+    // The semantic artifact must survive (manifest protection)
+    expect(fs.existsSync(artifactPath)).toBe(true);
+    expect(summary.filesRemoved).toBe(0);
+  });
+
+  it('replay-critical semantic artifact WITHOUT a manifest CAN be removed by scanArea when aged out', () => {
+    const artifactPath = path.join(tmpDir, 'no-manifest.json');
+    fs.writeFileSync(artifactPath, JSON.stringify({ data: 'removable' }));
+    // No manifest written
+
+    const oldMtimeMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
+    const oldMtimeSec = oldMtimeMs / 1000;
+    fs.utimesSync(artifactPath, oldMtimeSec, oldMtimeSec);
+
+    const summary: RetentionAreaSummary = scanArea(tmpDir, 'test-area', NOW_MS, TWO_DAYS_MS);
+    expect(summary.filesRemoved).toBeGreaterThan(0);
+    expect(fs.existsSync(artifactPath)).toBe(false);
+  });
+
+  it('transport retentionClass artifact (replayCritical:false) CAN be reclaimed even with manifest', () => {
+    const artifactPath = path.join(tmpDir, 'transport.json');
+    fs.writeFileSync(artifactPath, JSON.stringify({ data: 'transport' }));
+    // Write a transport manifest (NOT replayCritical)
+    const manifest = buildRetentionManifest(makeRetentionManifestInput(artifactPath, false, 'transport'));
+    writeRetentionManifest(manifest);
+
+    const oldMtimeMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
+    const oldMtimeSec = oldMtimeMs / 1000;
+    fs.utimesSync(artifactPath, oldMtimeSec, oldMtimeSec);
+
+    const summary: RetentionAreaSummary = scanArea(tmpDir, 'test-area', NOW_MS, TWO_DAYS_MS);
+    // Transport artifacts are NOT protected by manifest (replayCritical:false)
+    expect(summary.filesRemoved).toBeGreaterThan(0);
+    expect(fs.existsSync(artifactPath)).toBe(false);
+  });
+
+  it('replay-critical semantic artifact becomes reclaimable after its manifest is invalidated (replacement committed)', () => {
+    const artifactPath = path.join(tmpDir, 'semantic-replaced.json');
+    fs.writeFileSync(artifactPath, JSON.stringify({ data: 'original' }));
+    const manifest = buildRetentionManifest(makeRetentionManifestInput(artifactPath));
+    writeRetentionManifest(manifest);
+
+    // Age out the artifact
+    const oldMtimeMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
+    const oldMtimeSec = oldMtimeMs / 1000;
+    fs.utimesSync(artifactPath, oldMtimeSec, oldMtimeSec);
+
+    // First scan: artifact survives (protected by valid manifest)
+    const summary1: RetentionAreaSummary = scanArea(tmpDir, 'test-area', NOW_MS, TWO_DAYS_MS);
+    expect(fs.existsSync(artifactPath)).toBe(true);
+    expect(summary1.filesRemoved).toBe(0);
+
+    // Simulate replacement: tamper the artifact so the manifest hash no longer matches
+    // (equivalent to a new version replacing the old one, invalidating the old manifest)
+    fs.writeFileSync(artifactPath, JSON.stringify({ data: 'replaced' }));
+    // Update mtime to still old
+    fs.utimesSync(artifactPath, oldMtimeSec, oldMtimeSec);
+
+    // Second scan: manifest is now invalid (hash mismatch) → artifact is reclaimable
+    const summary2: RetentionAreaSummary = scanArea(tmpDir, 'test-area', NOW_MS, TWO_DAYS_MS);
+    expect(summary2.filesRemoved).toBeGreaterThan(0);
+  });
+
+  it('scratch retentionClass artifact CAN be reclaimed even with a manifest', () => {
+    const artifactPath = path.join(tmpDir, 'scratch.json');
+    fs.writeFileSync(artifactPath, JSON.stringify({ data: 'scratch' }));
+    const manifest = buildRetentionManifest(makeRetentionManifestInput(artifactPath, false, 'scratch'));
+    writeRetentionManifest(manifest);
+
+    const oldMtimeMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
+    const oldMtimeSec = oldMtimeMs / 1000;
+    fs.utimesSync(artifactPath, oldMtimeSec, oldMtimeSec);
+
+    const summary: RetentionAreaSummary = scanArea(tmpDir, 'test-area', NOW_MS, TWO_DAYS_MS);
+    expect(summary.filesRemoved).toBeGreaterThan(0);
+  });
+});

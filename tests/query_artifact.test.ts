@@ -1732,3 +1732,121 @@ describe('ArtifactQuery — schema mode', () => {
     expect(resultJson).not.toContain('"v_1"');
   });
 });
+
+// ---------------------------------------------------------------------------
+// dsm2.4: query_artifact manifest gate — rejects declared semantic artifact
+// whose manifest is missing or invalid
+// ---------------------------------------------------------------------------
+
+import * as nodePath from 'node:path';
+import {
+  buildArtifactManifest as buildManifestForQuery,
+  writeArtifactManifest as writeManifestForQuery,
+  ARTIFACT_MANIFEST_SCHEMA_VERSION as MANIFEST_SCHEMA_VERSION,
+  type BuildArtifactManifestInput as ManifestInput,
+} from '../src/core/ArtifactManifest.js';
+
+function makeQueryManifestInput(artifactPath: string): ManifestInput {
+  return {
+    artifactId: 'planContract',
+    producingTool: 'plan_contract',
+    producingAction: 'verify',
+    runId: 'run-abc123',
+    beadId: 'bd-1',
+    stateId: 'RequirementsAnalysis',
+    actionId: 'a1',
+    semanticType: 'planContract',
+    contentSchemaId: 'cerdiwen.artifact.planContract',
+    contentSchemaVersion: '1.0.0',
+    artifactPath,
+    retentionClass: 'semantic',
+    replayCritical: true,
+    verifierConsumptionPolicy: 'required',
+  };
+}
+
+describe('dsm2.4: query_artifact manifest gate', () => {
+  let configLoader: ConfigLoader;
+  let artifactPaths: ArtifactPaths;
+  let query: ArtifactQuery;
+  let savedProjectRoot: string | undefined;
+
+  beforeEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    savedProjectRoot = process.env[EnvVars.PROJECT_ROOT];
+    process.env[EnvVars.PROJECT_ROOT] = root;
+    configLoader = new ConfigLoader(undefined, root);
+    artifactPaths = new ArtifactPaths(configLoader, undefined, root);
+    query = new ArtifactQuery(artifactPaths);
+    registerProjections();
+    writeFile('harness.yaml', MINIMAL_HARNESS_YAML);
+    writeFile('.pi/artifacts/bd-1/planContract.json', JSON.stringify(PLAN_CONTRACT_FIXTURE));
+  });
+
+  afterEach(() => {
+    if (savedProjectRoot === undefined) delete process.env[EnvVars.PROJECT_ROOT];
+    else process.env[EnvVars.PROJECT_ROOT] = savedProjectRoot;
+    configLoader.reset();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('(manifest gate) artifact WITH valid manifest sidecar resolves normally', async () => {
+    const artifactPath = nodePath.join(root, '.pi/artifacts/bd-1/planContract.json');
+    const manifest = buildManifestForQuery(makeQueryManifestInput(artifactPath));
+    writeManifestForQuery(manifest);
+
+    const result = await query.query({
+      beadId: 'bd-1',
+      artifactId: 'planContract',
+      projection: 'writeSet'
+    });
+    expect(result.status).toBe('ok');
+  });
+
+  it('(manifest gate) artifact WITH tampered/mismatched manifest sidecar is rejected (ArtifactQueryRejection)', async () => {
+    const artifactPath = nodePath.join(root, '.pi/artifacts/bd-1/planContract.json');
+    const manifest = buildManifestForQuery(makeQueryManifestInput(artifactPath));
+    writeManifestForQuery(manifest);
+    // Tamper the artifact after writing the manifest
+    fs.writeFileSync(artifactPath, JSON.stringify({ tampered: true }));
+
+    const result = await query.query({
+      beadId: 'bd-1',
+      artifactId: 'planContract',
+      projection: 'writeSet'
+    });
+    expect(result.status).toBe('rejected');
+    if (result.status === 'rejected') {
+      expect(result.reason).toContain('invalid manifest sidecar');
+    }
+  });
+
+  it('(manifest gate) artifact WITH old-shape manifest sidecar is rejected', async () => {
+    const artifactPath = nodePath.join(root, '.pi/artifacts/bd-1/planContract.json');
+    const manifest = buildManifestForQuery(makeQueryManifestInput(artifactPath));
+    const oldManifest = { ...manifest, schemaVersion: '0.0.1' };
+    const manifestPath = `${artifactPath}.manifest.json`;
+    fs.mkdirSync(nodePath.dirname(manifestPath), { recursive: true });
+    fs.writeFileSync(manifestPath, JSON.stringify(oldManifest));
+
+    const result = await query.query({
+      beadId: 'bd-1',
+      artifactId: 'planContract',
+      projection: 'writeSet'
+    });
+    expect(result.status).toBe('rejected');
+    if (result.status === 'rejected') {
+      expect(result.reason).toContain('invalid manifest sidecar');
+    }
+  });
+
+  it('(manifest gate) artifact WITHOUT manifest sidecar resolves normally (generic path)', async () => {
+    // No manifest written — falls back to the generic query (no manifest gate)
+    const result = await query.query({
+      beadId: 'bd-1',
+      artifactId: 'planContract',
+      projection: 'writeSet'
+    });
+    expect(result.status).toBe('ok');
+  });
+});

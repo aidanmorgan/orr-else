@@ -131,3 +131,133 @@ describe('determinism: artifactValidatorVerify is pure given a paths-only contex
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// dsm2.4: manifest gate — artifact_validator fails closed on invalid manifests
+// ---------------------------------------------------------------------------
+
+import {
+  buildArtifactManifest,
+  writeArtifactManifest,
+  ARTIFACT_MANIFEST_SCHEMA_VERSION,
+  type BuildArtifactManifestInput,
+} from '../src/core/ArtifactManifest.js';
+
+function makeManifestInput(artifactPath: string): BuildArtifactManifestInput {
+  return {
+    artifactId: 'planContract',
+    producingTool: 'plan_contract',
+    producingAction: 'verify',
+    runId: 'run-abc123',
+    beadId: 'bead-001',
+    stateId: 'Planning',
+    actionId: 'formulate-plan',
+    semanticType: 'planContract',
+    contentSchemaId: 'cerdiwen.artifact.planContract',
+    contentSchemaVersion: '1.0.0',
+    artifactPath,
+    retentionClass: 'semantic',
+    replayCritical: true,
+    verifierConsumptionPolicy: 'required',
+  };
+}
+
+describe('dsm2.4: manifest gate — artifact_validator fails closed on invalid manifests', () => {
+  it('PASS: artifact with a valid manifest sidecar passes the gate', () => {
+    withTempDir((dir) => {
+      const file = path.join(dir, 'plan.json');
+      fs.writeFileSync(file, JSON.stringify({ ok: true }));
+      const manifest = buildArtifactManifest(makeManifestInput(file));
+      writeArtifactManifest(manifest);
+
+      const result = artifactValidatorVerify(ctxWith({ planContract: file }));
+      expect(result.verdict).toBe(VerifyVerdict.PASS);
+    });
+  });
+
+  it('FAIL: artifact whose manifest sidecar has a mismatched hash fails the gate (hash_mismatch)', () => {
+    withTempDir((dir) => {
+      const file = path.join(dir, 'plan.json');
+      fs.writeFileSync(file, JSON.stringify({ original: true }));
+      const manifest = buildArtifactManifest(makeManifestInput(file));
+      writeArtifactManifest(manifest);
+      // Tamper the artifact after manifest is written
+      fs.writeFileSync(file, JSON.stringify({ tampered: true }));
+
+      const result = artifactValidatorVerify(ctxWith({ planContract: file }));
+      expect(result.verdict).toBe(VerifyVerdict.FAIL);
+      expect(result.reasons.some(r => r.includes('manifest validation failed'))).toBe(true);
+    });
+  });
+
+  it('FAIL: artifact whose manifest sidecar is stale (artifact deleted after manifest written)', () => {
+    withTempDir((dir) => {
+      const file = path.join(dir, 'plan.json');
+      fs.writeFileSync(file, JSON.stringify({ data: 'here' }));
+      const manifest = buildArtifactManifest(makeManifestInput(file));
+      writeArtifactManifest(manifest);
+      fs.unlinkSync(file); // delete artifact
+
+      const result = artifactValidatorVerify(ctxWith({ planContract: file }));
+      expect(result.verdict).toBe(VerifyVerdict.FAIL);
+      expect(result.reasons.some(r => r.includes('manifest validation failed'))).toBe(true);
+    });
+  });
+
+  it('FAIL: artifact whose manifest sidecar is truncated (artifact emptied after manifest written)', () => {
+    withTempDir((dir) => {
+      const file = path.join(dir, 'plan.json');
+      fs.writeFileSync(file, JSON.stringify({ data: 'nonempty' }));
+      const manifest = buildArtifactManifest(makeManifestInput(file));
+      writeArtifactManifest(manifest);
+      // Truncate the artifact to empty
+      fs.writeFileSync(file, '');
+
+      const result = artifactValidatorVerify(ctxWith({ planContract: file }));
+      expect(result.verdict).toBe(VerifyVerdict.FAIL);
+      expect(result.reasons.some(r => r.includes('manifest validation failed'))).toBe(true);
+    });
+  });
+
+  it('FAIL: artifact whose manifest sidecar has an old/invalid schemaVersion', () => {
+    withTempDir((dir) => {
+      const file = path.join(dir, 'plan.json');
+      fs.writeFileSync(file, JSON.stringify({ data: 'here' }));
+      const manifest = buildArtifactManifest(makeManifestInput(file));
+      // Write an old-shape manifest (wrong schemaVersion)
+      const oldManifest = { ...manifest, schemaVersion: '0.0.1' };
+      const manifestPath = `${file}.manifest.json`;
+      fs.writeFileSync(manifestPath, JSON.stringify(oldManifest));
+
+      const result = artifactValidatorVerify(ctxWith({ planContract: file }));
+      expect(result.verdict).toBe(VerifyVerdict.FAIL);
+      expect(result.reasons.some(r => r.includes('manifest validation failed'))).toBe(true);
+    });
+  });
+
+  it('FAIL: artifact whose manifest has a path_mismatch (manifest.path != artifact path)', () => {
+    withTempDir((dir) => {
+      const file = path.join(dir, 'plan.json');
+      fs.writeFileSync(file, JSON.stringify({ data: 'here' }));
+      const manifest = buildArtifactManifest(makeManifestInput(file));
+      // Mutate manifest.path to point elsewhere
+      const tamperedManifest = { ...manifest, path: path.join(dir, 'other.json') };
+      const manifestPath = `${file}.manifest.json`;
+      fs.writeFileSync(manifestPath, JSON.stringify(tamperedManifest));
+
+      const result = artifactValidatorVerify(ctxWith({ planContract: file }));
+      expect(result.verdict).toBe(VerifyVerdict.FAIL);
+      expect(result.reasons.some(r => r.includes('manifest validation failed'))).toBe(true);
+    });
+  });
+
+  it('PASS: artifact WITHOUT a manifest sidecar still uses the generic presence/shape gate', () => {
+    withTempDir((dir) => {
+      const file = path.join(dir, 'plan.json');
+      fs.writeFileSync(file, JSON.stringify({ ok: true }));
+      // No manifest written — falls back to generic check
+      const result = artifactValidatorVerify(ctxWith({ planContract: file }));
+      expect(result.verdict).toBe(VerifyVerdict.PASS);
+    });
+  });
+});
