@@ -153,9 +153,11 @@ export function validateMcpExposurePolicy(
     }
   }
 
-  // Build set of raw backend op names from all MCP tools (for leakage detection).
+  // Build set of raw backend op names and op alias names from all MCP tools (for leakage detection).
   const rawBackendOpNames = new Set<string>();
   const harnessToolNames = new Set<string>();
+  // Alias keys from operations Record<alias, backendOp> — must not appear in requiredTools.
+  const harnessOpAliasNames = new Set<string>();
 
   for (const tool of config.tools ?? []) {
     if (tool.type !== ProjectToolType.MCP) continue;
@@ -166,8 +168,11 @@ export function validateMcpExposurePolicy(
         for (const op of mcpTool.operations) rawBackendOpNames.add(op);
       } else {
         // operations is Record<string, string> — keys are harness op aliases, values are backend op names
-        for (const [, backendOp] of Object.entries(mcpTool.operations)) {
+        for (const [aliasKey, backendOp] of Object.entries(mcpTool.operations)) {
           rawBackendOpNames.add(backendOp);
+          // Alias keys (operation-level names) are NOT valid harness tool names.
+          // Using them in requiredTools is ALIAS_REJECTED (rejection guidance only).
+          harnessOpAliasNames.add(aliasKey);
         }
       }
     }
@@ -313,11 +318,11 @@ export function validateMcpExposurePolicy(
     }
 
     if (mode === McpExposureMode.PROXY) {
-      // Rule (f): proxy mode MUST declare explicit result+token limits.
+      // Rule (f): proxy mode MUST declare explicit integer result+token limits.
       // We look for a proxyLimits field on the config (config extension point).
-      // Since it's not yet in the typed interface, we read it as unknown.
+      // proxyLimits must be an object with integer maxResults and maxTokensPerResult fields.
       const proxyLimits = (mcpConfig as unknown as { proxyLimits?: unknown }).proxyLimits;
-      if (!proxyLimits) {
+      if (!proxyLimits || typeof proxyLimits !== 'object') {
         violations.push({
           code: 'PROXY_LIMITS_MISSING',
           subject: mcpConfig.name,
@@ -326,16 +331,40 @@ export function validateMcpExposurePolicy(
             `omits proxyLimits. proxy mode requires explicit integer result+token limits ` +
             `(e.g. proxyLimits: { maxResults: 10, maxTokensPerResult: 500 }).`,
         });
+      } else {
+        // Validate that proxyLimits contains the required integer fields.
+        const limits = proxyLimits as Record<string, unknown>;
+        const maxResults = limits['maxResults'];
+        const maxTokensPerResult = limits['maxTokensPerResult'];
+        const missing: string[] = [];
+        if (typeof maxResults !== 'number' || !Number.isInteger(maxResults) || maxResults < 1) {
+          missing.push('maxResults (positive integer required)');
+        }
+        if (typeof maxTokensPerResult !== 'number' || !Number.isInteger(maxTokensPerResult) || maxTokensPerResult < 1) {
+          missing.push('maxTokensPerResult (positive integer required)');
+        }
+        if (missing.length > 0) {
+          violations.push({
+            code: 'PROXY_LIMITS_MISSING',
+            subject: mcpConfig.name,
+            message:
+              `[zog2.14] MCP tool "${mcpConfig.name}" declares exposureMode: proxy but ` +
+              `proxyLimits is missing required integer fields: ${missing.join(', ')}. ` +
+              `proxy mode requires explicit positive integer result+token limits ` +
+              `(e.g. proxyLimits: { maxResults: 10, maxTokensPerResult: 500 }).`,
+          });
+        }
       }
     }
   }
 
-  // Rule (e): no raw backend op name (or fuzzy alias) may appear in requiredTools.
-  // ALIAS_REJECTED is rejection guidance only — aliases are NEVER silently accepted.
+  // Rule (e): no raw backend op name or harness alias op name may appear in requiredTools.
+  // RAW_BACKEND_TOOL_LEAKAGE and ALIAS_REJECTED are rejection guidance only — aliases are
+  // NEVER silently normalized into accepted harness tool calls.
   for (const rtName of requiredToolNames) {
     // If the name is a known harness tool name, it is admissible — skip.
     if (harnessToolNames.has(rtName)) continue;
-    // If the name is a raw backend op name — reject.
+    // If the name is a raw backend op name — reject with RAW_BACKEND_TOOL_LEAKAGE.
     if (rawBackendOpNames.has(rtName)) {
       violations.push({
         code: 'RAW_BACKEND_TOOL_LEAKAGE',
@@ -345,6 +374,20 @@ export function validateMcpExposurePolicy(
           `is not a harness tool name. Only harness tool names (the MCP tool's "name" field) ` +
           `may appear in requiredTools — raw backend op names must not leak. ` +
           `Replace "${rtName}" with the corresponding harness tool name.`,
+      });
+    // If the name is a harness operation alias key — reject with ALIAS_REJECTED.
+    // Operation alias keys (from operations Record<alias, backendOp>) are per-operation
+    // identifiers, not harness tool names. They must never appear in requiredTools.
+    } else if (harnessOpAliasNames.has(rtName)) {
+      violations.push({
+        code: 'ALIAS_REJECTED',
+        subject: rtName,
+        message:
+          `[zog2.14] requiredTools references operation alias name "${rtName}" which ` +
+          `is a per-operation alias key, not a harness tool name. ` +
+          `Only the harness tool's "name" field may appear in requiredTools — ` +
+          `operation alias keys are rejection guidance only and are never normalized into ` +
+          `accepted harness tool calls.`,
       });
     }
   }

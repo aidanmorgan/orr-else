@@ -19,6 +19,8 @@ import {
   type StartupLintArgs,
 } from '../src/core/StartupLint.js';
 import { DomainEventName } from '../src/constants/domain.js';
+import { buildToolSurfaceCatalog } from '../src/core/ToolSurfaceCatalog.js';
+import { ProjectToolType } from '../src/constants/domain.js';
 
 // ---------------------------------------------------------------------------
 // Fake EventStore
@@ -483,6 +485,59 @@ describe('runStartupLint — zog2.14 MCP_EXPOSURE_POLICY wiring', () => {
       expect(mcpBlocker).toBeDefined();
       expect(mcpBlocker!.source).toBe('assertMcpExposureValid');
       expect(mcpBlocker!.message).toContain('MISSING_EXPOSURE_MODE');
+    } finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('MCP_EXPOSURE_POLICY wiring: real assertMcpExposureValid blocks when type:mcp tool omits exposureMode (no injected mock)', async () => {
+    // This test exercises the REAL assertMcpExposureValid (no checkMcpExposurePolicy override).
+    // It builds a real catalog with a type:mcp tool that omits exposureMode, injects it via
+    // startupConfig + catalog, and lets the default check path run.
+    // If the real check is unwired or broken this test will go red.
+    const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lint-mcp-real-')));
+    try {
+      const store = fakeEventStore();
+
+      // Build a config with a type:mcp tool that has NO exposureMode
+      const startupConfig = {
+        settings: { startState: 'Start', eventStore: { enabled: true } },
+        states: {},
+        tools: [
+          { name: 'bad_mcp_tool', type: ProjectToolType.MCP, server: 'test-server' },
+        ],
+      } as any;
+      const catalog = buildToolSurfaceCatalog(startupConfig, [], []);
+
+      const args = makeArgs({
+        projectRoot,
+        eventStore: store as any,
+        startupConfig,
+        catalog,
+        // Inject all other checks as pass-through except checkMcpExposurePolicy
+        // (not overridden — the real default implementation runs)
+        checks: {
+          checkCatalogValid: () => {},
+          checkSchemaRegistryValid: () => {},
+          checkToolSchemaContractsValid: () => {},
+          checkPromptSurfaceValid: () => {},
+          checkRequiredToolVerifiers: () => {},
+          checkStartupProbeAdmission: async () => {},
+          checkBoundaryInventoryConforming: () => {},
+          checkProjectTrustConforming: () => {},
+          checkExecutionBoundaryConforming: () => {},
+          checkGateSatisfyingNativeToolContracts: () => {},
+          // checkMcpExposurePolicy is NOT overridden — the real check runs
+        },
+      });
+      const report = await runStartupLint(args);
+      // The real assertMcpExposureValid must have fired and produced a blocker
+      expect(report.ok).toBe(false);
+      const mcpBlocker = report.blockers.find(b => b.ruleCode === 'MCP_EXPOSURE_POLICY');
+      expect(mcpBlocker).toBeDefined();
+      // The blocker message must mention MISSING_EXPOSURE_MODE from the real check
+      expect(mcpBlocker!.message).toContain('MISSING_EXPOSURE_MODE');
+      expect(mcpBlocker!.message).toContain('bad_mcp_tool');
     } finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
     }

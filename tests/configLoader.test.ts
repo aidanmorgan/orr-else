@@ -234,6 +234,7 @@ tools:
   - name: fixture_mcp_tool
     type: mcp
     server: fixture-mcp-server
+    exposureMode: hidden
     timeoutMs: 180000
     wrapperTimeoutMs: 600000
 states: {}
@@ -272,6 +273,7 @@ tools:
   - name: framework_lsp
     type: mcp
     server: framework-lsp
+    exposureMode: hidden
     pathArguments:
       diagnostics:
         filePath:
@@ -834,6 +836,7 @@ tools:
   - name: mcp_tool
     type: mcp
     server: my-server
+    exposureMode: hidden
 `);
     const config = new ConfigLoader(undefined, tempRoot).load(configPath);
     const mcpTool = config.tools?.find(t => t.name === 'mcp_tool') as any;

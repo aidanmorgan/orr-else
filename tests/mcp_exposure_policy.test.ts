@@ -357,6 +357,88 @@ describe('validateMcpExposurePolicy — RAW_BACKEND_TOOL_LEAKAGE', () => {
 });
 
 // ---------------------------------------------------------------------------
+// 9b. ALIAS_REJECTED: operation alias key in requiredTools
+// ---------------------------------------------------------------------------
+
+describe('validateMcpExposurePolicy — ALIAS_REJECTED', () => {
+  it('reports ALIAS_REJECTED when an operation alias key appears in requiredTools', () => {
+    // operations Record<alias, backendOp>: 'search' is an alias key, 'chroma_search' is the backend op.
+    // Using 'search' (the alias key) in requiredTools is ALIAS_REJECTED.
+    const tool = {
+      name: 'my_mcp_tool',
+      type: ProjectToolType.MCP,
+      server: 'my_server',
+      exposureMode: McpExposureMode.DIRECT_ALLOWLIST,
+      operations: { search: 'chroma_search', list: 'chroma_list' },
+      directTokenBudget: 500,
+      backendReadinessRef: 'my_backend',
+    };
+    (tool as any)['metadataCacheFingerprint'] = computeMcpMetadataFingerprint(tool as any);
+    const states = {
+      Impl: {
+        id: 'Impl', identity: { role: 'impl', expertise: '', constraints: [] },
+        actions: [],
+        transitions: {},
+        requiredTools: [{ name: 'search' }], // operation alias key — NOT a harness tool name
+      },
+    };
+    const config = configWithMcpTools([tool], states);
+    const catalog = buildCatalog(config);
+    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry);
+    const aliasViolations = violations.filter(v => v.code === 'ALIAS_REJECTED');
+    expect(aliasViolations.length).toBeGreaterThan(0);
+    expect(aliasViolations[0].subject).toBe('search');
+    expect(aliasViolations[0].message).toContain('alias');
+  });
+
+  it('does not emit ALIAS_REJECTED for a valid harness tool name', () => {
+    const tool = directAllowlistTool();
+    const states = {
+      Impl: {
+        id: 'Impl', identity: { role: 'impl', expertise: '', constraints: [] },
+        actions: [],
+        transitions: {},
+        requiredTools: ['my_mcp_tool'], // harness tool name — admissible
+      },
+    };
+    const config = configWithMcpTools([tool], states);
+    const catalog = buildCatalog(config);
+    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry);
+    expect(violations.filter(v => v.code === 'ALIAS_REJECTED')).toHaveLength(0);
+  });
+
+  it('ALIAS_REJECTED is never normalized: the alias does not become an accepted call', () => {
+    // This is the "never normalized" guarantee: we confirm the violation is emitted
+    // and no code path swallows or reorders it into a non-violation.
+    const tool = {
+      name: 'mcp_search',
+      type: ProjectToolType.MCP,
+      server: 'my_server',
+      exposureMode: McpExposureMode.DIRECT_ALLOWLIST,
+      operations: { query: 'vector_query' },
+      directTokenBudget: 500,
+      backendReadinessRef: 'my_backend',
+    };
+    (tool as any)['metadataCacheFingerprint'] = computeMcpMetadataFingerprint(tool as any);
+    const states = {
+      Impl: {
+        id: 'Impl', identity: { role: 'impl', expertise: '', constraints: [] },
+        actions: [],
+        transitions: {},
+        requiredTools: ['query'], // alias key, not harness tool name
+      },
+    };
+    const config = configWithMcpTools([tool], states);
+    const catalog = buildCatalog(config);
+    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry);
+    // ALIAS_REJECTED must appear — the alias was not silently accepted
+    expect(violations.filter(v => v.code === 'ALIAS_REJECTED').length).toBeGreaterThan(0);
+    // RAW_BACKEND_TOOL_LEAKAGE must NOT appear for 'query' (it's an alias, not a backend op)
+    expect(violations.filter(v => v.code === 'RAW_BACKEND_TOOL_LEAKAGE' && v.subject === 'query')).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 10. PROXY_LIMITS_MISSING
 // ---------------------------------------------------------------------------
 
@@ -447,6 +529,142 @@ describe('assertMcpExposureValid', () => {
     const config = configWithMcpTools([]); // no MCP tools
     const catalog = buildCatalog(config);
     expect(() => assertMcpExposureValid(catalog, config, fakeSchemaRegistry)).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Backend down: direct_allowlist backend is registered but unreachable
+// ---------------------------------------------------------------------------
+
+describe('validateMcpExposurePolicy — backend down (MISSING_BACKEND_READINESS_POLICY)', () => {
+  it('reports MISSING_BACKEND_READINESS_POLICY when backend ref is not resolvable (backend down scenario)', () => {
+    // Scenario: direct_allowlist tool references a backend, manifests are registered,
+    // but the specific backend name is not in the manifest ("backend down / not registered").
+    const tool = directAllowlistTool({ backendReadinessRef: 'my_service' });
+    const config = configWithMcpTools([tool]);
+    const catalog = buildCatalog(config);
+    const manifests: import('../src/core/BackendReadiness.js').BackendManifest[] = [
+      {
+        backends: [
+          { name: 'other_service', host: 'localhost', port: 9000, required: true, remediation: 'start other_service' },
+        ],
+      },
+    ];
+    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry, {
+      backendManifest: manifests,
+    });
+    // The backend 'my_service' is not in the manifest — backend down scenario
+    const v = violations.find(v => v.code === 'MISSING_BACKEND_READINESS_POLICY');
+    expect(v).toBeDefined();
+    expect(v!.subject).toBe('my_mcp_tool');
+    expect(v!.message).toContain('my_service');
+  });
+
+  it('passes when backend ref resolves in the manifest (backend up scenario)', () => {
+    const tool = directAllowlistTool({ backendReadinessRef: 'my_service' });
+    const config = configWithMcpTools([tool]);
+    const catalog = buildCatalog(config);
+    const manifests: import('../src/core/BackendReadiness.js').BackendManifest[] = [
+      {
+        backends: [
+          { name: 'my_service', host: 'localhost', port: 9001, required: true, remediation: 'start my_service' },
+        ],
+      },
+    ];
+    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry, {
+      backendManifest: manifests,
+    });
+    expect(violations.filter(v => v.code === 'MISSING_BACKEND_READINESS_POLICY')).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lazy server unavailable: proxy mode MCP server without proxyLimits (startup rejection)
+// ---------------------------------------------------------------------------
+
+describe('validateMcpExposurePolicy — lazy server unavailable (proxy mode without limits)', () => {
+  it('reports PROXY_LIMITS_MISSING for proxy tool with no proxyLimits (lazy server unavailable at admission)', () => {
+    // A proxy-mode tool that omits proxyLimits would attempt to expose an unbounded
+    // backend surface — treated as a hard blocker (lazy server unavailable/unsafe).
+    const tool = {
+      name: 'lazy_search_tool',
+      type: ProjectToolType.MCP,
+      server: 'lazy-mcp-server',
+      exposureMode: McpExposureMode.PROXY,
+      // No proxyLimits — admission blocker
+    };
+    const config = configWithMcpTools([tool]);
+    const catalog = buildCatalog(config);
+    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry);
+    const v = violations.find(v => v.code === 'PROXY_LIMITS_MISSING');
+    expect(v).toBeDefined();
+    expect(v!.subject).toBe('lazy_search_tool');
+    expect(v!.message).toContain('maxResults');
+    expect(v!.message).toContain('maxTokensPerResult');
+  });
+
+  it('proxy tool with partial proxyLimits (only maxResults) is still rejected', () => {
+    const tool = {
+      name: 'partial_proxy_tool',
+      type: ProjectToolType.MCP,
+      server: 'lazy-mcp-server',
+      exposureMode: McpExposureMode.PROXY,
+      proxyLimits: { maxResults: 10 }, // missing maxTokensPerResult
+    };
+    const config = configWithMcpTools([tool]);
+    const catalog = buildCatalog(config);
+    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry);
+    const v = violations.find(v => v.code === 'PROXY_LIMITS_MISSING');
+    expect(v).toBeDefined();
+    expect(v!.message).toContain('maxTokensPerResult');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Proxy search result compactness: proxyLimits must enforce integer result+token limits
+// ---------------------------------------------------------------------------
+
+describe('validateMcpExposurePolicy — proxy search result compactness', () => {
+  it('accepts proxy tool with valid integer maxResults and maxTokensPerResult', () => {
+    const tool = {
+      name: 'search_proxy',
+      type: ProjectToolType.MCP,
+      server: 'vector-server',
+      exposureMode: McpExposureMode.PROXY,
+      proxyLimits: { maxResults: 5, maxTokensPerResult: 300 },
+    };
+    const config = configWithMcpTools([tool]);
+    const catalog = buildCatalog(config);
+    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry);
+    expect(violations.filter(v => v.code === 'PROXY_LIMITS_MISSING')).toHaveLength(0);
+  });
+
+  it('rejects proxy tool with non-integer maxResults (float)', () => {
+    const tool = {
+      name: 'search_proxy',
+      type: ProjectToolType.MCP,
+      server: 'vector-server',
+      exposureMode: McpExposureMode.PROXY,
+      proxyLimits: { maxResults: 5.5, maxTokensPerResult: 300 }, // float is not a positive integer
+    };
+    const config = configWithMcpTools([tool]);
+    const catalog = buildCatalog(config);
+    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry);
+    expect(violations.filter(v => v.code === 'PROXY_LIMITS_MISSING').length).toBeGreaterThan(0);
+  });
+
+  it('rejects proxy tool with zero maxTokensPerResult', () => {
+    const tool = {
+      name: 'search_proxy',
+      type: ProjectToolType.MCP,
+      server: 'vector-server',
+      exposureMode: McpExposureMode.PROXY,
+      proxyLimits: { maxResults: 10, maxTokensPerResult: 0 }, // zero is not a positive integer
+    };
+    const config = configWithMcpTools([tool]);
+    const catalog = buildCatalog(config);
+    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry);
+    expect(violations.filter(v => v.code === 'PROXY_LIMITS_MISSING').length).toBeGreaterThan(0);
   });
 });
 
