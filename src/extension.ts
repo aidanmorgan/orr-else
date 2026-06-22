@@ -41,6 +41,8 @@ import type { ToolResultBase } from './contract.js';
 // evaluateRetry moved to ./extension/ToolExecutionWrapper.ts
 // ToolResultRecorder moved to ./extension/ToolExecutionWrapper.ts
 import { registerBuiltInVerifiers } from './tools/index.js';
+import { runGitHistory } from './tools/git_history.js';
+import { artifactValidatorVerify } from './tools/artifact_validator.js';
 // assembleAndWriteBuiltInHandle, buildRejectedBuiltInHandle moved to ./extension/ToolExecutionWrapper.ts
 // getBuiltInRtkSummaryFactory moved to ./extension/ToolExecutionWrapper.ts
 // ToolCallPathFactory moved to ./extension/RawToolResultStore.ts (type-only)
@@ -4912,6 +4914,61 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
 
         setTimeout(() => ctx.shutdown(), WorkerDefaults.SHUTDOWN_AFTER_SIGNAL_MS);
         return 'Harness restart requested. Session will shutdown.';
+      }
+    }));
+
+    pi.registerTool(wrapRuntimeTool({
+      name: BuiltInToolName.GIT_HISTORY,
+      description:
+        'Query git history (status, log, diff, show) for the current worktree or project root. ' +
+        'Returns a canonical ToolEvidenceHandle on PASSED runs that satisfies git_history verifier gates. ' +
+        'Supported operations: status (working tree state), log (commit history), diff (change summary), show (object content). ' +
+        'Pass --operation=<op> or positional op as the first argument.',
+      parameters: Type.Object({
+        args: Type.Array(Type.String(), { description: 'git_history arguments (e.g. ["--operation=log", "--limit=10"])' })
+      }),
+      execute: async ({ args }: { args: string[] }) => {
+        const result = await runGitHistory(args);
+        // Strip evidenceHandle from the model-facing response (no-leak contract).
+        const { evidenceHandle: _handle, ...modelFacing } = result;
+        return modelFacing;
+      }
+    }));
+
+    pi.registerTool(wrapRuntimeTool({
+      name: BuiltInToolName.ARTIFACT_VALIDATOR,
+      description:
+        'Check declared artifact paths for generic presence and structural coherence (non-empty; valid JSON if JSON-shaped). ' +
+        'Returns a verdict (PASS/FAIL/NOT_APPLICABLE) with per-artifact reasons. ' +
+        'Use this to confirm artifacts exist and are well-formed before signaling completion.',
+      parameters: Type.Object({
+        artifacts: Type.Any({ description: 'Map of artifact name to absolute artifact path (string → string)' })
+      }),
+      execute: async ({ artifacts }: { artifacts: Record<string, string> }) => {
+        const result = artifactValidatorVerify({
+          beadId: process.env[EnvVars.BEAD_ID] || 'unknown',
+          stateId: process.env[EnvVars.STATE_ID] || 'unknown',
+          actionId: process.env[EnvVars.ACTION_ID] || 'unknown',
+          writeSet: [],
+          artifacts,
+          evidenceHandles: {}
+        });
+        const declaredCount = Object.keys(artifacts).length;
+        // Fold per-artifact reasons into verdict-level counts using reason text heuristics.
+        const absentCount = result.reasons.filter(r =>
+          r.includes('does not exist') || r.includes('empty file') || r.includes('no artifact path')
+        ).length;
+        const malformedCount = result.reasons.filter(r =>
+          r.includes('malformed') || r.includes('failed to parse') || r.includes('whitespace-only') || r.includes('manifest validation failed')
+        ).length;
+        return {
+          verdict: result.verdict,
+          declaredCount,
+          validCount: Math.max(0, declaredCount - absentCount - malformedCount),
+          absentCount,
+          malformedCount,
+          reasons: result.reasons
+        };
       }
     }));
 
