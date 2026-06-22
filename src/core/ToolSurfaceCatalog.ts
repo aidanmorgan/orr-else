@@ -71,6 +71,7 @@ import { DEFAULT_OBSERVED_PI_TOOLS, NativePiToolName } from '../constants/infra.
 import type { ProjectToolConfig } from './domain/StateModels.js';
 import { PiLifecycleState } from './PiLifecycleStateMachine.js';
 import { ToolSchemaId } from './SchemaRegistry.js';
+import { TOKEN_ESTIMATE_DIVISOR } from './BootstrapDigest.js';
 
 // ---------------------------------------------------------------------------
 // Lifecycle registration site
@@ -648,6 +649,61 @@ export class ToolSurfaceCatalog {
 }
 
 // ---------------------------------------------------------------------------
+// zog2.13: Prompt-surface derivation helper
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether a surface kind is a reachable callable entry that contributes to
+ * the model-facing prompt surface.
+ *
+ * COMMAND, OBSERVE_ONLY are excluded (not model-callable; contribute zero
+ * prompt-surface tokens). Hidden and deprecated entries also contribute zero.
+ */
+function isCallablePromptSurfaceKind(kind: ToolSurfaceKind): boolean {
+  return kind === 'BUILTIN_TOOL'
+    || kind === 'PLUGIN_TOOL'
+    || kind === 'PROJECT_TOOL'
+    || kind === 'EXTENSION_TOOL'
+    || kind === 'NATIVE_PI_TOOL';
+}
+
+/**
+ * Derive a compact promptSnippet and a tool-named promptGuideline for a
+ * reachable callable catalog entry.
+ *
+ * Rules:
+ *   - Non-callable entries (COMMAND, OBSERVE_ONLY) always get empty strings.
+ *   - Hidden or deprecated entries always get empty strings (they leak nothing).
+ *   - Callable entries get:
+ *       promptSnippet  — first sentence of the description, or a stable compact default.
+ *       promptGuidelines — "Use the \"<name>\" tool to <first-sentence-lowercase>." so it
+ *                          explicitly NAMES the tool (satisfying AMBIGUOUS_THIS_TOOL rule).
+ */
+export function deriveToolPromptSurface(
+  name: string,
+  kind: ToolSurfaceKind,
+  hidden: boolean,
+  deprecated: boolean,
+  description: string | undefined,
+): { promptSnippet: string; promptGuidelines: string } {
+  if (!isCallablePromptSurfaceKind(kind) || hidden || deprecated) {
+    return { promptSnippet: '', promptGuidelines: '' };
+  }
+
+  // Extract first sentence from description (up to first '.', '!', or '?').
+  const rawDesc = (description || '').trim();
+  const firstSentenceMatch = rawDesc.match(/^([^.!?]+[.!?]?)/);
+  const firstSentence = firstSentenceMatch ? firstSentenceMatch[1].trim() : rawDesc;
+
+  const snippet = firstSentence || `Tool: ${name}`;
+  // Guideline explicitly names the tool — lowercase the action part for readable English.
+  const actionPart = snippet.endsWith('.') ? snippet.slice(0, -1) : snippet;
+  const guideline = `Use the "${name}" tool to ${actionPart.charAt(0).toLowerCase()}${actionPart.slice(1)}.`;
+
+  return { promptSnippet: snippet, promptGuidelines: guideline };
+}
+
+// ---------------------------------------------------------------------------
 // Factory
 // ---------------------------------------------------------------------------
 
@@ -724,6 +780,7 @@ export function buildToolSurfaceCatalog(
   ];
 
   for (const { name, mutating } of builtInTools) {
+    const builtinSurface = deriveToolPromptSurface(name, 'BUILTIN_TOOL', false, false, undefined);
     entries.push({
       name,
       kind: 'BUILTIN_TOOL',
@@ -740,8 +797,8 @@ export function buildToolSurfaceCatalog(
       lifecycleRegistrationSite: 'SESSION_START',
       owningPackage: '@earendil-works/orr-else',
       owningExtension: '',
-      promptSnippet: '',
-      promptGuidelines: '',
+      promptSnippet: builtinSurface.promptSnippet,
+      promptGuidelines: builtinSurface.promptGuidelines,
       callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
       resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
       summarySchemaId: ToolSchemaId.EVIDENCE_HANDLE,
@@ -782,6 +839,7 @@ export function buildToolSurfaceCatalog(
   ];
 
   for (const { name, owner, mutating } of pluginTools) {
+    const pluginSurface = deriveToolPromptSurface(name, 'PLUGIN_TOOL', false, false, undefined);
     entries.push({
       name,
       kind: 'PLUGIN_TOOL',
@@ -798,8 +856,8 @@ export function buildToolSurfaceCatalog(
       lifecycleRegistrationSite: 'SESSION_START',
       owningPackage: '@earendil-works/orr-else',
       owningExtension: '',
-      promptSnippet: '',
-      promptGuidelines: '',
+      promptSnippet: pluginSurface.promptSnippet,
+      promptGuidelines: pluginSurface.promptGuidelines,
       callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
       resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
       summarySchemaId: ToolSchemaId.EVIDENCE_HANDLE,
@@ -811,6 +869,7 @@ export function buildToolSurfaceCatalog(
   // ── 4. NATIVE_PI_TOOL entries from DEFAULT_OBSERVED_PI_TOOLS ─────────────
   const defaultObservedSet = new Set<string>(DEFAULT_OBSERVED_PI_TOOLS);
   for (const name of DEFAULT_OBSERVED_PI_TOOLS) {
+    const nativeSurface = deriveToolPromptSurface(name, 'NATIVE_PI_TOOL', false, false, undefined);
     entries.push({
       name,
       kind: 'NATIVE_PI_TOOL',
@@ -827,8 +886,8 @@ export function buildToolSurfaceCatalog(
       lifecycleRegistrationSite: 'SESSION_START',
       owningPackage: 'pi-host',
       owningExtension: '',
-      promptSnippet: '',
-      promptGuidelines: '',
+      promptSnippet: nativeSurface.promptSnippet,
+      promptGuidelines: nativeSurface.promptGuidelines,
       callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
       resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
       summarySchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
@@ -841,6 +900,7 @@ export function buildToolSurfaceCatalog(
   // These are additional Pi tools configured by the project (not in the default set).
   for (const name of piToolNames) {
     if (defaultObservedSet.has(name)) continue; // already added above
+    const piToolSurface = deriveToolPromptSurface(name, 'NATIVE_PI_TOOL', false, false, undefined);
     entries.push({
       name,
       kind: 'NATIVE_PI_TOOL',
@@ -857,8 +917,8 @@ export function buildToolSurfaceCatalog(
       lifecycleRegistrationSite: 'SESSION_START',
       owningPackage: 'pi-host',
       owningExtension: '',
-      promptSnippet: '',
-      promptGuidelines: '',
+      promptSnippet: piToolSurface.promptSnippet,
+      promptGuidelines: piToolSurface.promptGuidelines,
       callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
       resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
       summarySchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
@@ -873,6 +933,7 @@ export function buildToolSurfaceCatalog(
   for (const name of observedPiTools) {
     if (defaultObservedSet.has(name)) continue;
     if (piToolNamesSet.has(name)) continue;
+    const observedSurface = deriveToolPromptSurface(name, 'NATIVE_PI_TOOL', false, false, undefined);
     entries.push({
       name,
       kind: 'NATIVE_PI_TOOL',
@@ -889,8 +950,8 @@ export function buildToolSurfaceCatalog(
       lifecycleRegistrationSite: 'SESSION_START',
       owningPackage: 'pi-host',
       owningExtension: '',
-      promptSnippet: '',
-      promptGuidelines: '',
+      promptSnippet: observedSurface.promptSnippet,
+      promptGuidelines: observedSurface.promptGuidelines,
       callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
       resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
       summarySchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
@@ -903,9 +964,14 @@ export function buildToolSurfaceCatalog(
   for (const tool of config.tools || []) {
     if (tool.type === ProjectToolType.EXTENSION) {
       const isObserveOnly = !!(tool as { observeOnly?: boolean }).observeOnly;
+      const extKind: ToolSurfaceKind = isObserveOnly ? 'OBSERVE_ONLY' : 'EXTENSION_TOOL';
+      const extSurface = deriveToolPromptSurface(
+        tool.name, extKind, false, false,
+        (tool as { description?: string }).description
+      );
       entries.push({
         name: tool.name,
-        kind: isObserveOnly ? 'OBSERVE_ONLY' : 'EXTENSION_TOOL',
+        kind: extKind,
         owner: 'harness.yaml',
         sourceInfo: '', // sourceInfo is resolved from Pi host getAllTools at runtime
         callable: !isObserveOnly,
@@ -919,8 +985,8 @@ export function buildToolSurfaceCatalog(
         lifecycleRegistrationSite: 'EXTENSION_LOAD',
         owningPackage: 'harness.yaml',
         owningExtension: '',
-        promptSnippet: '',
-        promptGuidelines: '',
+        promptSnippet: extSurface.promptSnippet,
+        promptGuidelines: extSurface.promptGuidelines,
         callSchemaId: isObserveOnly ? ToolSchemaId.NOT_CALLABLE : ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
         resultSchemaId: isObserveOnly ? ToolSchemaId.NOT_CALLABLE : ToolSchemaId.EVIDENCE_HANDLE,
         summarySchemaId: ToolSchemaId.SUMMARY_MODE_NONE,
@@ -929,6 +995,10 @@ export function buildToolSurfaceCatalog(
       });
     } else {
       // COMMAND or MCP type — harness-registered project tools
+      const projectSurface = deriveToolPromptSurface(
+        tool.name, 'PROJECT_TOOL', false, false,
+        (tool as { description?: string }).description
+      );
       entries.push({
         name: tool.name,
         kind: 'PROJECT_TOOL',
@@ -945,8 +1015,8 @@ export function buildToolSurfaceCatalog(
         lifecycleRegistrationSite: 'CONFIG_DRIVEN',
         owningPackage: 'harness.yaml',
         owningExtension: '',
-        promptSnippet: '',
-        promptGuidelines: '',
+        promptSnippet: projectSurface.promptSnippet,
+        promptGuidelines: projectSurface.promptGuidelines,
         callSchemaId: ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS,
         resultSchemaId: ToolSchemaId.EVIDENCE_HANDLE,
         summarySchemaId: ToolSchemaId.EVIDENCE_HANDLE,
@@ -1191,4 +1261,240 @@ export function assertManifestIdempotency(
   }
 
   return snapshot;
+}
+
+// ---------------------------------------------------------------------------
+// zog2.13: Prompt-surface token budget constants
+// ---------------------------------------------------------------------------
+
+/**
+ * Per-surface-kind token budget for the combined promptSnippet+promptGuidelines
+ * of a single catalog entry.  Sized so all current built-in/plugin/project
+ * and cerdiwen surfaces pass without an operator-approved fingerprint.
+ *
+ * These are intentionally generous to avoid false positives on existing surfaces
+ * while catching truly oversized direct surfaces (e.g. a multi-paragraph MCP
+ * operation description embedded in the model-facing parameter).
+ */
+export const PROMPT_SURFACE_TOKEN_BUDGET: Readonly<Record<ToolSurfaceKind, number>> = {
+  BUILTIN_TOOL:   200,
+  PLUGIN_TOOL:    200,
+  PROJECT_TOOL:   400,
+  EXTENSION_TOOL: 400,
+  NATIVE_PI_TOOL: 200,
+  OBSERVE_ONLY:     0, // not callable — always empty
+  COMMAND:          0, // not model-callable — always empty
+};
+
+// ---------------------------------------------------------------------------
+// zog2.13: Prompt-surface violation kinds and types
+// ---------------------------------------------------------------------------
+
+/**
+ * Kind of violation detected by the prompt-surface lint (zog2.13).
+ *
+ *   MISSING_PROMPT_SNIPPET     — reachable callable entry with empty promptSnippet.
+ *   MISSING_PROMPT_GUIDELINES  — reachable callable entry with empty promptGuidelines.
+ *   AMBIGUOUS_THIS_TOOL        — promptGuidelines does not name the tool explicitly.
+ *   ACCEPTING_ALIAS_TABLE      — model-facing parameter description advertises alias wording.
+ *   UNBOUNDED_FREEFORM_OPERATION — MCP entry whose operation param is free-form when an
+ *                                  enum would work.
+ *   OVERSIZED_DIRECT_SURFACE   — promptSnippet+promptGuidelines token estimate exceeds
+ *                                  the per-kind budget.
+ *   PROMPT_METADATA_DISAGREES_CATALOG — promptSnippet/guidelines reference a name not
+ *                                  equal to entry.name.
+ */
+export type PromptSurfaceViolationKind =
+  | 'MISSING_PROMPT_SNIPPET'
+  | 'MISSING_PROMPT_GUIDELINES'
+  | 'AMBIGUOUS_THIS_TOOL'
+  | 'ACCEPTING_ALIAS_TABLE'
+  | 'UNBOUNDED_FREEFORM_OPERATION'
+  | 'OVERSIZED_DIRECT_SURFACE'
+  | 'PROMPT_METADATA_DISAGREES_CATALOG';
+
+/**
+ * A single prompt-surface lint violation (zog2.13).
+ */
+export interface PromptSurfaceViolation {
+  readonly kind: PromptSurfaceViolationKind;
+  readonly entryName: string;
+  readonly message: string;
+}
+
+// ---------------------------------------------------------------------------
+// zog2.13: Alias-wording detector
+// ---------------------------------------------------------------------------
+
+/** Alias-advertising patterns that must not appear in model-facing descriptions. */
+const ALIAS_WORDING_PATTERNS: readonly RegExp[] = [
+  /\bor alias\b/i,
+  /\balias to perform\b/i,
+  /\baccepting.{0,30}alias\b/i,
+];
+
+function containsAliasWording(text: string): boolean {
+  return ALIAS_WORDING_PATTERNS.some(p => p.test(text));
+}
+
+// ---------------------------------------------------------------------------
+// zog2.13: validatePromptSurface / assertPromptSurfaceValid
+// ---------------------------------------------------------------------------
+
+/**
+ * Options for validatePromptSurface.
+ *
+ * @param approvedBudgetFingerprints  Set of operator-approved budget fingerprints
+ *   (tool name + token count pairs).  When an oversized entry matches an approved
+ *   fingerprint, the OVERSIZED_DIRECT_SURFACE violation is downgraded to allowed.
+ *   Format: `"<name>:<tokens>"`.
+ */
+export interface PromptSurfaceLintOptions {
+  readonly approvedBudgetFingerprints?: ReadonlySet<string>;
+}
+
+/**
+ * Validate prompt-surface conformance for every callable catalog entry.
+ *
+ * Rules per callable entry (BUILTIN_TOOL, PLUGIN_TOOL, PROJECT_TOOL, EXTENSION_TOOL,
+ * NATIVE_PI_TOOL only; COMMAND, OBSERVE_ONLY, hidden, deprecated are SKIPPED):
+ *
+ *   (a) MISSING_PROMPT_SNIPPET      — promptSnippet is empty.
+ *   (b) MISSING_PROMPT_GUIDELINES   — promptGuidelines is empty.
+ *   (c) AMBIGUOUS_THIS_TOOL         — promptGuidelines does not contain the tool name.
+ *   (d) ACCEPTING_ALIAS_TABLE       — promptGuidelines or promptSnippet contains
+ *                                     alias-advertising wording.
+ *   (e) UNBOUNDED_FREEFORM_OPERATION — MCP-type PROJECT_TOOL whose configEntry
+ *                                     has a finite operations array but the catalog
+ *                                     entry description still advertises aliases or
+ *                                     unbounded free-form (detected via ACCEPTING_ALIAS_TABLE
+ *                                     on the description field).
+ *   (f) OVERSIZED_DIRECT_SURFACE    — token estimate of promptSnippet+promptGuidelines
+ *                                     exceeds the per-kind budget (unless approved).
+ *   (g) PROMPT_METADATA_DISAGREES_CATALOG — neither promptSnippet nor promptGuidelines
+ *                                     contains entry.name (name disagrees with metadata).
+ *
+ * Returns violations (empty array means all entries comply).
+ */
+export function validatePromptSurface(
+  catalog: ToolSurfaceCatalog,
+  opts: PromptSurfaceLintOptions = {},
+): ReadonlyArray<PromptSurfaceViolation> {
+  const violations: PromptSurfaceViolation[] = [];
+  const { approvedBudgetFingerprints } = opts;
+
+  for (const entry of catalog.entries) {
+    // Skip non-callable / hidden / deprecated entries — they contribute zero prompt surface.
+    if (!isCallablePromptSurfaceKind(entry.kind)) continue;
+    if (entry.hidden || entry.deprecated) continue;
+
+    const { name, kind, promptSnippet, promptGuidelines } = entry;
+
+    // (a) MISSING_PROMPT_SNIPPET
+    if (!promptSnippet || promptSnippet.trim() === '') {
+      violations.push({
+        kind: 'MISSING_PROMPT_SNIPPET',
+        entryName: name,
+        message: `Tool "${name}" (${kind}): promptSnippet is empty. Callable entries must have a non-empty derived promptSnippet.`,
+      });
+    }
+
+    // (b) MISSING_PROMPT_GUIDELINES
+    if (!promptGuidelines || promptGuidelines.trim() === '') {
+      violations.push({
+        kind: 'MISSING_PROMPT_GUIDELINES',
+        entryName: name,
+        message: `Tool "${name}" (${kind}): promptGuidelines is empty. Callable entries must have a non-empty derived promptGuidelines.`,
+      });
+    }
+
+    // (c) AMBIGUOUS_THIS_TOOL — guideline must name the tool
+    if (promptGuidelines && !promptGuidelines.includes(`"${name}"`)) {
+      violations.push({
+        kind: 'AMBIGUOUS_THIS_TOOL',
+        entryName: name,
+        message: `Tool "${name}" (${kind}): promptGuidelines does not explicitly name the tool (missing \`"${name}"\`). Use 'Use the "${name}" tool to ...' form.`,
+      });
+    }
+
+    // (d) ACCEPTING_ALIAS_TABLE — snippet/guideline must not advertise aliases
+    if (containsAliasWording(promptSnippet) || containsAliasWording(promptGuidelines)) {
+      violations.push({
+        kind: 'ACCEPTING_ALIAS_TABLE',
+        entryName: name,
+        message: `Tool "${name}" (${kind}): promptSnippet or promptGuidelines contains alias-advertising wording ('or alias', 'alias to perform'). Remove alias wording from model-facing surfaces.`,
+      });
+    }
+
+    // (e) UNBOUNDED_FREEFORM_OPERATION — MCP PROJECT_TOOL with finite operations but alias/free-form wording
+    if (kind === 'PROJECT_TOOL' && entry.configEntry) {
+      const cfg = entry.configEntry as { type?: string; operations?: unknown; description?: string };
+      if (cfg.type === 'mcp' && Array.isArray(cfg.operations) && cfg.operations.length > 0) {
+        const desc = cfg.description || '';
+        if (containsAliasWording(desc)) {
+          violations.push({
+            kind: 'UNBOUNDED_FREEFORM_OPERATION',
+            entryName: name,
+            message: `MCP project tool "${name}": has a finite operations array but description contains alias-advertising wording. Use a StringEnum schema and remove alias wording.`,
+          });
+        }
+      }
+    }
+
+    // (f) OVERSIZED_DIRECT_SURFACE — token estimate
+    const combinedText = (promptSnippet || '') + ' ' + (promptGuidelines || '');
+    const byteLength = Buffer.byteLength(combinedText, 'utf8');
+    const estimatedTokens = Math.ceil(byteLength / TOKEN_ESTIMATE_DIVISOR);
+    const budget = PROMPT_SURFACE_TOKEN_BUDGET[kind] ?? 200;
+    if (estimatedTokens > budget) {
+      const fp = `${name}:${estimatedTokens}`;
+      const approved = approvedBudgetFingerprints?.has(fp) ?? false;
+      if (!approved) {
+        violations.push({
+          kind: 'OVERSIZED_DIRECT_SURFACE',
+          entryName: name,
+          message: `Tool "${name}" (${kind}): prompt surface tokens (${estimatedTokens}) exceeds per-kind budget (${budget}). Add operator-approved fingerprint "${fp}" to bypass, or reduce the surface.`,
+        });
+      }
+    }
+
+    // (g) PROMPT_METADATA_DISAGREES_CATALOG — at least one of snippet/guideline must contain the tool name
+    if (promptSnippet && promptGuidelines) {
+      const combinedContainsName = promptSnippet.includes(name) || promptGuidelines.includes(name);
+      if (!combinedContainsName) {
+        violations.push({
+          kind: 'PROMPT_METADATA_DISAGREES_CATALOG',
+          entryName: name,
+          message: `Tool "${name}" (${kind}): neither promptSnippet nor promptGuidelines contains the tool name "${name}". Prompt metadata must agree with the catalog entry name.`,
+        });
+      }
+    }
+  }
+
+  return violations;
+}
+
+/**
+ * Fail-closed startup lint for prompt-surface conformance (zog2.13).
+ *
+ * Validates every reachable callable catalog entry has non-empty derived
+ * promptSnippet and promptGuidelines, the guidelines name the tool explicitly,
+ * and no alias-advertising wording appears on the model-facing surface.
+ *
+ * Throws if any violations are found.
+ *
+ * Called from the SESSION_START startup lint chain in extension.ts immediately
+ * after assertToolSchemaContractsValid().
+ */
+export function assertPromptSurfaceValid(
+  catalog: ToolSurfaceCatalog,
+  opts: PromptSurfaceLintOptions = {},
+): void {
+  const violations = validatePromptSurface(catalog, opts);
+  if (violations.length > 0) {
+    const messages = violations.map(v => `[${v.kind}] ${v.message}`).join('\n');
+    throw new Error(
+      `Prompt-surface lint failed (${violations.length} violation(s)):\n${messages}`
+    );
+  }
 }
