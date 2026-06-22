@@ -44,6 +44,9 @@ import {
   externalPiToolResultFromEvent,
   mapPiToolCallIdToInvocationId
 } from './PiEventAdapters.js';
+import '../core/PiToolCallSchemas.js';
+import { revalidatePiToolCallMutation, OBSERVER_VERSION } from '../core/PiToolCallRevalidation.js';
+import type { PiToolCallSchemaId } from '../core/PiToolCallSchemas.js';
 import {
   shellPolicyRejection,
   mcpPolicyRejection,
@@ -307,6 +310,8 @@ export interface PiToolObserverCallbacks {
   isWorkerMode: () => boolean;
   commandInvokesToolName: (command: string, toolName: string, services: RuntimeServices) => boolean;
   commandMatchesPattern: (command: string, pattern: string) => boolean;
+  /** dsm2.8: resolve the admitted Pi-tool-call schema id for an observed tool name. */
+  resolvePiToolCallSchemaId: (toolName: string) => PiToolCallSchemaId;
 }
 
 export interface AgentLifecycleCallbacks {
@@ -415,8 +420,118 @@ export function registerPiToolObservers(
     // explicit identity on the result event.
     const piToolInvocationId = uuidv7();
     if (toolCallId) session.observedPiToolInvocationIds.set(toolCallId, piToolInvocationId);
+
+    // dsm2.8: snapshot immutable pre-mutation evidence BEFORE fileMutationPolicy.apply().
+    const preMutationInput = structuredClone(event.input) as Record<string, unknown>;
+    const observedAt = Date.now();
+
     const fileMutationPolicyResult = await services.fileMutationPolicy.apply(event);
     const input = event.input as Record<string, unknown>;
+
+    // dsm2.8: validate post-mutation input against the admitted Pi-tool-call schema
+    // BEFORE the event-store write, policy decision, span/telemetry correlation, or pass-through.
+    const schemaId = callbacks.resolvePiToolCallSchemaId(event.toolName);
+    let revalidationResult;
+    try {
+      revalidationResult = revalidatePiToolCallMutation({
+        toolName: event.toolName,
+        toolCallId,
+        preMutationInput,
+        postMutationInput: input,
+        schemaId,
+        observerVersion: OBSERVER_VERSION,
+        observedAt,
+      });
+    } catch (schemaErr) {
+      // Unknown schema id or registry error — fail closed
+      revalidationResult = {
+        valid: false as const,
+        rejection: {
+          reasonCode: 'SCHEMA_REGISTRY_ERROR',
+          schemaId,
+          errorSummary: String(schemaErr),
+        },
+        preMutationEvidence: {
+          toolCallId: typeof toolCallId === 'string' ? toolCallId : null,
+          toolName: event.toolName,
+          schemaId,
+          preHash: '',
+          argSummary: {},
+          observedAt,
+          observerVersion: OBSERVER_VERSION,
+        },
+        mutationRecord: {
+          reasonCode: 'SCHEMA_REGISTRY_ERROR',
+          preHash: '',
+          postHash: '',
+          schemaId,
+          admittedVsNormalized: false,
+          normalizedFields: [] as string[],
+          validationResult: 'SCHEMA_ERROR' as const,
+        },
+      };
+    }
+
+    if (!revalidationResult.valid) {
+      // Fail closed: write TOOL_INVOCATION_FAILED with structured rejection BEFORE
+      // any TOOL_INVOCATION_STARTED write, other policy checks, or pass-through.
+      const mutationRejection = revalidationResult.rejection;
+      const rejectionReason = `[dsm2.8] Post-mutation input schema violation (${mutationRejection.reasonCode}): ${mutationRejection.errorSummary}`;
+
+      if (toolCallId) session.blockedObservedPiToolCallIds.add(toolCallId);
+      if (toolCallId) session.observedPiToolInvocationIds.delete(toolCallId);
+
+      runtimeObservability?.recordToolInvocation(event.toolName, {
+        status: ToolResultStatus.REJECTED,
+        isError: true,
+        message: rejectionReason,
+      });
+      const mutationSpan = runtimeObservability?.startSpan(
+        `tool:${event.toolName}`,
+        callbacks.toolSpanAttributes(event.toolName, revalidationResult.preMutationEvidence.argSummary, undefined, true)
+      );
+      if (mutationSpan) runtimeObservability?.endSpan(mutationSpan.spanId, SpanStatusValue.ERROR, rejectionReason);
+
+      const mutationInvocationId = uuidv7();
+      const mutationProjectRoot = process.env[EnvVars.PROJECT_ROOT] || services.projectRoot;
+      const mutationRecorder = new ToolResultRecorder(services.toolCallPathFactory, mutationProjectRoot, services.logger);
+      await mutationRecorder.recordShortCircuit({
+        toolName: event.toolName, invocationId: mutationInvocationId,
+        beadId: callbacks.beadIdFromToolParams(preMutationInput),
+        stateId: session.activeRun?.stateId, actionId: session.activeRun?.action?.id,
+        status: ToolResultStatus.REJECTED, failureCategory: 'TRANSPORT',
+        rejectionReason,
+      }).catch(() => undefined);
+
+      const mutationPiMapping = mapPiToolCallIdToInvocationId(toolCallId, mutationInvocationId);
+      const beadIdForEvent = callbacks.beadIdFromToolParams(preMutationInput);
+      await services.eventStore.record(DomainEventName.TOOL_INVOCATION_FAILED, {
+        beadId: beadIdForEvent,
+        tool: event.toolName,
+        toolName: event.toolName,
+        stateId: session.activeRun?.stateId,
+        actionId: session.activeRun?.action?.id,
+        externalPiTool: true,
+        ...mutationPiMapping,
+        result: {
+          status: ToolResultStatus.REJECTED,
+          isError: true,
+          message: rejectionReason,
+        },
+        mutationRecord: revalidationResult.mutationRecord,
+      }).catch(error => {
+        Logger.warn(Component.ORR_ELSE, 'Failed to record Pi tool mutation revalidation failure', {
+          tool: event.toolName,
+          error: String(error),
+        });
+      });
+
+      return {
+        block: true,
+        reason: rejectionReason,
+      };
+    }
+
     const beadId = callbacks.beadIdFromToolParams(input);
     runtimeObservability?.recordToolInvocation(event.toolName);
     const span = runtimeObservability?.startSpan(`tool:${event.toolName}`, callbacks.toolSpanAttributes(event.toolName, input, beadId, true));
@@ -427,7 +542,11 @@ export function registerPiToolObservers(
       tool: event.toolName,
       externalPiTool: true,
       toolCallId,
-      params: summarizeForEvent(input)
+      params: summarizeForEvent(input),
+      // dsm2.8: attach bounded mutation record to the start event for replay evidence.
+      ...(revalidationResult.mutationRecord.admittedVsNormalized
+        ? { mutationRecord: revalidationResult.mutationRecord }
+        : {}),
     }).catch(error => {
       Logger.warn(Component.ORR_ELSE, 'Failed to record Pi tool invocation start', {
         tool: event.toolName,

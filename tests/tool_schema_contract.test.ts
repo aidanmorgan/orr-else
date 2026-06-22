@@ -25,6 +25,14 @@ import { parse as parseYaml } from 'yaml';
 // ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS are registered in schemaRegistry.
 import '../src/core/ToolEvidenceHandle.js';
 import '../src/plugins/projectTools/ProjectToolRegistrar.js';
+// dsm2.8: trigger Pi tool call schema registration.
+import '../src/core/PiToolCallSchemas.js';
+
+import {
+  PiToolCallSchemaId,
+  PI_TOOL_CALL_SCHEMA_IDS,
+  resolvePiToolCallSchemaId,
+} from '../src/core/PiToolCallSchemas.js';
 
 import {
   buildToolSurfaceCatalog,
@@ -632,5 +640,89 @@ describe('tool schema contract — invocation boundary via real harness execute 
     const validator = testRegistry.getValidator(customSchemaId);
     expect(validator({})).toBe(false);
     expect(validator({ customRequired: 'present' })).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 9. dsm2.8 — Pi-tool-call-input schema inventory conformance
+// ---------------------------------------------------------------------------
+
+describe('tool schema contract — Pi tool call input schemas (dsm2.8)', () => {
+  it('TOOL_SCHEMA_BOUNDARY_IDS includes all Pi tool call schema ids (inventory-listed)', () => {
+    for (const id of Object.values(PiToolCallSchemaId)) {
+      expect(
+        TOOL_SCHEMA_BOUNDARY_IDS.has(id),
+        `Pi tool call schema id "${id}" not listed in TOOL_SCHEMA_BOUNDARY_IDS`
+      ).toBe(true);
+    }
+  });
+
+  it('PI_TOOL_CALL_SCHEMA_IDS contains all PiToolCallSchemaId values', () => {
+    for (const id of Object.values(PiToolCallSchemaId)) {
+      expect(PI_TOOL_CALL_SCHEMA_IDS.has(id)).toBe(true);
+    }
+  });
+
+  it('all Pi tool call schema ids are registered in schemaRegistry', () => {
+    for (const id of Object.values(PiToolCallSchemaId)) {
+      expect(
+        schemaRegistry.has(id),
+        `Pi tool call schema id "${id}" not registered in schemaRegistry`
+      ).toBe(true);
+    }
+  });
+
+  it('all Pi tool call schemas declare unknownPropertyPolicy', () => {
+    for (const id of Object.values(PiToolCallSchemaId)) {
+      const entry = schemaRegistry.getEntry(id);
+      expect(
+        entry.unknownPropertyPolicy,
+        `Schema "${id}" has no unknownPropertyPolicy`
+      ).toBeDefined();
+    }
+  });
+
+  it('all Pi tool call schemas have at least one negative fixture', () => {
+    for (const id of Object.values(PiToolCallSchemaId)) {
+      const entry = schemaRegistry.getEntry(id);
+      expect(
+        entry.negativeFixtures.length,
+        `Schema "${id}" has no negative fixtures`
+      ).toBeGreaterThan(0);
+    }
+  });
+
+  it('BASH schema admits delete-converted post-mutation shape (positive fixture)', () => {
+    const bashSchemaId = PiToolCallSchemaId.BASH;
+    const validate = schemaRegistry.getValidator(bashSchemaId);
+    // The post-mutation shape after FileAccessPolicy.convertDeletion
+    expect(validate({
+      command: 'node /path/to/trash_cli.js -- delete-me.txt',
+      __orrElseDeleteConverted: true
+    })).toBe(true);
+  });
+
+  it('BASH schema rejects removed-alias fields (negative fixture)', () => {
+    const validate = schemaRegistry.getValidator(PiToolCallSchemaId.BASH);
+    expect(validate({ command: 'ls', rawBackendName: 'bash_internal' })).toBe(false);
+  });
+
+  it('BASH schema rejects missing required command field (negative fixture)', () => {
+    const validate = schemaRegistry.getValidator(PiToolCallSchemaId.BASH);
+    expect(validate({ __orrElseDeleteConverted: true })).toBe(false);
+  });
+
+  it('resolvePiToolCallSchemaId does NOT return TS_PROJECT_TOOL_CALL_ARGS for native tools', () => {
+    // The plan nuance: must NOT reuse TS_PROJECT_TOOL_CALL_ARGS at the observer boundary
+    const bashId = resolvePiToolCallSchemaId('bash');
+    expect(bashId).not.toBe(ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS);
+    const readId = resolvePiToolCallSchemaId('read');
+    expect(readId).not.toBe(ToolSchemaId.TS_PROJECT_TOOL_CALL_ARGS);
+  });
+
+  it('startup lint passes with the real catalog after Pi tool call schema registration', () => {
+    const catalog = emptyCatalog();
+    // Must not throw — all schema ids are registered
+    expect(() => assertToolSchemaContractsValid(catalog, schemaRegistry)).not.toThrow();
   });
 });
