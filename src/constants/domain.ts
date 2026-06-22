@@ -741,6 +741,20 @@ export enum DomainEventName {
   FANOUT_BRANCH_CANCELLED = 'FANOUT_BRANCH_CANCELLED',
   FANOUT_JOIN_EVALUATED = 'FANOUT_JOIN_EVALUATED',
   FANOUT_ROUTE_EVENT_SELECTED = 'FANOUT_ROUTE_EVENT_SELECTED',
+
+  /**
+   * pi-experiment-dsm2.11: child-session boundary admitted at every teammate spawn.
+   *
+   * Emitted once per spawn (adjacent to CONTEXT_INSTANCE_RECORDED) to bind all
+   * per-spawn facts: admitted role, allowed tools, inherited context mode,
+   * no-recursion/maxDepth policy, worktree/root scope, artifact output dir,
+   * handoff schema id, admitted fingerprint ref, execution-boundary ref,
+   * lifecycle state, and parent-visible status-event contract.
+   *
+   * FAIL-CLOSED: if validation fails, the spawn MUST NOT proceed.
+   * replayImpact: AUDIT — observability only; not consumed by projection.
+   */
+  CHILD_SESSION_BOUNDARY_ADMITTED = 'CHILD_SESSION_BOUNDARY_ADMITTED',
 }
 
 // ---------------------------------------------------------------------------

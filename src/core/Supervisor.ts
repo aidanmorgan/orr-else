@@ -136,8 +136,25 @@ export class Supervisor {
    * Set by extension.ts after runStartupLint completes.
    * Forwarded into SlotHealthMonitor so transcript evidence artifacts record
    * the fingerprint at the time of the recovery decision.
+   * pi-experiment-dsm2.11: also propagated into spawnCoordinator so every
+   * CHILD_SESSION_BOUNDARY_ADMITTED record carries the real admitted value.
    */
-  admittedHarnessFingerprint = 'unknown';
+  private _admittedHarnessFingerprint = 'unknown';
+  get admittedHarnessFingerprint(): string { return this._admittedHarnessFingerprint; }
+  set admittedHarnessFingerprint(value: string) {
+    this._admittedHarnessFingerprint = value;
+    this.spawnCoordinator.admittedHarnessFingerprint = value;
+  }
+
+  /**
+   * pi-experiment-dsm2.11: coordinator-level execution boundary reference.
+   * Set by extension.ts after the boundary fingerprint is computed.
+   * Propagated into spawnCoordinator so CHILD_SESSION_BOUNDARY_ADMITTED carries
+   * the real execution boundary ref instead of the 'unknown' placeholder.
+   */
+  set executionBoundaryRef(value: string) {
+    this.spawnCoordinator.executionBoundaryRef = value;
+  }
 
   // ---------------------------------------------------------------------------
   // Extracted sub-services (pi-experiment-amq0.2)

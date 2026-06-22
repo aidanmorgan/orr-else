@@ -3124,7 +3124,16 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
   });
   // pi-experiment-dsm2.9: forward admission fingerprint so SlotHealthMonitor
   // can embed it in tmux transcript evidence artifact records.
+  // pi-experiment-dsm2.11: setter also propagates into spawnCoordinator so every
+  // CHILD_SESSION_BOUNDARY_ADMITTED record carries the real admitted fingerprint.
   session.supervisor.admittedHarnessFingerprint = coordinatorAdmittedFingerprint;
+
+  // pi-experiment-dsm2.11: propagate the coordinator execution boundary ref into
+  // spawnCoordinator so CHILD_SESSION_BOUNDARY_ADMITTED carries the real boundary ref.
+  try {
+    const boundaryFp = computeExecutionBoundaryFingerprint(services.projectRoot);
+    session.supervisor.executionBoundaryRef = `execboundary:${boundaryFp}`;
+  } catch { /* non-critical: boundary ref stays 'unknown' in spawnCoordinator */ }
 
   // pi-experiment-1elr.10: reflect supervisor active state on the lifecycle machine.
   session.lifecycleMachine.supervisorHealthStage = SupervisorHealthStage.ACTIVE;

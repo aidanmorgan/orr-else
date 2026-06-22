@@ -767,6 +767,17 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
       'linkedRecoveryEventType', 'linkedRecoveryEventId', 'truncated'
     ]
   },
+
+  // ── pi-experiment-dsm2.11: child-session boundary admitted at spawn ─────────
+  // Emitted once per spawn. All boundary fields are deterministic (harness-set).
+  // NO LLM-authored content. replayImpact: AUDIT — observability only.
+  // Not consumed by any projection — progress is driven by CONTEXT_INSTANCE_RECORDED
+  // and STATE_TRANSITION_APPLIED.
+  [DomainEventName.CHILD_SESSION_BOUNDARY_ADMITTED]: {
+    version: 1,
+    replayImpact: 'AUDIT',
+    optionalFields: []
+  },
 };
 
 /**
@@ -1145,5 +1156,27 @@ export const DOMAIN_EVENT_SCHEMAS: Readonly<Record<string, readonly string[]>> =
   [DomainEventName.TMUX_TRANSCRIPT_EVIDENCE_RECORDED]: [
     'artifactPath', 'sha256', 'byteCount', 'paneId',
     'scannerVersion', 'redactionStatus', 'admittedHarnessFingerprint'
+  ],
+
+  // ── pi-experiment-dsm2.11: child-session boundary admitted at spawn ─────────
+  //
+  // CHILD_SESSION_BOUNDARY_ADMITTED: emitted once per spawn (adjacent to
+  //   CONTEXT_INSTANCE_RECORDED). Binds all per-spawn facts: role, allowedTools,
+  //   inheritedContextMode, spawnDepth/maxDepth/noRecursion, worktreeScope,
+  //   artifactOutputDir, handoffSchemaId, admittedFingerprint,
+  //   executionBoundaryRef, lifecycleState, parentStatusEventContract.
+  //
+  // Required: all 18 boundary fields (see ChildSessionBoundaryRecord).
+  // NO LLM-authored fields — all values deterministic harness machinery.
+  // AUDIT-ONLY, NON-BLOCKING: validation failure logs a warning but does not
+  // abort the spawn — this event is observability only, not projection-consumed.
+  // replayImpact: AUDIT — observability only; not consumed by projection.
+  [DomainEventName.CHILD_SESSION_BOUNDARY_ADMITTED]: [
+    'schemaId', 'runId', 'beadId', 'stateId', 'contextInstanceId',
+    'role', 'allowedTools', 'inheritedContextMode',
+    'spawnDepth', 'maxDepth', 'noRecursion',
+    'worktreeScope', 'artifactOutputDir', 'handoffSchemaId',
+    'admittedFingerprint', 'executionBoundaryRef',
+    'lifecycleState', 'parentStatusEventContract'
   ],
 };
