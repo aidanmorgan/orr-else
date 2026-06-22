@@ -35,10 +35,6 @@ import { parse as parseYaml } from 'yaml';
 
 // Trigger schema registrations from owning modules
 import '../src/core/HandoffSchemas.js';
-// pi-experiment-2tb1: import ChildSessionBoundary directly so its schema
-// registration fires (HandoffSchemas no longer re-exports this side-effect;
-// circular-import fix requires each consumer to import explicitly).
-import '../src/core/ChildSessionBoundary.js';
 import '../src/core/PiHostInventory.js';
 import '../src/core/ToolEvidenceHandle.js';
 import '../src/plugins/projectTools/ProjectToolRegistrar.js';

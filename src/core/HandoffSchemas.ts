@@ -50,6 +50,9 @@
 
 import { schemaRegistry, type SchemaRegistryEntry } from './SchemaRegistry.js';
 import type { ValidateFunction } from 'ajv';
+// pi-experiment-dsm2.11: import ChildSessionBoundary so its schema registration
+// side-effect fires when HandoffSchemas is imported (anti-drift conformance).
+import './ChildSessionBoundary.js';
 
 // ---------------------------------------------------------------------------
 // Stable schema ids for the handoff boundary contracts

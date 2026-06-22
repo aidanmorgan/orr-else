@@ -71,7 +71,24 @@ const pluginImplementationAllowlist: AllowlistEntry[] = [
   },
 ];
 
-const cycleAllowlist: AllowlistEntry[] = [];
+const cycleAllowlist: AllowlistEntry[] = [
+  {
+    // pi-experiment-dsm2.11: HandoffSchemas imports ChildSessionBoundary as a
+    // deliberate anti-drift side-effect so the child-session schema is always
+    // registered when HandoffSchemas is loaded. ChildSessionBoundary in turn
+    // imports validateHandoffPayload from HandoffSchemas. This mutual dependency
+    // is intentional: HandoffSchemas owns the schema ID constant and validator;
+    // ChildSessionBoundary owns the record shape + registration.
+    importer: 'src/core/HandoffSchemas.ts',
+    imported: 'src/core/ChildSessionBoundary.ts',
+    reason: 'dsm2.11 anti-drift: HandoffSchemas eagerly registers ChildSessionBoundary schema on import',
+  },
+  {
+    importer: 'src/core/ChildSessionBoundary.ts',
+    imported: 'src/core/HandoffSchemas.ts',
+    reason: 'dsm2.11 anti-drift: ChildSessionBoundary uses validateHandoffPayload from HandoffSchemas',
+  },
+];
 
 function toPosix(relativePath: string): string {
   return relativePath.split(path.sep).join('/');
