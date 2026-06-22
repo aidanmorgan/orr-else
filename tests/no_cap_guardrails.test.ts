@@ -1356,7 +1356,7 @@ describe('large-output fixture guard', () => {
 // ---------------------------------------------------------------------------
 
 describe('tool count summary', () => {
-  it('reports orr-else tool inventory count (built_in=17, plugin=21, native_pi=8, total=46)', () => {
+  it('reports orr-else tool inventory count (built_in=22, plugin=21, native_pi=8, total=51)', () => {
     const builtInCount = Object.values(BuiltInToolName).length;
     const pluginCount = Object.values(PluginToolName).length;
     const nativeCount = DEFAULT_OBSERVED_PI_TOOLS.length;
@@ -1372,8 +1372,9 @@ describe('tool count summary', () => {
     // query_tool_output added by 6q0y.23.
     // submit_action_evidence added by x0zh (v2 evidence-only surface).
     // query_harness_logs, query_tmux_transcripts, query_otel_spans added by 6q0y.24/25/26.
-    // Current counts: built_in=20, plugin=21, native_pi=8
-    expect(builtInCount, 'BuiltInToolName count must be 20').toBe(20);
+    // git_history, artifact_validator added by pi-experiment-1elr.3.
+    // Current counts: built_in=22, plugin=21, native_pi=8
+    expect(builtInCount, 'BuiltInToolName count must be 22').toBe(22);
     expect(pluginCount, 'PluginToolName count must be 21').toBe(21);
     expect(nativeCount, 'DEFAULT_OBSERVED_PI_TOOLS count must be 8').toBe(8);
     expect(total, 'RTK_INVENTORY total must equal sum of all three sources').toBe(builtInCount + pluginCount + nativeCount);

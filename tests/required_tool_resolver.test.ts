@@ -105,3 +105,102 @@ states:
     expect(result.skippedTools).toEqual([]);
   });
 });
+
+describe('RequiredToolResolver.expandTemplate — throw on unknown token', () => {
+  let tempRoot2: string;
+  let configLoader2: ConfigLoader;
+  let resolver2: RequiredToolResolver;
+
+  beforeEach(() => {
+    tempRoot2 = fs.mkdtempSync(path.join(os.tmpdir(), 'orr-else-token-throw-'));
+    const tempWorktree2 = path.join(tempRoot2, 'worktrees', 'bd-2');
+    fs.mkdirSync(path.join(tempRoot2, '.pi', 'artifacts', 'bd-2'), { recursive: true });
+    fs.mkdirSync(tempWorktree2, { recursive: true });
+    fs.writeFileSync(path.join(tempRoot2, 'harness.yaml'), `
+settings:
+  startState: Implementation
+  worktreePolicy:
+    default: always
+statechart:
+  terminalStates: [completed]
+  advanceOutcomes: [SUCCESS]
+  failedOutcomes: [FAILURE]
+  blockedOutcomes: [BLOCKED]
+states:
+  Implementation:
+    identity: { role: "Builder", expertise: "Implementation", constraints: [] }
+    baseInstructions: "Build"
+    requiredTools:
+      - name: some_tool
+        when:
+          writeSetIncludesAny:
+            - "{{unknownToken}}/src"
+    actions:
+      - id: a1
+        type: prompt
+    transitions: { SUCCESS: "completed", FAILURE: "Implementation" }
+`);
+    configLoader2 = new ConfigLoader(undefined, tempRoot2);
+    resolver2 = new RequiredToolResolver(new PlanWriteSet(configLoader2, new ArtifactPaths(configLoader2, undefined, tempRoot2), tempRoot2), tempRoot2);
+  });
+
+  afterEach(() => {
+    configLoader2.reset();
+    fs.rmSync(tempRoot2, { recursive: true, force: true });
+  });
+
+  it('throws with the unknown token name when a condition path contains {{unknownToken}}', async () => {
+    const tempWorktree2 = path.join(tempRoot2, 'worktrees', 'bd-2');
+    const config = configLoader2.load();
+    await expect(
+      resolver2.resolve(config.states.Implementation.requiredTools, {
+        beadId: 'bd-2',
+        stateId: 'Implementation',
+        worktreePath: tempWorktree2,
+        projectRoot: tempRoot2,
+        config
+      })
+    ).rejects.toThrow(/unknownToken/);
+  });
+
+  it('does not throw when all tokens are known (projectRoot, worktreePath)', async () => {
+    const tempWorktree2 = path.join(tempRoot2, 'worktrees', 'bd-2');
+    // Rewrite harness.yaml with known tokens only
+    fs.writeFileSync(path.join(tempRoot2, 'harness.yaml'), `
+settings:
+  startState: Implementation
+  worktreePolicy:
+    default: always
+statechart:
+  terminalStates: [completed]
+  advanceOutcomes: [SUCCESS]
+  failedOutcomes: [FAILURE]
+  blockedOutcomes: [BLOCKED]
+states:
+  Implementation:
+    identity: { role: "Builder", expertise: "Implementation", constraints: [] }
+    baseInstructions: "Build"
+    requiredTools:
+      - name: some_tool
+        when:
+          writeSetIncludesAny:
+            - "{{projectRoot}}/src"
+            - "{{worktreePath}}/dist"
+    actions:
+      - id: a1
+        type: prompt
+    transitions: { SUCCESS: "completed", FAILURE: "Implementation" }
+`);
+    configLoader2.reset();
+    const config = configLoader2.load();
+    await expect(
+      resolver2.resolve(config.states.Implementation.requiredTools, {
+        beadId: 'bd-2',
+        stateId: 'Implementation',
+        worktreePath: tempWorktree2,
+        projectRoot: tempRoot2,
+        config
+      })
+    ).resolves.not.toThrow();
+  });
+});

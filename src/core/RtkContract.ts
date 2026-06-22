@@ -482,7 +482,41 @@ export const RTK_INVENTORY: readonly RtkContractEntry[] = [
     idempotencyClass: 'idempotent',
     serializationKey: null,
     allowedInReadOnlyContext: true,
-    safeForReadinessProbe: true
+    safeForReadinessProbe: false
+  },
+
+  // pi-experiment-0yt5.21: harness-owned git_history tool (model-callable, requiredTools-admissible)
+  {
+    toolName: BuiltInToolName.GIT_HISTORY,
+    toolClass: 'built_in',
+    owningFile: 'src/tools/git_history.ts',
+    schemaTypeName: 'untyped_record',
+    skillPath: '.pi/skills/tool-routing/SKILL.md',
+    rawOutputLocation: 'tool_calls_dir',
+    deterministicCompaction: true,
+    mutating: false,
+    cancellationPolicy: 'not_supported',
+    idempotencyClass: 'idempotent',
+    serializationKey: null,
+    allowedInReadOnlyContext: true,
+    safeForReadinessProbe: false
+  },
+
+  // pi-experiment-0yt5.22: harness-owned artifact_validator tool (model-callable, requiredTools-admissible)
+  {
+    toolName: BuiltInToolName.ARTIFACT_VALIDATOR,
+    toolClass: 'built_in',
+    owningFile: 'src/tools/artifact_validator.ts',
+    schemaTypeName: 'untyped_record',
+    skillPath: '.pi/skills/tool-routing/SKILL.md',
+    rawOutputLocation: 'tool_calls_dir',
+    deterministicCompaction: true,
+    mutating: false,
+    cancellationPolicy: 'not_supported',
+    idempotencyClass: 'idempotent',
+    serializationKey: null,
+    allowedInReadOnlyContext: true,
+    safeForReadinessProbe: false
   },
 
   // =========================================================================

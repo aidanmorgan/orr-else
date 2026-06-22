@@ -55,6 +55,8 @@ import { buildSubmitActionEvidenceRtkSummary } from './submit_action_evidence.js
 import { buildQueryHarnessLogsRtkSummary } from './query_harness_logs.js';
 import { buildQueryTmuxTranscriptsRtkSummary } from './query_tmux_transcripts.js';
 import { buildQueryOtelSpansRtkSummary } from './query_otel_spans.js';
+import { buildGitHistoryRtkSummary } from './git_history.js';
+import { buildArtifactValidatorRtkSummary } from './artifact_validator.js';
 
 // ---------------------------------------------------------------------------
 // Factory type
@@ -249,6 +251,16 @@ export const BUILTIN_RTK_SUMMARY_REGISTRY: ReadonlyMap<string, BuiltInRtkSummary
     const reason = typeof p.reason === 'string' ? p.reason : typeof p.summary === 'string' ? p.summary : '';
     return buildRequestHarnessRestartRtkSummary({ result, reason });
   }],
+
+  // ── Harness-owned common tools ────────────────────────────────────────────
+
+  [BuiltInToolName.GIT_HISTORY, (result: unknown, _params: unknown): ToolEvidenceRtkSummary =>
+    buildGitHistoryRtkSummary({ result })
+  ],
+
+  [BuiltInToolName.ARTIFACT_VALIDATOR, (result: unknown, _params: unknown): ToolEvidenceRtkSummary =>
+    buildArtifactValidatorRtkSummary({ result })
+  ],
 
 ]);
 

@@ -127,7 +127,21 @@ export class RequiredToolResolver {
   private expandTemplate(value: string, context: RequiredToolResolverContext): string {
     let expanded = value;
     for (let pass = 0; pass < TEMPLATE_EXPANSION_PASSES; pass += 1) {
-      const next = expanded.replace(TEMPLATE_PATTERN, (_match, key: string) => this.templateValue(key, context) || '');
+      let unknownToken: string | undefined;
+      const next = expanded.replace(TEMPLATE_PATTERN, (_match, key: string) => {
+        const resolved = this.templateValue(key, context);
+        if (resolved === undefined) {
+          unknownToken = key.trim();
+          return _match; // preserve original token — will throw below
+        }
+        return resolved;
+      });
+      if (unknownToken !== undefined) {
+        throw new Error(
+          `RequiredToolResolver: unknown condition template token "{{${unknownToken}}}" in value "${value}". ` +
+          `Known tokens: projectRoot, worktreePath, beadId, stateId, roots.*, artifacts.templates.*, settings.artifacts.templates.*.`
+        );
+      }
       if (next === expanded) return next;
       expanded = next;
     }

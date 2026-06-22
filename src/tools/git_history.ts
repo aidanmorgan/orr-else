@@ -39,6 +39,7 @@ import {
 import {
   TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
   type ToolEvidenceHandle,
+  type ToolEvidenceRtkSummary,
 } from '../core/ToolEvidenceHandle.js';
 import { nodeRuntimeEnvironment, type RuntimeEnvironment } from '../core/RuntimeEnvironment.js';
 import { EnvVars } from '../constants/infra.js';
@@ -198,6 +199,49 @@ export function computeGitHistorySchemaHash(): string {
  * Never pasted — always derived so it tracks the descriptor.
  */
 export const GIT_HISTORY_SCHEMA_HASH: string = computeGitHistorySchemaHash();
+
+/**
+ * Build a ToolEvidenceRtkSummary for a git_history tool invocation.
+ *
+ * Called by BUILTIN_RTK_SUMMARY_REGISTRY with the execute() result (typed as
+ * unknown) and the invocation params. The factory handles missing/partial results
+ * gracefully so it is safe to call with {} in tests.
+ *
+ * Ownership: defined here (tool-local) per the zog2.7 ownership contract.
+ * The registry in builtin_rtk_registry.ts holds a reference — it does NOT define logic.
+ */
+export function buildGitHistoryRtkSummary(params: {
+  result: unknown;
+}): ToolEvidenceRtkSummary {
+  const r = params.result !== null && typeof params.result === 'object'
+    ? params.result as Record<string, unknown>
+    : {};
+  const summary: GitHistoryRtkSummary = {
+    operation: typeof r.operation === 'string' ? r.operation : 'status',
+    repo: typeof r.repo === 'string' ? r.repo : 'worktree',
+    root: typeof r.root === 'string' ? r.root : '',
+    outputLines: typeof r.outputLines === 'number' ? r.outputLines : 0,
+    outputFileBytes: typeof r.outputFileBytes === 'number' ? r.outputFileBytes : 0,
+    ...(typeof r.objectFound === 'boolean' ? { objectFound: r.objectFound } : {}),
+    ...(typeof r.lockfileReason === 'string' ? { lockfileReason: r.lockfileReason } : {}),
+    ...(typeof r.stderr === 'string' ? { stderr: r.stderr } : {}),
+  };
+  return {
+    schemaTypeName: 'GitHistoryRtkSummary',
+    owningFile: 'src/tools/git_history.ts',
+    summarySchemaVersion: '1.0.0',
+    schemaHash: GIT_HISTORY_SCHEMA_HASH,
+    deterministicSummaryVersion: '1.0.0',
+    inputArtifactSchemaId: 'git-stdout-log',
+    inputArtifactSchemaVersion: '1.0.0',
+    maximumCounts: { commits: MAX_LIMIT, paths: MAX_PATHS },
+    omissionSemantics:
+      'commits beyond maximumCounts.commits and paths beyond maximumCounts.paths are not ' +
+      'included in the request; outputLines in the summary payload reports the actual line ' +
+      'count of the raw git stdout archived in rawTransportArchivePaths',
+    summary: summary as unknown as Record<string, unknown>,
+  };
+}
 
 /**
  * The git_history tool result. Extends the harness ToolResultBase for backward

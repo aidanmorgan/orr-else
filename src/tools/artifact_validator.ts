@@ -24,6 +24,7 @@
  * This module imports ONLY the contract TYPES and node builtins — never any
  * consumer code.
  */
+import { createHash } from 'node:crypto';
 import { existsSync, statSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -33,9 +34,90 @@ import {
   type VerifyResult
 } from '../contract.js';
 import { loadValidatedManifest } from '../core/ArtifactManifest.js';
+import type { ToolEvidenceRtkSummary } from '../core/ToolEvidenceHandle.js';
 
 /** The tool name this built-in registers its verify() under. */
 export const ARTIFACT_VALIDATOR_TOOL = 'artifact_validator';
+
+// ---------------------------------------------------------------------------
+// RTK summary schema — zog2.7 (tool-owned, derived hash)
+// ---------------------------------------------------------------------------
+
+/**
+ * ArtifactValidatorRtkSummary — the TypeScript-owned RTK summary for an
+ * artifact_validator invocation. Generic: no consumer-specific artifact names.
+ */
+export interface ArtifactValidatorRtkSummary {
+  /** Total number of declared artifacts checked. */
+  declaredCount: number;
+  /** Number of artifacts that were valid (present and well-formed). */
+  validCount: number;
+  /** Number of artifacts that were absent. */
+  absentCount: number;
+  /** Number of artifacts that were malformed. */
+  malformedCount: number;
+  /** The overall verdict: 'PASS', 'FAIL', or 'NOT_APPLICABLE'. */
+  verdict: string;
+}
+
+/**
+ * Stable, canonicalizable descriptor of ArtifactValidatorRtkSummary fields.
+ * Keys are canonical (alphabetical) for stable JSON.stringify.
+ */
+export const ARTIFACT_VALIDATOR_SCHEMA_DESCRIPTOR = {
+  absentCount: 'number',
+  declaredCount: 'number',
+  malformedCount: 'number',
+  validCount: 'number',
+  verdict: 'string',
+} as const;
+
+/**
+ * Compute the schemaHash for ARTIFACT_VALIDATOR_SCHEMA_DESCRIPTOR.
+ * Returns 'sha256:<hex>' — the canonical format required by the contract.
+ */
+export function computeArtifactValidatorSchemaHash(): string {
+  const canonical = JSON.stringify(ARTIFACT_VALIDATOR_SCHEMA_DESCRIPTOR);
+  return 'sha256:' + createHash('sha256').update(canonical).digest('hex');
+}
+
+/** Derived at module load; never pasted. */
+export const ARTIFACT_VALIDATOR_SCHEMA_HASH: string = computeArtifactValidatorSchemaHash();
+
+/**
+ * Build a ToolEvidenceRtkSummary for an artifact_validator invocation.
+ *
+ * Called by BUILTIN_RTK_SUMMARY_REGISTRY with the execute() result (unknown)
+ * and invocation params (unknown). Handles missing/partial results gracefully.
+ *
+ * Ownership: defined here (tool-local) per the zog2.7 contract.
+ */
+export function buildArtifactValidatorRtkSummary(params: {
+  result: unknown;
+}): ToolEvidenceRtkSummary {
+  const r = params.result !== null && typeof params.result === 'object'
+    ? params.result as Record<string, unknown>
+    : {};
+  const summary: ArtifactValidatorRtkSummary = {
+    declaredCount: typeof r.declaredCount === 'number' ? r.declaredCount : 0,
+    validCount: typeof r.validCount === 'number' ? r.validCount : 0,
+    absentCount: typeof r.absentCount === 'number' ? r.absentCount : 0,
+    malformedCount: typeof r.malformedCount === 'number' ? r.malformedCount : 0,
+    verdict: typeof r.verdict === 'string' ? r.verdict : 'NOT_APPLICABLE',
+  };
+  return {
+    schemaTypeName: 'ArtifactValidatorRtkSummary',
+    owningFile: 'src/tools/artifact_validator.ts',
+    summarySchemaVersion: '1.0.0',
+    schemaHash: ARTIFACT_VALIDATOR_SCHEMA_HASH,
+    deterministicSummaryVersion: '1.0.0',
+    inputArtifactSchemaId: 'artifact-validator-result',
+    inputArtifactSchemaVersion: '1.0.0',
+    maximumCounts: {},
+    omissionSemantics: 'artifact_validator produces a complete bounded verdict; no items are omitted',
+    summary: summary as unknown as Record<string, unknown>,
+  };
+}
 
 /**
  * A single declared artifact's generic presence/shape outcome. Used internally
