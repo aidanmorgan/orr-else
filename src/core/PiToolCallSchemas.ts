@@ -89,6 +89,14 @@ export function resolvePiToolCallSchemaId(toolName: string): PiToolCallSchemaId 
 // Schema definitions
 // ---------------------------------------------------------------------------
 
+/**
+ * READ schema.
+ *
+ * Real Pi read shape (from @earendil-works/pi-coding-agent dist/core/tools/read.d.ts):
+ *   { path: string, offset?: number, limit?: number }
+ *
+ * Pi emits only the `path` key (not `file_path` or `filePath`).
+ */
 const readSchema: SchemaRegistryEntry = {
   id: PiToolCallSchemaId.READ,
   version: '1.0.0',
@@ -99,30 +107,36 @@ const readSchema: SchemaRegistryEntry = {
   jsonSchema: {
     $schema: 'http://json-schema.org/draft-07/schema#',
     type: 'object',
-    // READ accepts path or file_path. At least one must be present (checked in minProperties).
     additionalProperties: false,
     properties: {
-      path:      { type: 'string', minLength: 1 },
-      file_path: { type: 'string', minLength: 1 },
-      filePath:  { type: 'string', minLength: 1 },
-      limit:     { type: 'integer', minimum: 1 },
-      offset:    { type: 'integer', minimum: 0 },
+      path:    { type: 'string', minLength: 1 },
+      limit:   { type: 'number', minimum: 1 },
+      offset:  { type: 'number', minimum: 0 },
       // harness bead context optionally present
-      bead_id:   { type: 'string' },
+      bead_id: { type: 'string' },
     }
   },
   positiveFixtures: [
     { label: 'path only', value: { path: '/workspace/foo.ts' } },
-    { label: 'file_path with limit', value: { file_path: '/workspace/foo.ts', limit: 100 } },
-    { label: 'filePath camelCase', value: { filePath: '/workspace/foo.ts' } },
+    { label: 'path with limit', value: { path: '/workspace/foo.ts', limit: 100 } },
+    { label: 'path with offset and limit', value: { path: '/workspace/foo.ts', offset: 50, limit: 100 } },
   ],
   negativeFixtures: [
-    { label: 'unknown field rejected (removed alias)', value: { path: '/workspace/foo.ts', rawContent: 'should not be here' } },
+    { label: 'unknown field rejected', value: { path: '/workspace/foo.ts', rawContent: 'should not be here' } },
     { label: 'empty path rejected', value: { path: '' } },
     { label: 'numeric path rejected', value: { path: 42 } },
+    { label: 'file_path alias not admitted (Pi uses path only)', value: { file_path: '/workspace/foo.ts' } },
   ],
 };
 
+/**
+ * WRITE schema.
+ *
+ * Real Pi write shape (from @earendil-works/pi-coding-agent dist/core/tools/write.d.ts):
+ *   { path: string, content: string }
+ *
+ * Pi emits only `path` + `content` (not `file_path` or `filePath`).
+ */
 const writeSchema: SchemaRegistryEntry = {
   id: PiToolCallSchemaId.WRITE,
   version: '1.0.0',
@@ -135,24 +149,30 @@ const writeSchema: SchemaRegistryEntry = {
     type: 'object',
     additionalProperties: false,
     properties: {
-      path:      { type: 'string', minLength: 1 },
-      file_path: { type: 'string', minLength: 1 },
-      filePath:  { type: 'string', minLength: 1 },
-      content:   { type: 'string' },
-      bead_id:   { type: 'string' },
+      path:    { type: 'string', minLength: 1 },
+      content: { type: 'string' },
+      bead_id: { type: 'string' },
     }
   },
   positiveFixtures: [
     { label: 'path + content', value: { path: '/workspace/foo.ts', content: 'const x = 1;' } },
-    { label: 'filePath + content', value: { filePath: '/workspace/foo.ts', content: '' } },
-    { label: 'file_path only (path key optional)', value: { file_path: '/workspace/foo.ts' } },
+    { label: 'path + empty content', value: { path: '/workspace/foo.ts', content: '' } },
   ],
   negativeFixtures: [
     { label: 'unknown field rawPayload rejected', value: { path: '/workspace/foo.ts', content: 'ok', rawPayload: 'banned' } },
     { label: 'numeric path rejected', value: { path: 123, content: 'x' } },
+    { label: 'file_path alias not admitted (Pi uses path only)', value: { file_path: '/workspace/foo.ts', content: 'x' } },
   ],
 };
 
+/**
+ * EDIT schema.
+ *
+ * Real Pi edit shape (from @earendil-works/pi-coding-agent dist/core/tools/edit.d.ts):
+ *   { path: string, edits: Array<{ oldText: string, newText: string }> }
+ *
+ * Pi emits `path` + `edits` array (not `old_string`/`new_string`/`oldString`/`newString`).
+ */
 const editSchema: SchemaRegistryEntry = {
   id: PiToolCallSchemaId.EDIT,
   version: '1.0.0',
@@ -165,33 +185,44 @@ const editSchema: SchemaRegistryEntry = {
     type: 'object',
     additionalProperties: false,
     properties: {
-      path:       { type: 'string', minLength: 1 },
-      file_path:  { type: 'string', minLength: 1 },
-      filePath:   { type: 'string', minLength: 1 },
-      old_string: { type: 'string' },
-      new_string: { type: 'string' },
-      oldString:  { type: 'string' },
-      newString:  { type: 'string' },
-      replace_all: { type: 'boolean' },
-      bead_id:    { type: 'string' },
+      path:    { type: 'string', minLength: 1 },
+      edits: {
+        type: 'array',
+        items: {
+          type: 'object',
+          required: ['oldText', 'newText'],
+          additionalProperties: false,
+          properties: {
+            oldText: { type: 'string' },
+            newText: { type: 'string' },
+          },
+        },
+      },
+      bead_id: { type: 'string' },
     }
   },
   positiveFixtures: [
-    { label: 'filePath + old/new string', value: { filePath: '/workspace/foo.ts', old_string: 'a', new_string: 'b' } },
-    { label: 'file_path with replace_all', value: { file_path: '/workspace/foo.ts', oldString: 'a', newString: 'b', replace_all: true } },
+    { label: 'path + edits array', value: { path: '/workspace/foo.ts', edits: [{ oldText: 'a', newText: 'b' }] } },
+    { label: 'path + multiple edits', value: { path: '/workspace/foo.ts', edits: [{ oldText: 'a', newText: 'b' }, { oldText: 'c', newText: 'd' }] } },
+    { label: 'path + empty edits', value: { path: '/workspace/foo.ts', edits: [] } },
   ],
   negativeFixtures: [
-    { label: 'unknown field staleKey rejected', value: { filePath: '/workspace/foo.ts', old_string: 'a', new_string: 'b', staleKey: 'removed' } },
-    { label: 'numeric filePath rejected', value: { filePath: 99, old_string: 'a', new_string: 'b' } },
+    { label: 'unknown field staleKey rejected', value: { path: '/workspace/foo.ts', edits: [], staleKey: 'removed' } },
+    { label: 'old_string alias not admitted (Pi uses edits array)', value: { path: '/workspace/foo.ts', old_string: 'a', new_string: 'b' } },
+    { label: 'numeric path rejected', value: { path: 99, edits: [] } },
   ],
 };
 
 /**
  * BASH schema — the critical one for delete-conversion.
  *
+ * Real Pi bash shape (from @earendil-works/pi-coding-agent dist/core/tools/bash.d.ts):
+ *   { command: string, timeout?: number }
+ *
  * Post-mutation: command is rewritten (trash_cli.js) and __orrElseDeleteConverted=true.
  * The schema MUST admit this shape so the revalidation gate passes for delete conversions.
  * It must also admit the original command (pre-mutation) since that's the pre-hash.
+ * The `timeout` field is admitted because Pi emits it on legitimate bash calls.
  */
 const bashSchema: SchemaRegistryEntry = {
   id: PiToolCallSchemaId.BASH,
@@ -207,6 +238,8 @@ const bashSchema: SchemaRegistryEntry = {
     additionalProperties: false,
     properties: {
       command: { type: 'string', minLength: 1 },
+      // Pi bash schema optional field: timeout in milliseconds
+      timeout: { type: 'number', minimum: 0 },
       // Injected by FileAccessPolicy.convertDeletion — must be admitted
       __orrElseDeleteConverted: { type: 'boolean' },
       bead_id: { type: 'string' },
@@ -214,15 +247,26 @@ const bashSchema: SchemaRegistryEntry = {
   },
   positiveFixtures: [
     { label: 'plain command', value: { command: 'npm run build' } },
+    { label: 'command with timeout', value: { command: 'echo hi', timeout: 10000 } },
+    { label: 'command with zero timeout', value: { command: 'echo hi', timeout: 0 } },
     { label: 'delete-converted command', value: { command: 'node /path/to/trash_cli.js -- file.txt', __orrElseDeleteConverted: true } },
   ],
   negativeFixtures: [
     { label: 'missing required command field', value: { __orrElseDeleteConverted: true } },
     { label: 'unknown field rawBackendName rejected', value: { command: 'ls', rawBackendName: 'bash_internal' } },
     { label: 'numeric command rejected', value: { command: 42 } },
+    { label: 'negative timeout rejected', value: { command: 'ls', timeout: -1 } },
   ],
 };
 
+/**
+ * FIND schema.
+ *
+ * Real Pi find shape (from @earendil-works/pi-coding-agent dist/core/tools/find.d.ts):
+ *   { pattern: string, path?: string, limit?: number }
+ *
+ * `pattern` is required by Pi; `path` and `limit` are optional.
+ */
 const findSchema: SchemaRegistryEntry = {
   id: PiToolCallSchemaId.FIND,
   version: '1.0.0',
@@ -235,20 +279,31 @@ const findSchema: SchemaRegistryEntry = {
     type: 'object',
     additionalProperties: false,
     properties: {
-      path:    { type: 'string' },
       pattern: { type: 'string' },
+      path:    { type: 'string' },
+      limit:   { type: 'number', minimum: 1 },
       bead_id: { type: 'string' },
     }
   },
   positiveFixtures: [
-    { label: 'empty find args', value: {} },
-    { label: 'with path', value: { path: '/workspace' } },
+    { label: 'pattern only', value: { pattern: '*.ts' } },
+    { label: 'pattern with path', value: { pattern: '*.ts', path: '/workspace' } },
+    { label: 'pattern with path and limit', value: { pattern: '*.ts', path: '/workspace', limit: 50 } },
   ],
   negativeFixtures: [
-    { label: 'unknown field rejected', value: { path: '/workspace', staleBackendArg: 'oops' } },
+    { label: 'unknown field rejected', value: { pattern: '*.ts', staleBackendArg: 'oops' } },
   ],
 };
 
+/**
+ * GREP schema.
+ *
+ * Real Pi grep shape (from @earendil-works/pi-coding-agent dist/core/tools/grep.d.ts):
+ *   { pattern: string, path?: string, glob?: string, ignoreCase?: boolean,
+ *     literal?: boolean, context?: number, limit?: number }
+ *
+ * `pattern` is required; all other fields are optional.
+ */
 const grepSchema: SchemaRegistryEntry = {
   id: PiToolCallSchemaId.GREP,
   version: '1.0.0',
@@ -263,21 +318,34 @@ const grepSchema: SchemaRegistryEntry = {
     properties: {
       pattern:    { type: 'string' },
       path:       { type: 'string' },
-      include:    { type: 'string' },
-      exclude:    { type: 'string' },
-      recursive:  { type: 'boolean' },
+      glob:       { type: 'string' },
+      ignoreCase: { type: 'boolean' },
+      literal:    { type: 'boolean' },
+      context:    { type: 'number', minimum: 0 },
+      limit:      { type: 'number', minimum: 1 },
       bead_id:    { type: 'string' },
     }
   },
   positiveFixtures: [
     { label: 'pattern + path', value: { pattern: 'TODO', path: '/workspace/src' } },
-    { label: 'empty grep args', value: {} },
+    { label: 'pattern with glob and ignoreCase', value: { pattern: 'foo', glob: '*.ts', ignoreCase: true } },
+    { label: 'pattern with context and limit', value: { pattern: 'bar', context: 3, limit: 50 } },
+    { label: 'pattern with literal flag', value: { pattern: 'foo.bar', literal: true } },
   ],
   negativeFixtures: [
     { label: 'unknown field rejected', value: { pattern: 'foo', internalBackendKey: 'ripgrep' } },
+    { label: 'include alias not admitted (Pi uses glob)', value: { pattern: 'foo', include: '*.ts' } },
   ],
 };
 
+/**
+ * LS schema.
+ *
+ * Real Pi ls shape (from @earendil-works/pi-coding-agent dist/core/tools/ls.d.ts):
+ *   { path?: string, limit?: number }
+ *
+ * Both fields are optional.
+ */
 const lsSchema: SchemaRegistryEntry = {
   id: PiToolCallSchemaId.LS,
   version: '1.0.0',
@@ -291,12 +359,14 @@ const lsSchema: SchemaRegistryEntry = {
     additionalProperties: false,
     properties: {
       path:    { type: 'string' },
+      limit:   { type: 'number', minimum: 1 },
       bead_id: { type: 'string' },
     }
   },
   positiveFixtures: [
     { label: 'empty ls args', value: {} },
     { label: 'with path', value: { path: '/workspace/src' } },
+    { label: 'with path and limit', value: { path: '/workspace/src', limit: 100 } },
   ],
   negativeFixtures: [
     { label: 'unknown field rejected', value: { path: '/workspace', staleFlag: '--all' } },

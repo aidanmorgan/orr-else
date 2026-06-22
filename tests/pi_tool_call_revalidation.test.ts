@@ -406,6 +406,9 @@ describe('PiToolCallSchemas — unit tests', () => {
     const validate = schemaRegistry.getValidator(PiToolCallSchemaId.BASH);
     expect(validate({ command: 'npm run build' })).toBe(true);
     expect(validate({ command: 'node /path/to/trash_cli.js -- file.txt', __orrElseDeleteConverted: true })).toBe(true);
+    // Real Pi bash shape includes optional timeout (milliseconds)
+    expect(validate({ command: 'echo hi', timeout: 10000 })).toBe(true);
+    expect(validate({ command: 'echo hi', timeout: 0 })).toBe(true);
   });
 
   it('BASH schema negative fixtures fail', () => {
@@ -414,30 +417,39 @@ describe('PiToolCallSchemas — unit tests', () => {
     expect(validate({ __orrElseDeleteConverted: true })).toBe(false);
     // Unknown field
     expect(validate({ command: 'ls', rawBackendName: 'bash_internal' })).toBe(false);
+    // Negative timeout rejected
+    expect(validate({ command: 'ls', timeout: -1 })).toBe(false);
   });
 
-  it('READ schema positive fixtures pass', () => {
+  it('READ schema positive fixtures pass — real Pi read shape {path, offset?, limit?}', () => {
     const validate = schemaRegistry.getValidator(PiToolCallSchemaId.READ);
+    // Pi emits only `path` (not file_path or filePath aliases)
     expect(validate({ path: '/workspace/foo.ts' })).toBe(true);
-    expect(validate({ file_path: '/workspace/foo.ts', limit: 100 })).toBe(true);
-    expect(validate({ filePath: '/workspace/foo.ts' })).toBe(true);
+    expect(validate({ path: '/workspace/foo.ts', limit: 100 })).toBe(true);
+    expect(validate({ path: '/workspace/foo.ts', offset: 50, limit: 100 })).toBe(true);
   });
 
   it('READ schema negative fixtures fail', () => {
     const validate = schemaRegistry.getValidator(PiToolCallSchemaId.READ);
     expect(validate({ path: '/workspace/foo.ts', rawContent: 'should not be here' })).toBe(false);
     expect(validate({ path: '' })).toBe(false);
+    // Pi does not emit file_path or filePath — those aliases are rejected
+    expect(validate({ file_path: '/workspace/foo.ts' })).toBe(false);
   });
 
-  it('EDIT schema admits old_string + new_string fields', () => {
+  it('EDIT schema admits real Pi edit shape {path, edits: [{oldText, newText}]}', () => {
     const validate = schemaRegistry.getValidator(PiToolCallSchemaId.EDIT);
-    expect(validate({ filePath: '/foo.ts', old_string: 'a', new_string: 'b' })).toBe(true);
-    expect(validate({ file_path: '/foo.ts', oldString: 'a', newString: 'b', replace_all: true })).toBe(true);
+    // Real Pi edit shape uses `edits` array (not old_string/new_string)
+    expect(validate({ path: '/foo.ts', edits: [{ oldText: 'a', newText: 'b' }] })).toBe(true);
+    expect(validate({ path: '/foo.ts', edits: [] })).toBe(true);
+    expect(validate({ path: '/foo.ts', edits: [{ oldText: 'x', newText: 'y' }, { oldText: 'p', newText: 'q' }] })).toBe(true);
   });
 
-  it('EDIT schema rejects unknown field (stale key)', () => {
+  it('EDIT schema rejects old_string/new_string aliases (Pi uses edits array)', () => {
     const validate = schemaRegistry.getValidator(PiToolCallSchemaId.EDIT);
-    expect(validate({ filePath: '/foo.ts', old_string: 'a', new_string: 'b', staleKey: 'removed' })).toBe(false);
+    // Pi does not emit old_string/new_string — rejected by closed schema
+    expect(validate({ path: '/foo.ts', old_string: 'a', new_string: 'b' })).toBe(false);
+    expect(validate({ path: '/foo.ts', edits: [], staleKey: 'removed' })).toBe(false);
   });
 
   it('resolvePiToolCallSchemaId maps native tools correctly', () => {

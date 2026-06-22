@@ -276,7 +276,8 @@ states:
       const editTemp = await harness.callbacks[PiEventName.TOOL_CALL]?.({
         toolName: NativePiToolName.EDIT,
         toolCallId: 'edit-temp',
-        input: { filePath: path.join(tempRoot, '.tmp/scratch-output.json') }
+        // Real Pi edit shape: path + edits array (not filePath/old_string aliases)
+        input: { path: path.join(tempRoot, '.tmp/scratch-output.json'), edits: [{ oldText: 'a', newText: 'b' }] }
       });
 
       expect(editTemp).toMatchObject({ block: true });
@@ -305,10 +306,10 @@ states:
       const editPlanContract = await harness.callbacks[PiEventName.TOOL_CALL]?.({
         toolName: NativePiToolName.EDIT,
         toolCallId: 'edit-plan-contract',
+        // Real Pi edit shape: path + edits array (not filePath/oldString aliases)
         input: {
-          filePath: path.join(tempRoot, '.pi/artifacts/bd-1/plan-contract.json'),
-          oldString: '{}',
-          newString: '{"writeSet":[]}'
+          path: path.join(tempRoot, '.pi/artifacts/bd-1/plan-contract.json'),
+          edits: [{ oldText: '{}', newText: '{"writeSet":[]}' }]
         }
       });
 
@@ -334,10 +335,10 @@ states:
       const editInside = await harness.callbacks[PiEventName.TOOL_CALL]?.({
         toolName: NativePiToolName.EDIT,
         toolCallId: 'edit-inside',
+        // Real Pi edit shape: path + edits array
         input: {
-          filePath: path.join(worktreePath, 'source.py'),
-          oldString: 'print("ok")',
-          newString: 'print("still ok")'
+          path: path.join(worktreePath, 'source.py'),
+          edits: [{ oldText: 'print("ok")', newText: 'print("still ok")' }]
         }
       });
 
