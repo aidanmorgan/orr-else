@@ -651,6 +651,45 @@ export enum DomainEventName {
    * replayImpact: AUDIT — observability only; not consumed by any projection.
    */
   PROJECT_TRUST_FINGERPRINT_RECORDED = 'PROJECT_TRUST_FINGERPRINT_RECORDED',
+
+  /**
+   * pi-experiment-6q0y.39: Fan-out executor domain events.
+   *
+   * These events are emitted by the deterministic FanoutExecutor when a state
+   * fans out into parallel branches and joins. They are replay-critical: losing
+   * them means replay cannot reconstruct the fan-out progression or the selected
+   * joined route event.
+   *
+   * All payloads contain only identity/structural fields — NO model-authored
+   * prose, summaries, or narrative text.
+   *
+   * FANOUT_STARTED          — emitted once when fan-out execution begins.
+   *                           Carries: { beadId, fanoutId, stateId, branchCount }.
+   * FANOUT_BRANCH_SPAWNED   — emitted once per branch in sorted branchId order.
+   *                           Carries: { beadId, fanoutId, branchId, targetState }.
+   * FANOUT_BRANCH_COMPLETED — emitted when a branch completes with SUCCESS outcome.
+   *                           Carries: { beadId, fanoutId, branchId, stateId }.
+   * FANOUT_BRANCH_FAILED    — emitted when a branch completes with FAILURE outcome.
+   *                           Carries: { beadId, fanoutId, branchId, stateId }.
+   * FANOUT_BRANCH_BLOCKED   — emitted when a branch completes with BLOCKED outcome.
+   *                           Carries: { beadId, fanoutId, branchId, stateId }.
+   * FANOUT_BRANCH_CANCELLED — emitted when a branch completes with CANCELLED outcome.
+   *                           Carries: { beadId, fanoutId, branchId, stateId }.
+   * FANOUT_JOIN_EVALUATED   — emitted once after all branches complete, before selection.
+   *                           Carries: { beadId, fanoutId, succeededCount, failedCount }.
+   * FANOUT_ROUTE_EVENT_SELECTED — emitted exactly once; the authoritative selected route.
+   *                           Carries: { beadId, fanoutId, selectedRoute, joinTarget }.
+   *                           This is the GATING event: projectFanoutTransition only
+   *                           admits a join transition when this record is present.
+   */
+  FANOUT_STARTED = 'FANOUT_STARTED',
+  FANOUT_BRANCH_SPAWNED = 'FANOUT_BRANCH_SPAWNED',
+  FANOUT_BRANCH_COMPLETED = 'FANOUT_BRANCH_COMPLETED',
+  FANOUT_BRANCH_FAILED = 'FANOUT_BRANCH_FAILED',
+  FANOUT_BRANCH_BLOCKED = 'FANOUT_BRANCH_BLOCKED',
+  FANOUT_BRANCH_CANCELLED = 'FANOUT_BRANCH_CANCELLED',
+  FANOUT_JOIN_EVALUATED = 'FANOUT_JOIN_EVALUATED',
+  FANOUT_ROUTE_EVENT_SELECTED = 'FANOUT_ROUTE_EVENT_SELECTED',
 }
 
 // ---------------------------------------------------------------------------
@@ -1147,4 +1186,16 @@ export const REPLAY_CRITICAL_EVENT_TYPES = new Set<string>([
   // history reconstruction can locate the compaction summary artifact after
   // compaction. Only emitted when compactionSummary.enabled:true is configured.
   DomainEventName.COMPACTION_SUMMARY_RECORDED,
+  // Fan-out executor events (pi-experiment-6q0y.39): the FanoutExecutor records
+  // these to drive deterministic replay of fan-out progression. Loss means replay
+  // cannot reconstruct which branches ran, their outcomes, or which route was selected.
+  // FANOUT_ROUTE_EVENT_SELECTED is the gating event for projectFanoutTransition.
+  DomainEventName.FANOUT_STARTED,
+  DomainEventName.FANOUT_BRANCH_SPAWNED,
+  DomainEventName.FANOUT_BRANCH_COMPLETED,
+  DomainEventName.FANOUT_BRANCH_FAILED,
+  DomainEventName.FANOUT_BRANCH_BLOCKED,
+  DomainEventName.FANOUT_BRANCH_CANCELLED,
+  DomainEventName.FANOUT_JOIN_EVALUATED,
+  DomainEventName.FANOUT_ROUTE_EVENT_SELECTED,
 ]);

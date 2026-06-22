@@ -2382,6 +2382,84 @@
               }
             }
           },
+          "fanout": {
+            "type": "object",
+            "description": "pi-experiment-6q0y.39: Optional fan-out construct. When present, this state fans out into parallel branches after its own completion. join.mode is gated to 'all' and onFailure to 'collectErrors' in v1 (any/quorum require a separate schema-gated change per AC2). Additive/optional: configs that omit it are unaffected.",
+            "additionalProperties": false,
+            "required": ["fanoutId", "branches", "join", "maxParallelism"],
+            "properties": {
+              "fanoutId": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Stable identifier for this fan-out (used in domain events for replay)."
+              },
+              "maxParallelism": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum concurrent branches (>= 1, required). Startup lint rejects < 1 or absent."
+              },
+              "branches": {
+                "type": "array",
+                "description": "Ordered list of branch configurations.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["branchId", "targetState", "routeEvents"],
+                  "properties": {
+                    "branchId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Stable identifier for this branch within the fan-out. Must be unique."
+                    },
+                    "targetState": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "The statechart state ID this branch will execute. Must be a defined state."
+                    },
+                    "routeEvents": {
+                      "type": "array",
+                      "description": "Declared route events this branch may emit on completion. Must be in vocabulary.",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                }
+              },
+              "join": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["target", "mode", "onFailure", "routeEventPrecedence"],
+                "description": "Join configuration: target state/sink, mode, failure policy, and route-event precedence.",
+                "properties": {
+                  "target": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Target state or coarse-sink the joined result transitions to."
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": ["all"],
+                    "description": "Join mode. Only 'all' is accepted in v1 (any/quorum are schema-gated for later)."
+                  },
+                  "onFailure": {
+                    "type": "string",
+                    "enum": ["collectErrors"],
+                    "description": "Failure collection policy. Only 'collectErrors' accepted in v1 (schema-gated)."
+                  },
+                  "routeEventPrecedence": {
+                    "type": "array",
+                    "description": "Ordered route-event precedence table (lower index = higher precedence). Required when >1 distinct route events exist.",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
           "transitions": {
             "type": "object",
             "properties": {},

@@ -13,7 +13,8 @@ import * as path from 'path';
 import AjvModule from 'ajv';
 import addFormatsModule from 'ajv-formats';
 import type {
-  HarnessConfig} from './domain/StateModels.js';
+  HarnessConfig,
+  FanoutConfig} from './domain/StateModels.js';
 import {
   ALLOWLISTED_STATE_FIELDS,
   ALLOWLISTED_TOOL_FIELDS,
@@ -2846,6 +2847,174 @@ export class ConfigValidator {
     }
   }
 
+  /**
+   * pi-experiment-6q0y.39: Fan-out construct startup lint.
+   *
+   * For every state.fanout, rejects:
+   *   (a) branch.targetState not a defined state (unknown branch target).
+   *   (b) duplicate branchId within the fanout.
+   *   (c) missing/unknown join.target (not a defined state, terminal, or recognized coarse sink).
+   *   (d) recursive/unbounded fan-out: branch.targetState transitively fans out back into this
+   *       fanoutId, or maxParallelism absent / < 1.
+   *   (e) a branch routeEvent not in the declared statechart/v2 event vocabulary.
+   *   (f) missing routeEventPrecedence when >1 distinct branch route events exist.
+   *   (g) onFailure not 'collectErrors' / join.mode not 'all' (schema-gated modes per AC2).
+   *   (h) fan-out declared on a terminal or coarse-sink state.
+   */
+  private validateFanoutConstructs(
+    config: HarnessConfig,
+    stateIds: Set<string>,
+    terminalStates: Set<string>,
+    declaredOutcomes: Set<string>
+  ): void {
+    const configPath = this.getConfigPath();
+    const knownTargets = new Set([...stateIds, ...terminalStates, ...RECOGNIZED_COARSE_SINK_STATUSES]);
+
+    for (const [stateId, state] of Object.entries(config.states || {})) {
+      const fanout = (state as { fanout?: unknown }).fanout;
+      if (fanout === undefined || fanout === null) continue;
+
+      if (typeof fanout !== 'object' || Array.isArray(fanout)) {
+        throw new Error(
+          `State "${stateId}" (${configPath}): fanout must be an object. Got ${Array.isArray(fanout) ? 'array' : typeof fanout}.`
+        );
+      }
+
+      const f = fanout as FanoutConfig;
+
+      // (h) fan-out declared on a terminal or coarse-sink state.
+      if (terminalStates.has(stateId)) {
+        throw new Error(
+          `State "${stateId}" (${configPath}): fanout declared on terminal state "${stateId}". ` +
+          `Fan-out cannot be declared on terminal states — they do not run workers. ` +
+          `Declare the fan-out on a runnable (non-terminal) state.`
+        );
+      }
+      if (RECOGNIZED_COARSE_SINK_STATUSES.has(stateId)) {
+        throw new Error(
+          `State "${stateId}" (${configPath}): fanout declared on coarse-sink state "${stateId}". ` +
+          `Fan-out cannot be declared on coarse-sink states (completed/blocked/deferred). ` +
+          `Declare the fan-out on a runnable state.`
+        );
+      }
+
+      // (g) join.mode must be 'all'; join.onFailure must be 'collectErrors'.
+      const joinMode = (f.join as { mode?: unknown })?.mode;
+      if (joinMode !== 'all') {
+        throw new Error(
+          `State "${stateId}" (${configPath}): fanout.join.mode must be "all". ` +
+          `Got ${JSON.stringify(joinMode)}. ` +
+          `"any" and "quorum" are schema-gated and not admitted in v1. ` +
+          `Set join.mode: "all".`
+        );
+      }
+      const onFailure = (f.join as { onFailure?: unknown })?.onFailure;
+      if (onFailure !== 'collectErrors') {
+        throw new Error(
+          `State "${stateId}" (${configPath}): fanout.join.onFailure must be "collectErrors". ` +
+          `Got ${JSON.stringify(onFailure)}. ` +
+          `Set join.onFailure: "collectErrors".`
+        );
+      }
+
+      // (d) maxParallelism must be a positive integer >= 1.
+      if (
+        typeof f.maxParallelism !== 'number' ||
+        !Number.isInteger(f.maxParallelism) ||
+        f.maxParallelism < 1
+      ) {
+        throw new Error(
+          `State "${stateId}" (${configPath}): fanout.maxParallelism must be a positive integer >= 1. ` +
+          `Got ${JSON.stringify(f.maxParallelism)}. Set maxParallelism to a positive integer.`
+        );
+      }
+
+      // (c) join.target must be a known target (state, terminal, or coarse sink).
+      const joinTarget = f.join?.target;
+      if (typeof joinTarget !== 'string' || !joinTarget.trim()) {
+        throw new Error(
+          `State "${stateId}" (${configPath}): fanout.join.target is missing or empty. ` +
+          `Set join.target to a defined state, terminal state, or recognized coarse-sink status.`
+        );
+      }
+      if (!knownTargets.has(joinTarget)) {
+        throw new Error(
+          `State "${stateId}" (${configPath}): fanout.join.target "${joinTarget}" is not a defined state, ` +
+          `terminal state, or recognized coarse-sink status. ` +
+          `Defined states: ${[...stateIds].join(', ')}; terminals: ${[...terminalStates].join(', ')}; ` +
+          `sinks: ${[...RECOGNIZED_COARSE_SINK_STATUSES].join(', ')}.`
+        );
+      }
+
+      // (b) duplicate branchId within the fanout.
+      const branches = f.branches ?? [];
+      const seenBranchIds = new Set<string>();
+      for (const branch of branches) {
+        if (!branch.branchId || typeof branch.branchId !== 'string') {
+          throw new Error(
+            `State "${stateId}" (${configPath}): fanout branch missing branchId. ` +
+            `Every branch must declare a stable, non-empty branchId.`
+          );
+        }
+        if (seenBranchIds.has(branch.branchId)) {
+          throw new Error(
+            `State "${stateId}" (${configPath}): fanout has duplicate branchId "${branch.branchId}". ` +
+            `Branch IDs must be unique within a fan-out. Rename one of the duplicate branches.`
+          );
+        }
+        seenBranchIds.add(branch.branchId);
+
+        // (a) branch.targetState must be a defined state.
+        if (!stateIds.has(branch.targetState)) {
+          throw new Error(
+            `State "${stateId}" (${configPath}): fanout branch "${branch.branchId}" targetState ` +
+            `"${branch.targetState}" is not a defined state. ` +
+            `Defined states: ${[...stateIds].join(', ')}.`
+          );
+        }
+
+        // (d) Recursive fan-out check: branch.targetState must not transitively fan out
+        //     back into the current fanoutId (bounded check one level deep).
+        const targetStateObj = (config.states || {})[branch.targetState] as { fanout?: FanoutConfig } | undefined;
+        if (targetStateObj?.fanout?.fanoutId === f.fanoutId) {
+          throw new Error(
+            `State "${stateId}" (${configPath}): fanout branch "${branch.branchId}" targetState ` +
+            `"${branch.targetState}" declares a fan-out with the same fanoutId "${f.fanoutId}". ` +
+            `Recursive fan-out (a branch that fans out back into itself) is not permitted.`
+          );
+        }
+
+        // (e) branch routeEvents must be in the declared statechart/v2 event vocabulary.
+        for (const routeEvent of branch.routeEvents ?? []) {
+          if (!declaredOutcomes.has(routeEvent.toUpperCase())) {
+            throw new Error(
+              `State "${stateId}" (${configPath}): fanout branch "${branch.branchId}" declares ` +
+              `routeEvent "${routeEvent}" which is not in the declared statechart event vocabulary. ` +
+              `Declared outcomes: ${[...declaredOutcomes].join(', ')}.`
+            );
+          }
+        }
+      }
+
+      // (f) missing routeEventPrecedence when >1 distinct branch route events exist.
+      const allRouteEvents = new Set<string>();
+      for (const branch of branches) {
+        for (const re of branch.routeEvents ?? []) {
+          allRouteEvents.add(re.toUpperCase());
+        }
+      }
+      const precedence = f.join?.routeEventPrecedence ?? [];
+      if (allRouteEvents.size > 1 && precedence.length === 0) {
+        throw new Error(
+          `State "${stateId}" (${configPath}): fanout has ${allRouteEvents.size} distinct branch route events ` +
+          `(${[...allRouteEvents].join(', ')}) but join.routeEventPrecedence is missing. ` +
+          `When more than one distinct route event exists, routeEventPrecedence is required to break ties deterministically. ` +
+          `Add join.routeEventPrecedence: [<event>, ...] listing each event in priority order (highest first).`
+        );
+      }
+    }
+  }
+
   private validateSerializeRequiresSerializationKey(config: HarnessConfig): void {
     for (const tool of config.tools || []) {
       const t = tool as { serialize?: boolean; sideEffectContract?: { serializationKey?: string | null } };
@@ -3674,6 +3843,9 @@ export class ConfigValidator {
 
     // ── AC7 (pi-experiment-6q0y.37): compaction fallback config validation ─────
     this.validateCompactionFallbackDeclarations(config, stateIds);
+
+    // ── pi-experiment-6q0y.39: fan-out construct startup lint ─────────────────
+    this.validateFanoutConstructs(config, stateIds, terminalStates, declaredOutcomes);
   }
 
   /**
