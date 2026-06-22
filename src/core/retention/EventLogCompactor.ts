@@ -15,6 +15,8 @@ import { TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION } from '../ToolEvidenceHandle.js';
 import { EventStoreDefaults } from '../../constants/infra.js';
 import { BeadEventIndex } from '../BeadEventIndex.js';
 import { JsonlEventLog } from '../JsonlEventLog.js';
+import type { ReplayEvidenceResult } from './ReplayEvidenceReconstruction.js';
+import type { DomainEvent } from '../EventStoreTypes.js';
 
 /**
  * Summary of a single JSONL compaction run.
@@ -34,7 +36,33 @@ export interface CompactionRunSummary {
    * unconditionally retained during this compaction run. Counts only — no path list.
    */
   handleBearingEventsRetained: number;
+  /**
+   * zog2.21: count of retained handle-bearing events whose replay reconstruction
+   * returned QUARANTINE when a replayVerifier was provided. Non-zero means the
+   * event was kept (compaction cannot drop it) but the artifact is known-broken
+   * (missing, tampered, or hash-mismatched). Zero when no replayVerifier is wired.
+   */
+  replayQuarantineCount: number;
 }
+
+/**
+ * zog2.21: Optional post-retention replay verifier callback.
+ *
+ * When provided, called once per handle-bearing event retained by compaction.
+ * The verifier reconstructs required-tool satisfaction from the event's canonical
+ * ToolEvidenceHandle (see ReplayEvidenceReconstruction.reconstructReplayEvidence).
+ * QUARANTINE results are counted in CompactionRunSummary.replayQuarantineCount
+ * and logged as warnings — they do NOT prevent event retention (compaction NEVER
+ * discards handle-bearing events; the verifier is diagnostic only).
+ *
+ * The `tool` argument is the tool name extracted from data.tool (or empty string
+ * when not present). The `event` argument is the full DomainEvent as parsed from
+ * the JSONL line.
+ */
+export type CompactionReplayVerifier = (
+  event: DomainEvent,
+  tool: string,
+) => ReplayEvidenceResult;
 
 /** Minimal log callback — callers inject Logger.warn / Logger.debug etc. */
 export type LogFn = (msg: string, meta?: Record<string, unknown>) => void;
@@ -100,20 +128,21 @@ export async function compactJsonlFile(
   nowMs: number,
   compactionWindowMs: number,
   liveBeadIds: Set<string>,
-  warn: LogFn = noop
-): Promise<{ eventsKept: number; eventsDropped: number; bytesReclaimed: number; handleBearingEventsRetained: number; error?: string }> {
+  warn: LogFn = noop,
+  replayVerifier?: CompactionReplayVerifier,
+): Promise<{ eventsKept: number; eventsDropped: number; bytesReclaimed: number; handleBearingEventsRetained: number; replayQuarantineCount: number; error?: string }> {
   // Symlink safety: never rewrite through a symlink.
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(filePath);
   } catch {
-    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, error: 'stat failed' };
+    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, replayQuarantineCount: 0, error: 'stat failed' };
   }
   if (stat.isSymbolicLink()) {
-    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0 };
+    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, replayQuarantineCount: 0 };
   }
   if (!stat.isFile()) {
-    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0 };
+    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, replayQuarantineCount: 0 };
   }
 
   const originalBytes = stat.size;
@@ -122,6 +151,7 @@ export async function compactJsonlFile(
   let eventsKept = 0;
   let eventsDropped = 0;
   let handleBearingEventsRetained = 0;
+  let replayQuarantineCount = 0;
 
   try {
     const writeStream = fs.createWriteStream(tmpPath, { encoding: 'utf8' });
@@ -184,6 +214,30 @@ export async function compactJsonlFile(
           writeStream.write(`${trimmed}\n`);
           eventsKept++;
           handleBearingEventsRetained++;
+
+          // zog2.21 production replay verification: if a verifier was wired in,
+          // call it to reconstruct required-tool satisfaction from the canonical
+          // ToolEvidenceHandle. QUARANTINE results are counted and warned — the
+          // event is NOT dropped (compaction never discards handle-bearing events;
+          // the verifier is diagnostic only, not a retention gate).
+          if (replayVerifier !== undefined) {
+            const tool = typeof event.data?.['tool'] === 'string' ? event.data['tool'] : '';
+            const domainEvent = event as unknown as DomainEvent;
+            try {
+              const verifyResult = replayVerifier(domainEvent, tool);
+              if (verifyResult.kind === 'QUARANTINE') {
+                replayQuarantineCount++;
+                warn(
+                  `[zog2.21 replay-verify] retained handle-bearing event for tool "${tool}" ` +
+                  `reconstructed QUARANTINE — artifact may be missing or tampered: ` +
+                  verifyResult.errors.join('; ')
+                );
+              }
+            } catch {
+              // Verifier errors are non-fatal — they must not abort compaction.
+            }
+          }
+
           return;
         }
 
@@ -228,11 +282,11 @@ export async function compactJsonlFile(
     }
     const bytesReclaimed = Math.max(0, originalBytes - newStat.size);
 
-    return { eventsKept, eventsDropped, bytesReclaimed, handleBearingEventsRetained };
+    return { eventsKept, eventsDropped, bytesReclaimed, handleBearingEventsRetained, replayQuarantineCount };
   } catch (error) {
     // Cleanup temp file if it exists.
     try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
-    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, error: String(error) };
+    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, replayQuarantineCount: 0, error: String(error) };
   }
 }
 
@@ -255,7 +309,8 @@ export async function runEventStoreCompaction(
   nowMs: number,
   compactionWindowMs: number,
   liveBeadIds: Set<string> | null,
-  warn: LogFn = noop
+  warn: LogFn = noop,
+  replayVerifier?: CompactionReplayVerifier,
 ): Promise<CompactionRunSummary> {
   const summary: CompactionRunSummary = {
     filesProcessed: 0,
@@ -265,6 +320,7 @@ export async function runEventStoreCompaction(
     errors: 0,
     compactedFileBasenames: new Set<string>(),
     handleBearingEventsRetained: 0,
+    replayQuarantineCount: 0,
   };
 
   // Fail-safe: skip if live-bead resolution failed.
@@ -298,7 +354,7 @@ export async function runEventStoreCompaction(
     const filePath = path.join(eventsDir, entry.name);
     summary.filesProcessed++;
 
-    const result = await compactJsonlFile(filePath, nowMs, compactionWindowMs, liveBeadIds, warn);
+    const result = await compactJsonlFile(filePath, nowMs, compactionWindowMs, liveBeadIds, warn, replayVerifier);
     if (result.error) {
       summary.errors++;
       warn('Event-JSONL compaction failed for file', {
@@ -310,6 +366,7 @@ export async function runEventStoreCompaction(
       summary.eventsDropped += result.eventsDropped;
       summary.bytesReclaimed += result.bytesReclaimed;
       summary.handleBearingEventsRetained += result.handleBearingEventsRetained;
+      summary.replayQuarantineCount += result.replayQuarantineCount;
       // Track which primary files were successfully rewritten so the caller can
       // invalidate any stale by-bead index markers that reference them.
       if (result.eventsDropped > 0) {

@@ -50,6 +50,8 @@ import {
 } from '../src/core/retention/ReplayEvidenceReconstruction.js';
 import {
   compactJsonlFile,
+  runEventStoreCompaction,
+  type CompactionReplayVerifier,
 } from '../src/core/retention/EventLogCompactor.js';
 import { DomainEventName } from '../src/constants/domain.js';
 import type { DomainEvent } from '../src/core/EventStoreTypes.js';
@@ -763,5 +765,177 @@ describe('cerdiwen e2e proof: cerdiwen-shaped PROJECT_TOOL_SUCCEEDED event survi
     if (replayResult.kind === 'QUARANTINE') {
       expect(replayResult.gateBlockKind).toBe('TOOL_EVIDENCE_INVALID');
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Suite (g): PRODUCTION WIRING TEST — replay verifier exercised through the
+// runEventStoreCompaction production entry point (not a direct call).
+//
+// This is the LOAD-BEARING wiring test: it calls runEventStoreCompaction with
+// reconstructReplayEvidence wired as the CompactionReplayVerifier. Breaking
+// reconstructReplayEvidence (e.g. always returning SATISFIED) causes the
+// replayQuarantineCount assertion to fail via the PRODUCTION caller path.
+//
+// Review finding 2: a regression in real replay reconstruction must go red
+// through a production caller, not just through direct-call tests.
+// ---------------------------------------------------------------------------
+
+describe('(g) PRODUCTION WIRING: runEventStoreCompaction with reconstructReplayEvidence as verifier', () => {
+  let eventsDir: string;
+
+  beforeEach(() => {
+    eventsDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-21-g-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(eventsDir, { recursive: true, force: true });
+  });
+
+  it('LOAD-BEARING: tampered artifact event detected as QUARANTINE via runEventStoreCompaction + reconstructReplayEvidence', async () => {
+    // Wire reconstructReplayEvidence as the production replayVerifier.
+    // This is the PRODUCTION path: runEventStoreCompaction → compactJsonlFile → replayVerifier.
+    // Breaking reconstructReplayEvidence (always returning SATISFIED) causes
+    // replayQuarantineCount to be 0 instead of 1, failing this assertion.
+    const productionVerifier: CompactionReplayVerifier = (event, tool) =>
+      reconstructReplayEvidence(event, tool, {
+        beadId: typeof (event.data as Record<string, unknown>)?.['beadId'] === 'string'
+          ? (event.data as Record<string, unknown>)['beadId'] as string
+          : 'unknown',
+        stateId: typeof (event.data as Record<string, unknown>)?.['stateId'] === 'string'
+          ? (event.data as Record<string, unknown>)['stateId'] as string
+          : 'unknown',
+        actionId: typeof (event.data as Record<string, unknown>)?.['actionId'] === 'string'
+          ? (event.data as Record<string, unknown>)['actionId'] as string
+          : 'unknown',
+        enforceExecutionBoundary: false,
+      });
+
+    // Write a handle with attestation for ORIGINAL content but put TAMPERED content on disk.
+    const originalContent = JSON.stringify({ verdict: 'PASS', blocking_count: 0 });
+    const tamperedContent = JSON.stringify({ verdict: 'FAIL', blocking_count: 7 });
+    const artifactPath = path.join(eventsDir, 'run_quality_checks', 'quality-check-results.json');
+    writeFile(artifactPath, tamperedContent);
+
+    const tamperedHandle: ToolEvidenceHandle = {
+      schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+      toolName: 'run_quality_checks',
+      invocationId: 'inv-tampered-wiring',
+      runStatus: 'PASSED',
+      semanticArtifactPath: artifactPath,
+      semanticArtifactBytes: Buffer.byteLength(originalContent, 'utf8'),
+      semanticArtifactSha256: sha256OfString(originalContent),
+      toolOutputRoot: eventsDir,
+      summaryMode: 'none',
+      noSummaryReason: 'wiring test fixture — tampered artifact',
+      admittedHarnessFingerprint: 'sha256:wiring-test-fp',
+      admittedExecutionBoundary: `bead:${BEAD_ID}/state:${STATE_ID}/action:${ACTION_ID}`,
+    };
+
+    const oldTimestamp = new Date(NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS).toISOString();
+    const tamperedEvent: DomainEvent = {
+      id: 'evt-tampered-wiring',
+      type: DomainEventName.PROJECT_TOOL_SUCCEEDED,
+      timestamp: oldTimestamp,
+      sessionId: 'wiring-test',
+      data: {
+        beadId: BEAD_ID,
+        stateId: STATE_ID,
+        actionId: ACTION_ID,
+        tool: 'run_quality_checks',
+        status: 'PASSED',
+        evidenceHandle: tamperedHandle,
+      },
+    };
+
+    const jsonlPath = path.join(eventsDir, 'events.jsonl');
+    fs.writeFileSync(jsonlPath, JSON.stringify(tamperedEvent) + '\n', 'utf8');
+
+    // Run through the PRODUCTION entry point (not compactJsonlFile directly,
+    // not reconstructReplayEvidence directly) — this is the seam the review required.
+    const summary = await runEventStoreCompaction(
+      eventsDir,
+      NOW_MS,
+      ONE_HOUR_MS, // very short window — event is far older
+      new Set(), // bead not live
+      () => { /* no-op warn */ },
+      productionVerifier,
+    );
+
+    // The tampered-artifact handle-bearing event is RETAINED by compaction
+    // (compaction never drops handle-bearing events) but the replay verifier
+    // detects the sha256 mismatch → replayQuarantineCount must be 1.
+    expect(summary.handleBearingEventsRetained).toBe(1);
+    expect(summary.replayQuarantineCount).toBe(1);
+    expect(summary.eventsDropped).toBe(0);
+  });
+
+  it('valid artifact event passes through runEventStoreCompaction with replayQuarantineCount === 0', async () => {
+    const productionVerifier: CompactionReplayVerifier = (event, tool) =>
+      reconstructReplayEvidence(event, tool, {
+        beadId: typeof (event.data as Record<string, unknown>)?.['beadId'] === 'string'
+          ? (event.data as Record<string, unknown>)['beadId'] as string
+          : 'unknown',
+        stateId: typeof (event.data as Record<string, unknown>)?.['stateId'] === 'string'
+          ? (event.data as Record<string, unknown>)['stateId'] as string
+          : 'unknown',
+        actionId: typeof (event.data as Record<string, unknown>)?.['actionId'] === 'string'
+          ? (event.data as Record<string, unknown>)['actionId'] as string
+          : 'unknown',
+        enforceExecutionBoundary: false,
+      });
+
+    // Write a handle with valid attestation and matching on-disk content.
+    const validContent = JSON.stringify({ verdict: 'PASS', blocking_count: 0 });
+    const artifactPath = path.join(eventsDir, 'run_quality_checks', 'quality-check-results.json');
+    writeFile(artifactPath, validContent);
+
+    const validHandle: ToolEvidenceHandle = {
+      schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+      toolName: 'run_quality_checks',
+      invocationId: 'inv-valid-wiring',
+      runStatus: 'PASSED',
+      semanticArtifactPath: artifactPath,
+      semanticArtifactBytes: Buffer.byteLength(validContent, 'utf8'),
+      semanticArtifactSha256: sha256OfString(validContent),
+      toolOutputRoot: eventsDir,
+      summaryMode: 'none',
+      noSummaryReason: 'wiring test fixture — valid artifact',
+      admittedHarnessFingerprint: 'sha256:wiring-test-fp',
+      admittedExecutionBoundary: `bead:${BEAD_ID}/state:${STATE_ID}/action:${ACTION_ID}`,
+    };
+
+    const oldTimestamp = new Date(NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS).toISOString();
+    const validEvent: DomainEvent = {
+      id: 'evt-valid-wiring',
+      type: DomainEventName.PROJECT_TOOL_SUCCEEDED,
+      timestamp: oldTimestamp,
+      sessionId: 'wiring-test',
+      data: {
+        beadId: BEAD_ID,
+        stateId: STATE_ID,
+        actionId: ACTION_ID,
+        tool: 'run_quality_checks',
+        status: 'PASSED',
+        evidenceHandle: validHandle,
+      },
+    };
+
+    const jsonlPath = path.join(eventsDir, 'events.jsonl');
+    fs.writeFileSync(jsonlPath, JSON.stringify(validEvent) + '\n', 'utf8');
+
+    const summary = await runEventStoreCompaction(
+      eventsDir,
+      NOW_MS,
+      ONE_HOUR_MS,
+      new Set(),
+      () => { /* no-op warn */ },
+      productionVerifier,
+    );
+
+    expect(summary.handleBearingEventsRetained).toBe(1);
+    // Valid artifact: no quarantine.
+    expect(summary.replayQuarantineCount).toBe(0);
+    expect(summary.eventsDropped).toBe(0);
   });
 });
