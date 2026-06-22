@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "1.0.0",
+  "toolName": "codemap",
+  "invocationId": "inv-codemap-zog2-6-fixture",
+  "runStatus": "PASSED",
+  "semanticArtifactPath": "<ROOT>/codemap/codemap-symbols-1.json",
+  "semanticArtifactBytes": 512,
+  "toolOutputRoot": "<ROOT>",
+  "summaryMode": "summary",
+  "rtkSummary": {
+    "schemaTypeName": "CodemapRtkSummary",
+    "owningFile": ".pi/project-tools/codemap.ts",
+    "summarySchemaVersion": "1.0.0",
+    "schemaHash": "sha256:fff7a4ee53427f5a9f9b759b1f360e6c489e11534b95109128b4438154c8cfc8",
+    "deterministicSummaryVersion": "1.0.0",
+    "inputArtifactSchemaId": "codemap-mcp-response-json",
+    "inputArtifactSchemaVersion": "1.0.0",
+    "maximumCounts": { "symbols": 50, "files": 50, "issues": 30 },
+    "omissionSemantics": "items beyond maximumCounts are omitted; operation-keyed count fields (filesTotal, matchCount, count, etc.) report totals before truncation",
+    "summary": {
+      "operation": "symbols",
+      "filesTotal": 10,
+      "symbols": []
+    }
+  },
+  "admittedHarnessFingerprint": "sha256:zog2-6-fixture-fingerprint",
+  "admittedExecutionBoundary": "bead:bd-zog2.6/state:Implementation/action:exec"
+}

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "1.0.0",
+  "toolName": "sonarqube",
+  "invocationId": "inv-sq-zog2-6-fixture",
+  "runStatus": "PASSED",
+  "semanticArtifactPath": "<ROOT>/sonarqube/sonarqube-quality_gate_status-1.json",
+  "semanticArtifactBytes": 512,
+  "toolOutputRoot": "<ROOT>",
+  "summaryMode": "none",
+  "noSummaryReason": "sonarqube is a VERIFIER_BACKED_SEMANTIC_ARTIFACT tool; RTK summary not yet implemented (e6dc migration pending)",
+  "admittedHarnessFingerprint": "sha256:zog2-6-fixture-fingerprint",
+  "admittedExecutionBoundary": "bead:bd-zog2.6/state:Implementation/action:exec"
+}

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "1.0.0",
+  "toolName": "run_quality_checks",
+  "invocationId": "inv-rqc-zog2-6-fixture",
+  "runStatus": "PASSED",
+  "semanticArtifactPath": "<ROOT>/run_quality_checks/quality-check-results.json",
+  "semanticArtifactBytes": 128,
+  "toolOutputRoot": "<ROOT>",
+  "summaryMode": "summary",
+  "rtkSummary": {
+    "schemaTypeName": "RunQualityChecksRtkSummary",
+    "owningFile": ".pi/project-tools/run_quality_checks.ts",
+    "summarySchemaVersion": "1.0.0",
+    "schemaHash": "sha256:8403df42a07793963b0a2ccdb7997a46e597a54d3294df191552f50f1a71f90f",
+    "deterministicSummaryVersion": "1.0.0",
+    "inputArtifactSchemaId": "quality-check-results-json",
+    "inputArtifactSchemaVersion": "1.0.0",
+    "maximumCounts": { "diagnosticItems": 10 },
+    "omissionSemantics": "diagnosticItems beyond maximumCounts.diagnosticItems are omitted; diagnosticSummary.totalCount reports the full blocking-error count",
+    "summary": {
+      "verdict": "PASS",
+      "totalErrors": 0,
+      "blockingCount": 0,
+      "contextCount": 0,
+      "diagnosticSummary": { "totalCount": 0, "items": [] }
+    }
+  },
+  "admittedHarnessFingerprint": "sha256:zog2-6-fixture-fingerprint",
+  "admittedExecutionBoundary": "bead:bd-zog2.6/state:Implementation/action:exec"
+}
