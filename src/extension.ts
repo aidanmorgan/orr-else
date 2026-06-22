@@ -88,7 +88,7 @@ import { Teammate, type WorkerContext } from './core/Teammate.js';
 // resolveActiveToolSet moved to ./extension/WorkerContextResolver.ts
 import { nodeRuntimeEnvironment } from './core/RuntimeEnvironment.js';
 import { getConfiguredPiToolNames, getObservedPiToolNames, resolvePiSkillPathsForState } from './core/WorkerResourceResolver.js';
-import { buildToolSurfaceCatalog, assertCatalogValid, assertRegistrationManifestValid, assertManifestIdempotency, assertToolSchemaContractsValid, ToolSurfaceCatalog } from './core/ToolSurfaceCatalog.js';
+import { buildToolSurfaceCatalog, assertCatalogValid, assertRegistrationManifestValid, assertManifestIdempotency, assertToolSchemaContractsValid, assertPromptSurfaceValid, ToolSurfaceCatalog } from './core/ToolSurfaceCatalog.js';
 import type { HostSurface } from './core/ToolSurfaceCatalog.js';
 import { schemaRegistry, REQUIRED_BOUNDARY_IDS, TOOL_SCHEMA_BOUNDARY_IDS, assertSchemaRegistryValid } from './core/SchemaRegistry.js';
 // dsm2.2: import owning modules so canonical schema ids are registered before startup lint.
@@ -2746,6 +2746,8 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
     assertSchemaRegistryValid(schemaRegistry, knownSchemaInventory);
     // dsm2.2: fail-closed schema contract lint — every callable tool must have registered schema ids.
     assertToolSchemaContractsValid(startupCatalog, schemaRegistry);
+    // zog2.13: fail-closed prompt-surface lint — every callable tool must have derived prompt surface.
+    assertPromptSurfaceValid(startupCatalog);
     const surfaceFingerprint = startupCatalog.computeSurfaceFingerprint();
     const toolCount = startupCatalog.getToolEntries().length;
     const commandCount = startupCatalog.getCommandEntries().length;
@@ -3457,6 +3459,8 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
     assertCatalogValid(catalog);
     // dsm2.2: fail-closed schema contract lint — every callable tool must have registered schema ids.
     assertToolSchemaContractsValid(catalog, schemaRegistry);
+    // zog2.13: fail-closed prompt-surface lint — every callable tool must have derived prompt surface.
+    assertPromptSurfaceValid(catalog);
     session.toolSurfaceCatalog = catalog;
 
     // pi-experiment-1elr.7: fold manifest fingerprint into admittedHarnessFingerprint.

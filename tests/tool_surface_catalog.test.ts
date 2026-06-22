@@ -42,6 +42,7 @@ import {
   assertCatalogValid,
   assertRegistrationManifestValid,
   assertManifestIdempotency,
+  assertPromptSurfaceValid,
   checkRequiredToolsForCommandCollisions,
   ToolSurfaceCatalog,
   type ToolSurfaceEntry,
@@ -670,6 +671,66 @@ describe('ToolSurfaceCatalog — Cerdiwen fixture admission (read-only)', () => 
 });
 
 // ---------------------------------------------------------------------------
+// 6b. Cerdiwen fixture admission — prompt-surface lint (zog2.13)
+//     Extend the cerdiwen fixture block to prove assertPromptSurfaceValid passes
+//     on the real cerdiwen harness.yaml without any cerdiwen yaml changes.
+//     (Cerdiwen tools have rich descriptions → derived snippets/guidelines pass the lint.)
+// ---------------------------------------------------------------------------
+
+describe('ToolSurfaceCatalog — Cerdiwen fixture admission (prompt-surface lint, zog2.13)', () => {
+  const CERDIWEN_ROOT = '/Users/aidan/dev/bankwest/cerdiwen';
+  const CERDIWEN_HARNESS_YAML = path.join(CERDIWEN_ROOT, 'harness.yaml');
+  const cerdiwenExists = fs.existsSync(CERDIWEN_HARNESS_YAML);
+
+  it.skipIf(!cerdiwenExists)('cerdiwen harness.yaml exists for prompt-surface admission test', () => {
+    expect(cerdiwenExists).toBe(true);
+  });
+
+  it.skipIf(!cerdiwenExists)(
+    'CERDIWEN PROMPT-SURFACE PROOF: assertPromptSurfaceValid passes on real cerdiwen harness.yaml (no cerdiwen yaml edit needed)',
+    () => {
+      const raw = fs.readFileSync(CERDIWEN_HARNESS_YAML, 'utf-8');
+      const parsed = parseYaml(raw) as {
+        tools?: Array<{ name: string; type?: string; observeOnly?: boolean }>;
+        settings?: { pi?: { tools?: string[] } };
+      };
+      const tools = parsed.tools || [];
+      const piToolNames = parsed.settings?.pi?.tools ?? [];
+
+      const minimalConfig: HarnessConfig = {
+        version: 1,
+        settings: {
+          startState: 'Planning',
+          worktreePolicy: { default: 'always' },
+        } as any,
+        states: {},
+        tools: tools as any,
+      } as HarnessConfig;
+
+      const catalog = buildToolSurfaceCatalog(minimalConfig, piToolNames, []);
+
+      // Primary assertion: assertPromptSurfaceValid does NOT throw on cerdiwen catalog.
+      // Cerdiwen's rich harness.yaml descriptions provide the source for derived snippets/guidelines.
+      expect(() => assertPromptSurfaceValid(catalog)).not.toThrow();
+
+      // Secondary: every cerdiwen PROJECT_TOOL has non-empty derived promptSnippet
+      //            and a promptGuideline that explicitly names that tool.
+      const projectTools = catalog.getToolEntries().filter(e => e.kind === 'PROJECT_TOOL');
+      for (const entry of projectTools) {
+        expect(
+          entry.promptSnippet,
+          `cerdiwen tool "${entry.name}" must have non-empty promptSnippet`
+        ).toBeTruthy();
+        expect(
+          entry.promptGuidelines.includes(`"${entry.name}"`),
+          `cerdiwen tool "${entry.name}" promptGuidelines must name the tool`
+        ).toBe(true);
+      }
+    }
+  );
+});
+
+// ---------------------------------------------------------------------------
 // 7. Startup fingerprint determinism
 // ---------------------------------------------------------------------------
 
@@ -868,8 +929,10 @@ describe('ToolSurfaceCatalog — per-entry manifest fields (pi-experiment-1elr.7
     expect(entry).toBeDefined();
     expect(entry!.lifecycleRegistrationSite).toBe('CONFIG_DRIVEN');
     expect(entry!.owningPackage).toBe('harness.yaml');
-    expect(entry!.promptSnippet).toBe('');
-    expect(entry!.promptGuidelines).toBe('');
+    // zog2.13: PROJECT_TOOL entries now have DERIVED non-empty promptSnippet/promptGuidelines.
+    expect(entry!.promptSnippet).toBeTruthy();
+    expect(entry!.promptGuidelines).toBeTruthy();
+    expect(entry!.promptGuidelines).toContain('"run_tests"');
   });
 
   it('EXTENSION_TOOL entries have lifecycleRegistrationSite=EXTENSION_LOAD', () => {

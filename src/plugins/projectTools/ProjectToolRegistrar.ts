@@ -28,7 +28,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { Type } from '@earendil-works/pi-ai';
+import { Type, StringEnum } from '@earendil-works/pi-ai';
 import type { ToolSurfaceCatalog } from '../../core/ToolSurfaceCatalog.js';
 import type { EventStore } from '../../core/EventStore.js';
 import type { ToolCallPathFactory } from '../../core/ToolCallPathFactory.js';
@@ -175,10 +175,24 @@ export function registerConfiguredProjectTools(
               description: 'Optional execution directory override when the tool configuration has allowCwdOverride=true. Use "worktree", "project", or a configured path template.'
             }))
           })
-        : Type.Object({
-            operation: Type.Optional(Type.String({ description: 'The configured MCP operation or alias to perform' })),
-            arguments: Type.Optional(Type.Object({}, { additionalProperties: true, description: 'JSON object arguments for the MCP tool operation' }))
-          }),
+        : (() => {
+            // zog2.13: use a canonical StringEnum over finite operation names when
+            // the tool config declares a finite operations array.  Removes alias-
+            // advertising wording from the model-facing operation parameter.
+            const mcpDef = definition as { operations?: unknown };
+            const ops = Array.isArray(mcpDef.operations) && mcpDef.operations.length > 0
+              ? (mcpDef.operations as string[]).filter((o): o is string => typeof o === 'string')
+              : null;
+            const operationSchema = ops && ops.length > 0
+              ? StringEnum(ops as readonly string[] & [string, ...string[]], {
+                  description: 'The configured MCP operation to perform',
+                })
+              : Type.String({ description: 'The configured MCP operation to perform' });
+            return Type.Object({
+              operation: Type.Optional(operationSchema),
+              arguments: Type.Optional(Type.Object({}, { additionalProperties: true, description: 'JSON object arguments for the MCP tool operation' }))
+            });
+          })(),
       execute: async (params: unknown, ctx: ExtensionContext, signal?: AbortSignal) => {
         const hiddenContext = runtimeContext?.() || {};
         const configuredFrameworkRoot = frameworkRootFromConfig(config, env, injectedRoot);
