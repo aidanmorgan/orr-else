@@ -36,6 +36,10 @@ import {
   HANDOFF_BOUNDARY_IDS,
   type HandoffValidationDiagnostic
 } from '../src/core/HandoffSchemas.js';
+// pi-experiment-2tb1: import ChildSessionBoundary directly so its schema
+// registration fires (HandoffSchemas no longer re-exports this side-effect;
+// circular-import fix requires each consumer to import explicitly).
+import '../src/core/ChildSessionBoundary.js';
 import {
   validateTeammateEvent,
   type TeammateEventValidationResult
