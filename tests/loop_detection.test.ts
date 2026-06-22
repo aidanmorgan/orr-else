@@ -1150,6 +1150,10 @@ async function startCoordinatorHarness(opts: {
   const { projectRoot, harnessYaml } = opts;
   fs.mkdirSync(path.join(projectRoot, '.pi', 'logs'), { recursive: true });
   fs.writeFileSync(path.join(projectRoot, 'harness.yaml'), harnessYaml);
+  // Trust fixtures required by assertProjectTrustConforming (1elr.11).
+  fs.mkdirSync(path.join(projectRoot, '.pi', 'npm'), { recursive: true });
+  fs.writeFileSync(path.join(projectRoot, '.pi', 'settings.json'), JSON.stringify({ packages: [] }));
+  fs.writeFileSync(path.join(projectRoot, '.pi', 'npm', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
 
   process.env[EnvVars.PROJECT_ROOT] = projectRoot;
   process.env[EnvVars.API_PORT] = '0';

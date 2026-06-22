@@ -279,6 +279,10 @@ describe('Real-dispatch regression: terminalTransition wiring (Site 1)', () => {
       fs.mkdtempSync(path.join(os.tmpdir(), 'orr-else-3b5e-tt-'))
     );
     fs.writeFileSync(path.join(projectRoot, 'harness.yaml'), COORDINATOR_YAML);
+    // Trust fixtures required by assertProjectTrustConforming (1elr.11).
+    fs.mkdirSync(path.join(projectRoot, '.pi', 'npm'), { recursive: true });
+    fs.writeFileSync(path.join(projectRoot, '.pi', 'settings.json'), JSON.stringify({ packages: [] }));
+    fs.writeFileSync(path.join(projectRoot, '.pi', 'npm', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
     process.env[EnvVars.PROJECT_ROOT] = projectRoot;
 
     configLoader = new ConfigLoader(undefined, projectRoot);

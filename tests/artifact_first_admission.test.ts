@@ -470,6 +470,10 @@ describe('AC7 LOAD-BEARING: prose-only terminal advance REJECTED via real handle
       fs.mkdtempSync(path.join(os.tmpdir(), 'orr-else-6q0y46-real-'))
     );
     fs.mkdirSync(path.join(projectRoot, '.pi', 'logs'), { recursive: true });
+    // Trust fixtures required by assertProjectTrustConforming (1elr.11).
+    fs.mkdirSync(path.join(projectRoot, '.pi', 'npm'), { recursive: true });
+    fs.writeFileSync(path.join(projectRoot, '.pi', 'settings.json'), JSON.stringify({ packages: [] }));
+    fs.writeFileSync(path.join(projectRoot, '.pi', 'npm', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
 
     const savedEnv = saveEnv(
       EnvVars.PROJECT_ROOT, EnvVars.API_PORT, EnvVars.API_BASE,
@@ -654,6 +658,10 @@ describe('AC4 UNIVERSAL FAIL-CLOSED LOAD-BEARING: state-level requiredTools gate
       fs.mkdtempSync(path.join(os.tmpdir(), 'orr-else-6q0y46-universal-'))
     );
     fs.mkdirSync(path.join(projectRoot, '.pi', 'logs'), { recursive: true });
+    // Trust fixtures required by assertProjectTrustConforming (1elr.11).
+    fs.mkdirSync(path.join(projectRoot, '.pi', 'npm'), { recursive: true });
+    fs.writeFileSync(path.join(projectRoot, '.pi', 'settings.json'), JSON.stringify({ packages: [] }));
+    fs.writeFileSync(path.join(projectRoot, '.pi', 'npm', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
 
     const savedEnv = saveEnv(
       EnvVars.PROJECT_ROOT, EnvVars.API_PORT, EnvVars.API_BASE,
