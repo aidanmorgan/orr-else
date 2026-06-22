@@ -31,6 +31,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as crypto from 'node:crypto';
 import { parse as parseYaml } from 'yaml';
 
 import {
@@ -51,6 +52,13 @@ import {
   TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
   type ToolEvidenceHandle,
 } from '../src/core/ToolEvidenceHandle.js';
+import {
+  compactJsonlFile,
+} from '../src/core/retention/EventLogCompactor.js';
+import {
+  reconstructReplayEvidence,
+  type ReplayGateContext,
+} from '../src/core/retention/ReplayEvidenceReconstruction.js';
 import { DomainEventName, ToolResultStatus } from '../src/constants/domain.js';
 import type { DomainEvent } from '../src/core/EventStoreTypes.js';
 
@@ -907,6 +915,134 @@ describe('cerdiwen harness.yaml grounding', () => {
         expectsVerifySet.has(gate),
         `Expected ${gate} to have expectsVerify:true in cerdiwen harness.yaml`,
       ).toBe(true);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SUITE 9 (zog2.21): cerdiwen e2e — compaction-survival + replay-reconstruction
+//
+// Proves that a PROJECT_TOOL_SUCCEEDED event shaped exactly like cerdiwen's
+// canonical producers emit (data.evidenceHandle from run_quality_checks)
+// SURVIVES compaction when older than the window, AND reconstructs SATISFIED
+// required-tool state via replay. This confirms cerdiwen consumes the new
+// replay/retention seam correctly end-to-end (zog2.21 acceptance criterion 5).
+// ---------------------------------------------------------------------------
+
+describe('zog2.21 cerdiwen e2e: compaction-survival + replay-reconstruction proof', () => {
+  let tmpDir: string;
+
+  const ONE_HOUR_MS = 60 * 60 * 1000;
+  const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+  const NOW_MS = Date.parse('2026-03-15T12:00:00.000Z');
+
+  beforeEach(() => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cerdiwen-zog2-21-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('cerdiwen-shaped handle-bearing PROJECT_TOOL_SUCCEEDED survives compaction AND reconstructs SATISFIED', async () => {
+    // Build a quality-check-results.json artifact as cerdiwen's run_quality_checks tool would emit.
+    const reportContent = JSON.stringify({
+      verdict: 'PASS',
+      total_errors: 0,
+      blocking_count: 0,
+      context_count: 0,
+    }, null, 2);
+    const reportPath = path.join(tmpDir, 'run_quality_checks', 'quality-check-results.json');
+    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+    fs.writeFileSync(reportPath, reportContent, 'utf8');
+
+    const reportBytes = Buffer.byteLength(reportContent, 'utf8');
+    const reportSha256 = 'sha256:' + crypto.createHash('sha256').update(reportContent, 'utf8').digest('hex');
+
+    // Build a canonical ToolEvidenceHandle shaped like cerdiwen's run_quality_checks tool emits.
+    const cerdiwenHandle: ToolEvidenceHandle = {
+      schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+      toolName: 'run_quality_checks',
+      invocationId: 'inv-cerdiwen-rqc-regression',
+      runStatus: 'PASSED',
+      semanticArtifactPath: reportPath,
+      semanticArtifactBytes: reportBytes,
+      semanticArtifactSha256: reportSha256,
+      toolOutputRoot: tmpDir,
+      summaryMode: 'none',
+      noSummaryReason: 'cerdiwen regression fixture — no RTK summary',
+      admittedHarnessFingerprint: 'sha256:cerdiwen-regression-fingerprint',
+      admittedExecutionBoundary: 'bead:bd-zog2/state:Implementation/action:exec',
+    };
+
+    // Build a PROJECT_TOOL_SUCCEEDED event exactly as cerdiwen's harness records it.
+    const oldTimestamp = new Date(NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS).toISOString();
+    const cerdiwenEvent: DomainEvent = {
+      id: 'evt-cerdiwen-rqc-e2e',
+      type: DomainEventName.PROJECT_TOOL_SUCCEEDED,
+      timestamp: oldTimestamp,
+      sessionId: 'cerdiwen-regression',
+      data: {
+        beadId: 'bd-zog2',
+        stateId: 'Implementation',
+        actionId: 'exec',
+        tool: 'run_quality_checks',
+        status: ToolResultStatus.PASSED,
+        outputFile: reportPath, // present for legacy compat
+        evidenceHandle: cerdiwenHandle, // canonical handle — zog2.21 survival authority
+      },
+    };
+
+    // Write a JSONL file with the cerdiwen event + old telemetry that should be dropped.
+    const heartbeatEvent: DomainEvent = {
+      id: 'evt-heartbeat',
+      type: DomainEventName.HEARTBEAT_RECORDED,
+      timestamp: oldTimestamp,
+      sessionId: 'cerdiwen-regression',
+      data: { beadId: 'bd-zog2' },
+    };
+
+    const filePath = path.join(tmpDir, 'events.jsonl');
+    fs.writeFileSync(
+      filePath,
+      [cerdiwenEvent, heartbeatEvent].map(e => JSON.stringify(e)).join('\n') + '\n',
+      'utf8',
+    );
+
+    // STEP 1: Compaction — cerdiwen handle-bearing event must survive.
+    const compactionResult = await compactJsonlFile(
+      filePath,
+      NOW_MS,
+      ONE_HOUR_MS,
+      new Set(), // bead not live
+    );
+
+    expect(compactionResult.error).toBeUndefined();
+    // Handle-bearing event survives; heartbeat is dropped.
+    expect(compactionResult.eventsKept).toBe(1);
+    expect(compactionResult.eventsDropped).toBe(1);
+    expect(compactionResult.handleBearingEventsRetained).toBe(1);
+
+    // Confirm the correct event survived.
+    const surviving = fs.readFileSync(filePath, 'utf8').trim().split('\n').filter(Boolean);
+    expect(surviving).toHaveLength(1);
+    const survivingEvent = JSON.parse(surviving[0]) as DomainEvent;
+    expect(survivingEvent.type).toBe(DomainEventName.PROJECT_TOOL_SUCCEEDED);
+    expect((survivingEvent.data as Record<string, unknown>)?.['evidenceHandle']).toBeDefined();
+
+    // STEP 2: Replay reconstruction — must reconstruct SATISFIED from the surviving event.
+    const replayCtx: ReplayGateContext = {
+      beadId: 'bd-zog2',
+      stateId: 'Implementation',
+      actionId: 'exec',
+      enforceExecutionBoundary: false, // skip boundary for regression (fingerprint not current)
+    };
+    const replayResult = reconstructReplayEvidence(survivingEvent, 'run_quality_checks', replayCtx);
+
+    expect(replayResult.kind).toBe('SATISFIED');
+    if (replayResult.kind === 'SATISFIED') {
+      expect(replayResult.tool).toBe('run_quality_checks');
+      expect(replayResult.handle.semanticArtifactPath).toBe(reportPath);
     }
   });
 });

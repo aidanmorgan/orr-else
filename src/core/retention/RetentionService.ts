@@ -155,7 +155,8 @@ export class RetentionService {
       eventsDropped: 0,
       bytesReclaimed: 0,
       errors: 0,
-      compactedFileBasenames: new Set<string>()
+      compactedFileBasenames: new Set<string>(),
+      handleBearingEventsRetained: 0,
     };
 
     if (this.config.compactionEnabled) {

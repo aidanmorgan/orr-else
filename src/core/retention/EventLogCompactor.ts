@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
 import { DomainEventName, REPLAY_CRITICAL_EVENT_TYPES } from '../../constants/domain.js';
+import { TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION } from '../ToolEvidenceHandle.js';
 import { EventStoreDefaults } from '../../constants/infra.js';
 import { BeadEventIndex } from '../BeadEventIndex.js';
 import { JsonlEventLog } from '../JsonlEventLog.js';
@@ -28,6 +29,11 @@ export interface CompactionRunSummary {
   errors: number;
   /** Basenames of primary JSONL files that were successfully rewritten (compacted). */
   compactedFileBasenames: Set<string>;
+  /**
+   * zog2.21: count of replay-critical handle-bearing tool-result events that were
+   * unconditionally retained during this compaction run. Counts only — no path list.
+   */
+  handleBearingEventsRetained: number;
 }
 
 /** Minimal log callback — callers inject Logger.warn / Logger.debug etc. */
@@ -35,6 +41,39 @@ export type LogFn = (msg: string, meta?: Record<string, unknown>) => void;
 
 /** No-op log function used when no logger is injected. */
 const noop: LogFn = () => {};
+
+/**
+ * zog2.21: Return true iff the event data carries a structurally valid canonical
+ * ToolEvidenceHandle at data.evidenceHandle.
+ *
+ * LIGHTWEIGHT structural check only — no disk I/O (no sha256/bytes/artifact reads).
+ * Checks required fields + schemaVersion === TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION.
+ * Full integrity validation is the verifier gate's responsibility.
+ *
+ * This is the compaction survival authority (replaces the outputFile-presence
+ * check from SAFETY 1.5). Events with outputFile but no valid canonical handle
+ * are treated as pure telemetry (compactable).
+ */
+function eventCarriesCanonicalEvidenceHandle(data: Record<string, unknown> | undefined): boolean {
+  if (!data) return false;
+  const h = data['evidenceHandle'];
+  if (typeof h !== 'object' || h === null || Array.isArray(h)) return false;
+  const handle = h as Record<string, unknown>;
+  // Required fields: schemaVersion, toolName, invocationId, runStatus,
+  // toolOutputRoot, summaryMode, admittedHarnessFingerprint, admittedExecutionBoundary.
+  if (typeof handle['schemaVersion'] !== 'string' || handle['schemaVersion'].length === 0) return false;
+  if (handle['schemaVersion'] !== TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION) return false;
+  if (typeof handle['toolName'] !== 'string' || handle['toolName'].length === 0) return false;
+  if (typeof handle['invocationId'] !== 'string' || handle['invocationId'].length === 0) return false;
+  const validRunStatuses = ['PASSED', 'REJECTED', 'UNAVAILABLE'];
+  if (!validRunStatuses.includes(handle['runStatus'] as string)) return false;
+  if (typeof handle['toolOutputRoot'] !== 'string' || handle['toolOutputRoot'].length === 0) return false;
+  const validSummaryModes = ['summary', 'none'];
+  if (!validSummaryModes.includes(handle['summaryMode'] as string)) return false;
+  if (typeof handle['admittedHarnessFingerprint'] !== 'string' || handle['admittedHarnessFingerprint'].length === 0) return false;
+  if (typeof handle['admittedExecutionBoundary'] !== 'string' || handle['admittedExecutionBoundary'].length === 0) return false;
+  return true;
+}
 
 /**
  * Compact a single JSONL event file in-place.
@@ -62,19 +101,19 @@ export async function compactJsonlFile(
   compactionWindowMs: number,
   liveBeadIds: Set<string>,
   warn: LogFn = noop
-): Promise<{ eventsKept: number; eventsDropped: number; bytesReclaimed: number; error?: string }> {
+): Promise<{ eventsKept: number; eventsDropped: number; bytesReclaimed: number; handleBearingEventsRetained: number; error?: string }> {
   // Symlink safety: never rewrite through a symlink.
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(filePath);
   } catch {
-    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, error: 'stat failed' };
+    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, error: 'stat failed' };
   }
   if (stat.isSymbolicLink()) {
-    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0 };
+    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0 };
   }
   if (!stat.isFile()) {
-    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0 };
+    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0 };
   }
 
   const originalBytes = stat.size;
@@ -82,6 +121,7 @@ export async function compactJsonlFile(
 
   let eventsKept = 0;
   let eventsDropped = 0;
+  let handleBearingEventsRetained = 0;
 
   try {
     const writeStream = fs.createWriteStream(tmpPath, { encoding: 'utf8' });
@@ -97,7 +137,7 @@ export async function compactJsonlFile(
         const trimmed = line.trim();
         if (!trimmed) return; // skip blank lines
 
-        let event: { type?: string; timestamp?: string; data?: { beadId?: string; outputFile?: string; toolResult?: { outputFile?: string } } };
+        let event: { type?: string; timestamp?: string; data?: Record<string, unknown> };
         try {
           event = JSON.parse(trimmed);
         } catch {
@@ -108,7 +148,7 @@ export async function compactJsonlFile(
         }
 
         const eventType = event.type;
-        const beadId = event.data?.beadId;
+        const beadId = typeof event.data?.beadId === 'string' ? event.data.beadId : undefined;
 
         // SAFETY 1: never drop replay-critical events.
         if (eventType && REPLAY_CRITICAL_EVENT_TYPES.has(eventType)) {
@@ -117,49 +157,33 @@ export async function compactJsonlFile(
           return;
         }
 
-        // SAFETY 1.5: never drop evidence-bearing tool-result events.
+        // SAFETY 1.5 (zog2.21): never drop handle-bearing tool-result events.
         //
-        // Two recorded shapes exist:
+        // Compaction protection is based on the CANONICAL evidenceHandle, not on
+        // outputFile path-layout. An event is "handle-bearing" iff it carries a
+        // structurally valid ToolEvidenceHandle at data.evidenceHandle (the shape
+        // established by zog2.4 / yhec). Both flat PROJECT_TOOL_* and nested
+        // TOOL_INVOCATION_* event shapes can carry evidenceHandle at the top level
+        // of data — the check is identical for both.
         //
-        // NESTED (wrapped plugin tools): TOOL_INVOCATION_SUCCEEDED / TOOL_INVOCATION_FAILED
-        //   carry toolResult.outputFile at data.toolResult.outputFile.
+        // Events with outputFile but NO valid canonical handle are treated as pure
+        // telemetry (compactable). outputFile path-layout is no longer the survival
+        // authority (zog2.21).
         //
-        // FLAT (command / MCP tools): PROJECT_TOOL_SUCCEEDED / PROJECT_TOOL_FAILED
-        //   carry outputFile at the TOP LEVEL of data (data.outputFile), recorded in
-        //   src/plugins/projectTools.ts as `outputFile: context.outputFile`.
-        //
-        // Both shapes are consumed by EventStore.latestToolResultEvent() as proof that a
-        // required tool ran for the current bead/state/action. They must survive compaction
-        // even when the bead is no longer live, so the verifier gate can still reconstruct
-        // required-tool status from the event log.
-        //
-        // Note: compaction protection is based on the presence of an outputFile handle,
-        // not on path-layout parsing. Path-layout parsing was removed from the matching
-        // path (u7cl) — identity is determined solely by explicit canonical fields.
-        //
-        // Events WITHOUT an outputFile (e.g. TOOL_INVOCATION_STARTED, or SUCCEEDED/FAILED
-        // without an outputFile) are NOT evidence and remain compactable as pure telemetry.
+        // The structural check is LIGHTWEIGHT (no disk I/O): required fields +
+        // schemaVersion match only. Full integrity (sha256/bytes) is NOT run here
+        // — that is the verifier gate's job. The goal is to avoid compacting an event
+        // the gate would otherwise need for replay reconstruction.
         if (
           (eventType === DomainEventName.TOOL_INVOCATION_SUCCEEDED ||
-           eventType === DomainEventName.TOOL_INVOCATION_FAILED) &&
-          typeof event.data?.toolResult?.outputFile === 'string' &&
-          event.data.toolResult.outputFile.length > 0
-        ) {
-          writeStream.write(`${trimmed}\n`);
-          eventsKept++;
-          return;
-        }
-
-        if (
-          (eventType === DomainEventName.PROJECT_TOOL_SUCCEEDED ||
+           eventType === DomainEventName.TOOL_INVOCATION_FAILED ||
+           eventType === DomainEventName.PROJECT_TOOL_SUCCEEDED ||
            eventType === DomainEventName.PROJECT_TOOL_FAILED) &&
-          typeof event.data?.outputFile === 'string' &&
-          event.data.outputFile.length > 0
+          eventCarriesCanonicalEvidenceHandle(event.data)
         ) {
-          // zog2.16: PROJECT_TOOL_FAILED with outputFile = evidence-bearing short-circuit
-          // rejection — must survive compaction so verifier gate can reconstruct tool status.
           writeStream.write(`${trimmed}\n`);
           eventsKept++;
+          handleBearingEventsRetained++;
           return;
         }
 
@@ -204,11 +228,11 @@ export async function compactJsonlFile(
     }
     const bytesReclaimed = Math.max(0, originalBytes - newStat.size);
 
-    return { eventsKept, eventsDropped, bytesReclaimed };
+    return { eventsKept, eventsDropped, bytesReclaimed, handleBearingEventsRetained };
   } catch (error) {
     // Cleanup temp file if it exists.
     try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
-    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, error: String(error) };
+    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, error: String(error) };
   }
 }
 
@@ -239,7 +263,8 @@ export async function runEventStoreCompaction(
     eventsDropped: 0,
     bytesReclaimed: 0,
     errors: 0,
-    compactedFileBasenames: new Set<string>()
+    compactedFileBasenames: new Set<string>(),
+    handleBearingEventsRetained: 0,
   };
 
   // Fail-safe: skip if live-bead resolution failed.
@@ -284,6 +309,7 @@ export async function runEventStoreCompaction(
       summary.eventsKept += result.eventsKept;
       summary.eventsDropped += result.eventsDropped;
       summary.bytesReclaimed += result.bytesReclaimed;
+      summary.handleBearingEventsRetained += result.handleBearingEventsRetained;
       // Track which primary files were successfully rewritten so the caller can
       // invalidate any stale by-bead index markers that reference them.
       if (result.eventsDropped > 0) {
