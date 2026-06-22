@@ -85,7 +85,6 @@ import { Supervisor } from './core/Supervisor.js';
 import { Orchestrator } from './core/Orchestrator.js';
 import { RetentionScheduler } from './core/RetentionScheduler.js';
 import { mcpBackedRequiredToolNames } from './core/McpBridgeHealthService.js';
-import { runV2SubstratePreflight } from './core/V2SubstratePreflight.js';
 import { runStartupLint, startupLintReportPath } from './core/StartupLint.js';
 import { validateNativePiExtensionProjectToolInventory } from './core/PiHostInventory.js';
 import { resolveHostSdkFingerprint } from './core/PackageConformance.js';
@@ -3009,6 +3008,14 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
     hostSdkFingerprint,
     interactiveOperatorMode: ctx.hasUI,
     admittedHarnessFingerprint: coordinatorAdmittedFingerprint,
+    // pi-experiment-1elr.4: thread pi + coordinatorExtensionPath for the
+    // PROJECT_ASSET_READINESS check (worker extensions, skill files, promptFiles,
+    // tsProjectTool scripts, command cwds, named roots, extension tool inventory,
+    // MCP config, and v2 substrate checks). The v2 substrate preflight previously
+    // ran as a standalone post-lint call; it is now consolidated here so all
+    // substrate failures surface as lint blockers fail-closed.
+    pi,
+    coordinatorExtensionPath,
   });
   if (!lintReport.ok) {
     const firstBlocker = lintReport.blockers[0]?.message ?? 'startup lint failed';
@@ -3016,17 +3023,6 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
       `Orr Else startup blocked by lint failure: ${firstBlocker}. ` +
       `See full report: ${lintReport.reportPath}`
     );
-  }
-
-  // ── pi-experiment-ek2j: v2 runtime substrate preflight ────────────────────
-  // VERSION-GATED: only runs for version===2 configs. v1 startup and cerdiwen
-  // are completely unaffected by this block.
-  // Verifies tmux and git-worktree substrates are usable BEFORE SignalingServer
-  // start, Supervisor creation, and any worker spawn. Throws + records a
-  // V2_SUBSTRATE_PREFLIGHT_FAILED event if either substrate is missing/unusable,
-  // aborting startup fail-closed before any model spend.
-  if (startupConfig.version === 2) {
-    await runV2SubstratePreflight(services.projectRoot, services.eventStore);
   }
 
   const server = new SignalingServer((event, ack) => handleTeammateEvent(pi, ctx, event, services, session, ack), runtimeObservability, services.eventStore, {
