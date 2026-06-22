@@ -27,6 +27,9 @@ import type { Registry, VerifyCallback } from '../contract.js';
 import type { EventStore } from './EventStore.js';
 import { DomainEventName } from '../constants/domain.js';
 import type { HostSdkFingerprint } from './PackageConformance.js';
+import type { ExtensionImporter } from './CoordinatorExtensionLoader.js';
+import type { SubstrateProbe } from './V2SubstratePreflight.js';
+import type { FileSystemPort } from './WorkerResourceResolver.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -97,6 +100,15 @@ export interface StartupLintCheckFunctions {
    * are hard blockers.
    */
   checkExecutionBoundaryConforming: VoidCheck;
+  /**
+   * 1elr.4: verify project asset and runtime readiness — every configured asset
+   * (worker extension paths, skill SKILL.md files, v2 promptFile paths, checklist files,
+   * tsProjectTool script paths, command cwd templates, settings.roots named roots,
+   * artifact base dir, extension tool inventory, MCP config, v2 substrate) is present
+   * and importable before any worker spawn or token spend.
+   * Optional tools (optional:true) downgrade to warnings; required assets block.
+   */
+  checkProjectAssetReadiness: () => Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -140,6 +152,33 @@ export interface StartupLintArgs {
    * handles) can reference the same single admitted value.
    */
   admittedHarnessFingerprint?: string | undefined;
+  /**
+   * pi-experiment-1elr.4: the Pi ExtensionAPI (for getAllTools — extension tool
+   * inventory validation in the PROJECT_ASSET_READINESS check).
+   * When omitted the check skips extension tool inventory validation.
+   */
+  pi?: unknown;
+  /**
+   * pi-experiment-1elr.4: the coordinator's own extension path (primary extension).
+   * Required for worker extension path resolution in PROJECT_ASSET_READINESS check.
+   * When omitted the check skips worker extension validation.
+   */
+  coordinatorExtensionPath?: string | undefined;
+  /**
+   * pi-experiment-1elr.4: injectable extension importer for PROJECT_ASSET_READINESS
+   * check. When omitted the real dynamic import() is used.
+   */
+  extensionImporter?: ExtensionImporter | undefined;
+  /**
+   * pi-experiment-1elr.4: injectable filesystem port for PROJECT_ASSET_READINESS
+   * check. When omitted the real fs.existsSync is used.
+   */
+  fsPort?: FileSystemPort | undefined;
+  /**
+   * pi-experiment-1elr.4: injectable substrate probes for PROJECT_ASSET_READINESS
+   * v2 substrate sub-checks. When omitted real execa calls are used.
+   */
+  substrateProbes?: { tmux?: SubstrateProbe; git?: SubstrateProbe } | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -189,6 +228,11 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     interactiveOperatorMode,
     checks,
     admittedHarnessFingerprint,
+    pi,
+    coordinatorExtensionPath,
+    extensionImporter,
+    fsPort,
+    substrateProbes,
   } = args;
 
   const reportPath = startupLintReportPath(projectRoot);
@@ -212,6 +256,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
   const { assertBoundaryInventoryConforming } = await import('./BoundaryConformanceInventory.js');
   const { assertProjectTrustConforming } = await import('./ProjectTrustInventory.js');
   const { assertExecutionBoundaryConforming } = await import('./PiExecutionBoundaryInventory.js');
+  const { assertProjectAssetReadinessConforming } = await import('./ProjectAssetReadinessInventory.js');
 
   const resolvedChecks: StartupLintCheckFunctions = {
     checkCatalogValid: checks?.checkCatalogValid ?? (() => {
@@ -286,6 +331,30 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
         interactiveOperatorMode: interactiveOperatorMode ?? false,
       });
     }),
+    checkProjectAssetReadiness: checks?.checkProjectAssetReadiness ?? (async () => {
+      // Skip the check when pi or coordinatorExtensionPath are absent (e.g. tests
+      // that do not inject them). In production extension.ts always provides both.
+      if (!coordinatorExtensionPath) return;
+      const readinessBlockers = await assertProjectAssetReadinessConforming({
+        config: startupConfig,
+        projectRoot,
+        configPath,
+        primaryExtensionPath: coordinatorExtensionPath,
+        pi: pi ?? undefined,
+        extensionImporter,
+        fsPort,
+        substrateProbes,
+      });
+      // Treat hard blockers (warning===false) as a throw so they flow into the
+      // aggregator. Warnings are surfaced via the message but do not block.
+      const hardBlockers = readinessBlockers.filter(b => !b.warning);
+      if (hardBlockers.length > 0) {
+        const details = hardBlockers.map(b => `[${b.ruleCode}] ${b.subject}: ${b.message}`).join('\n');
+        throw new Error(
+          `Project asset / runtime readiness check failed with ${hardBlockers.length} blocker(s):\n${details}`
+        );
+      }
+    }),
   };
 
   // ── Run checks — collect all blockers ──────────────────────────────────────
@@ -318,6 +387,13 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     blockers.push({ ruleCode: 'STARTUP_PROBE_ADMISSION', subject: 'STARTUP_PROBE_ADMISSION', message, source: 'runStartupProbeAdmission' });
   }
 
+  try {
+    await resolvedChecks.checkProjectAssetReadiness();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    blockers.push({ ruleCode: 'PROJECT_ASSET_READINESS', subject: 'PROJECT_ASSET_READINESS', message, source: 'assertProjectAssetReadinessConforming' });
+  }
+
   // ── Build and write report ────────────────────────────────────────────────
 
   const ok = blockers.length === 0;
@@ -336,7 +412,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
   if (ok) {
     await eventStore.record(DomainEventName.HARNESS_STARTUP_LINT_SUCCEEDED, {
       reportPath,
-      checkCount: syncChecks.length + 1, // +1 for probe admission
+      checkCount: syncChecks.length + 2, // +1 for probe admission, +1 for project asset readiness
       // pi-experiment-1elr.6: carry the admission fingerprint on the lint-succeeded
       // event so consumers can reference the same value as HARNESS_STARTED and
       // STATE_RUN_INITIALIZED carry.
