@@ -1168,7 +1168,8 @@ export const DOMAIN_EVENT_SCHEMAS: Readonly<Record<string, readonly string[]>> =
   //
   // Required: all 18 boundary fields (see ChildSessionBoundaryRecord).
   // NO LLM-authored fields — all values deterministic harness machinery.
-  // FAIL-CLOSED: if validation fails, spawn MUST NOT proceed.
+  // AUDIT-ONLY, NON-BLOCKING: validation failure logs a warning but does not
+  // abort the spawn — this event is observability only, not projection-consumed.
   // replayImpact: AUDIT — observability only; not consumed by projection.
   [DomainEventName.CHILD_SESSION_BOUNDARY_ADMITTED]: [
     'schemaId', 'runId', 'beadId', 'stateId', 'contextInstanceId',

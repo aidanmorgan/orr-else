@@ -506,9 +506,9 @@ export class BeadSpawnCoordinator {
     await this.eventStore.record(DomainEventName.CONTEXT_INSTANCE_RECORDED, instanceRecord).catch(() => {});
 
     // pi-experiment-dsm2.11: emit CHILD_SESSION_BOUNDARY_ADMITTED adjacent to
-    // CONTEXT_INSTANCE_RECORDED. Build + validate the boundary record fail-closed:
-    // if invalid, do NOT advance (log the failure but don't block the current spawn
-    // path — the event is AUDIT-only and the record is already emitted).
+    // CONTEXT_INSTANCE_RECORDED. Build + validate the boundary record (AUDIT-only,
+    // non-blocking): if invalid or if build throws, log diagnostically and continue
+    // — a boundary validation failure does NOT abort the spawn.
     try {
       const artifactBaseDir = (config.settings as unknown as Record<string, unknown> | undefined)?.artifacts
         ? String(((config.settings as unknown as Record<string, unknown>).artifacts as Record<string, unknown>).baseDir ?? '.pi/artifacts')

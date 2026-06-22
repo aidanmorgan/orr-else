@@ -537,6 +537,39 @@ describe('AC6: context-instance record', () => {
     expect((contextEvent?.data as any).mode).toBe(StateContextPolicy.FRESH_SUBAGENT);
     expect((contextEvent?.data as any).isResumption).toBe(false);
   });
+
+  // pi-experiment-dsm2.11: CHILD_SESSION_BOUNDARY_ADMITTED must be emitted on the
+  // real spawn path with the real admitted refs (not 'unknown' placeholders).
+  // Goes red if the emit is removed or if propagation from extension.ts/Supervisor
+  // into spawnCoordinator is broken.
+  it('Supervisor records CHILD_SESSION_BOUNDARY_ADMITTED with real admitted refs on spawn', async () => {
+    orchestratorMock.selectAssignments.mockResolvedValue([
+      { id: 'bead-boundary', stateId: 'Alpha', score: 1, status: 'ready' }
+    ]);
+
+    const { supervisor, records } = buildSupervisor({
+      settings: { worktreePolicy: { default: 'always' } },
+      states: { Alpha: {} }
+    });
+
+    // Simulate extension.ts propagating the real admitted refs into the supervisor
+    // (mirrors the session.supervisor.admittedHarnessFingerprint = coordinatorAdmittedFingerprint
+    // and session.supervisor.executionBoundaryRef = `execboundary:${boundaryFp}` calls).
+    const realFingerprint = 'sha256:test-admitted-fingerprint-001';
+    const realBoundaryRef = 'execboundary:test-boundary-ref-001';
+    supervisor.admittedHarnessFingerprint = realFingerprint;
+    supervisor.executionBoundaryRef = realBoundaryRef;
+
+    await (supervisor as any).scanAndSpawn();
+
+    const boundaryEvent = records.find(r => r.event === 'CHILD_SESSION_BOUNDARY_ADMITTED');
+    expect(boundaryEvent).toBeDefined();
+    expect((boundaryEvent?.data as any).beadId).toBe('bead-boundary');
+    expect((boundaryEvent?.data as any).stateId).toBe('Alpha');
+    // The real admitted refs must appear in the emitted record — not 'unknown'.
+    expect((boundaryEvent?.data as any).admittedFingerprint).toBe(realFingerprint);
+    expect((boundaryEvent?.data as any).executionBoundaryRef).toBe(realBoundaryRef);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
