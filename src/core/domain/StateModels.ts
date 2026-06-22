@@ -1100,6 +1100,86 @@ export interface SDLCState {
    *     autoThreshold: 2
    */
   compactionFallback?: CompactionFallbackConfig;
+  /**
+   * pi-experiment-6q0y.39: Optional fan-out construct for this state.
+   *
+   * When present, this state fans out into parallel branches after its own
+   * completion. Each branch runs a separate named target state; all branches
+   * must complete before the join evaluates and selects a single route event.
+   *
+   * The fan-out executor is deterministic: given the same branch results and
+   * config, it always produces the same joined outcome and route event.
+   *
+   * join.mode is gated to 'all' in v1 (any/quorum require a separate schema-gated
+   * change per AC2). join.onFailure is gated to 'collectErrors' in v1.
+   *
+   * This is the harness PRIMITIVE only. Consumer adoption (declaring actual
+   * fan-out branches in cerdiwen/harness.yaml) is in separate beads 6q0y.41/.42/.43/.45.
+   */
+  fanout?: FanoutConfig;
+}
+
+/**
+ * pi-experiment-6q0y.39: Per-branch configuration for a state fan-out construct.
+ *
+ * branchId      — stable identifier for this branch within the fan-out set.
+ *                 Must be unique within the fan-out.
+ * targetState   — the statechart state this branch runs. Must be a defined state.
+ * routeEvents   — the declared route events this branch may emit on completion.
+ *                 Every entry must be in the declared statechart/v2 event vocabulary.
+ */
+export interface FanoutBranchConfig {
+  /** Stable identifier for this branch within the fan-out (e.g. "branch-tests"). */
+  branchId: string;
+  /** The statechart state ID this branch will execute. Must be a defined state. */
+  targetState: string;
+  /** Declared route events this branch may emit on completion. Must be in vocabulary. */
+  routeEvents: string[];
+}
+
+/**
+ * pi-experiment-6q0y.39: Fan-out join configuration.
+ *
+ * target — the state or sink the joined result transitions to.
+ * mode   — only 'all' is accepted in v1; 'any'/'quorum' are schema-gated for later.
+ * onFailure — only 'collectErrors' accepted in v1.
+ * routeEventPrecedence — ordered precedence table for route-event selection.
+ *   When >1 distinct branch route events exist, this MUST be declared.
+ *   Lower index = higher precedence.
+ */
+export interface FanoutJoinConfig {
+  /** Target state or coarse-sink the joined result transitions to. */
+  target: string;
+  /** Join mode. Only 'all' is accepted in v1 (schema-gated). */
+  mode: 'all';
+  /** Failure collection policy. Only 'collectErrors' accepted in v1 (schema-gated). */
+  onFailure: 'collectErrors';
+  /** Ordered route-event precedence table (lower index = higher precedence). Required when >1 distinct route events exist. */
+  routeEventPrecedence: string[];
+}
+
+/**
+ * pi-experiment-6q0y.39: Fan-out construct configuration on an SDLCState.
+ *
+ * fanoutId        — stable string identifier for this fan-out.
+ * branches        — ordered list of branch configs; each branch runs a named state.
+ * join            — join config: target state, mode, onFailure policy, precedence table.
+ * maxParallelism  — explicit maximum concurrent branch count (>= 1, required).
+ *
+ * Schema gate: join.mode:'all' and join.onFailure:'collectErrors' are the only
+ * v1-accepted values. 'any'/'quorum' are rejected until separately gated (AC2).
+ *
+ * This is an additive/optional field: configs that omit it are unaffected.
+ */
+export interface FanoutConfig {
+  /** Stable identifier for this fan-out (used in domain events for replay). */
+  fanoutId: string;
+  /** Ordered list of branch configurations. */
+  branches: FanoutBranchConfig[];
+  /** Join configuration: target, mode, onFailure, routeEventPrecedence. */
+  join: FanoutJoinConfig;
+  /** Maximum concurrent branches (>= 1, required; startup lint rejects < 1 or absent). */
+  maxParallelism: number;
 }
 
 /**

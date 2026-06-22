@@ -640,6 +640,54 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
     replayImpact: 'AUDIT',
     optionalFields: []
   },
+
+  // ── Fan-out executor events (pi-experiment-6q0y.39) ──────────────────────
+  //
+  // All 8 fan-out events are REPLAY-CRITICAL (listed in REPLAY_CRITICAL_EVENT_TYPES).
+  // No model-authored fields — all payloads contain only identity/structural fields.
+  [DomainEventName.FANOUT_STARTED]: {
+    version: 1,
+    replayImpact: 'CRITICAL',
+    optionalFields: []
+  },
+  [DomainEventName.FANOUT_BRANCH_SPAWNED]: {
+    version: 1,
+    replayImpact: 'CRITICAL',
+    optionalFields: []
+  },
+  [DomainEventName.FANOUT_BRANCH_COMPLETED]: {
+    version: 1,
+    replayImpact: 'CRITICAL',
+    optionalFields: []
+  },
+  [DomainEventName.FANOUT_BRANCH_FAILED]: {
+    version: 1,
+    replayImpact: 'CRITICAL',
+    optionalFields: []
+  },
+  [DomainEventName.FANOUT_BRANCH_BLOCKED]: {
+    version: 1,
+    replayImpact: 'CRITICAL',
+    optionalFields: []
+  },
+  [DomainEventName.FANOUT_BRANCH_CANCELLED]: {
+    version: 1,
+    replayImpact: 'CRITICAL',
+    optionalFields: []
+  },
+  [DomainEventName.FANOUT_JOIN_EVALUATED]: {
+    version: 1,
+    replayImpact: 'CRITICAL',
+    optionalFields: []
+  },
+  // FANOUT_ROUTE_EVENT_SELECTED: the gating event for projectFanoutTransition.
+  // projectFanoutTransition ONLY admits a join transition when this schema-valid
+  // record is present in the event set. Loss = cannot transition.
+  [DomainEventName.FANOUT_ROUTE_EVENT_SELECTED]: {
+    version: 1,
+    replayImpact: 'CRITICAL',
+    optionalFields: []
+  },
 };
 
 /**
@@ -959,4 +1007,35 @@ export const DOMAIN_EVENT_SCHEMAS: Readonly<Record<string, readonly string[]>> =
   // pi-experiment-1elr.11: project trust fingerprint.
   // Required: trustFingerprint (compact deterministic hash of Pi trust surface).
   [DomainEventName.PROJECT_TRUST_FINGERPRINT_RECORDED]: ['trustFingerprint'],
+
+  // ── Fan-out executor events (pi-experiment-6q0y.39) ──────────────────────
+  //
+  // These events are emitted by FanoutExecutor to drive deterministic replay
+  // of fan-out progression. All are REPLAY-CRITICAL (listed in
+  // REPLAY_CRITICAL_EVENT_TYPES). NO model-authored fields — only identity.
+  //
+  // FANOUT_STARTED: beadId + fanoutId identify the fan-out run; stateId is
+  //   the state this fan-out is attached to; branchCount is the branch count.
+  [DomainEventName.FANOUT_STARTED]: ['beadId', 'fanoutId', 'stateId', 'branchCount'],
+
+  // FANOUT_BRANCH_SPAWNED: one per branch in sorted branchId order.
+  //   beadId + fanoutId + branchId + targetState.
+  [DomainEventName.FANOUT_BRANCH_SPAWNED]: ['beadId', 'fanoutId', 'branchId', 'targetState'],
+
+  // FANOUT_BRANCH_COMPLETED/FAILED/BLOCKED/CANCELLED: one per branch, keyed by outcome.
+  //   beadId + fanoutId + branchId + stateId.
+  [DomainEventName.FANOUT_BRANCH_COMPLETED]: ['beadId', 'fanoutId', 'branchId', 'stateId'],
+  [DomainEventName.FANOUT_BRANCH_FAILED]: ['beadId', 'fanoutId', 'branchId', 'stateId'],
+  [DomainEventName.FANOUT_BRANCH_BLOCKED]: ['beadId', 'fanoutId', 'branchId', 'stateId'],
+  [DomainEventName.FANOUT_BRANCH_CANCELLED]: ['beadId', 'fanoutId', 'branchId', 'stateId'],
+
+  // FANOUT_JOIN_EVALUATED: emitted once after all branches complete.
+  //   beadId + fanoutId + succeededCount + failedCount.
+  [DomainEventName.FANOUT_JOIN_EVALUATED]: ['beadId', 'fanoutId', 'succeededCount', 'failedCount'],
+
+  // FANOUT_ROUTE_EVENT_SELECTED: the gating event for projectFanoutTransition.
+  //   Emitted exactly once; the selected route is the authoritative join outcome.
+  //   beadId + fanoutId + selectedRoute + joinTarget.
+  //   projectFanoutTransition ONLY admits a join transition when this record exists.
+  [DomainEventName.FANOUT_ROUTE_EVENT_SELECTED]: ['beadId', 'fanoutId', 'selectedRoute', 'joinTarget'],
 };

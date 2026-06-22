@@ -959,3 +959,326 @@ function makeStrictConfig(): HarnessConfig {
   } as unknown as HarnessConfig;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// pi-experiment-6q0y.39: Fan-out construct startup lint
+// ─────────────────────────────────────────────────────────────────────────────
+
+function fanoutBaseYaml(fanoutBlock: string = '', extraStates: string = ''): string {
+  // BranchState is a separate state (no fan-out) used as branch targets.
+  return minimalStrictYaml(`
+states:
+  Alpha:
+    identity: { role: "R", expertise: "E", constraints: [] }
+    baseInstructions: "i"
+    requiredTools: [dummy_tool]
+    actions:
+      - id: a1
+        type: prompt
+    transitions: { ADVANCE: "done", REWORK: "Alpha", HALT: "done" }
+${fanoutBlock}
+  BranchState:
+    identity: { role: "R", expertise: "E", constraints: [] }
+    baseInstructions: "i"
+    requiredTools: [dummy_tool]
+    actions:
+      - id: a1
+        type: prompt
+    transitions: { ADVANCE: "done", REWORK: "Alpha", HALT: "done" }
+${extraStates}
+`);
+}
+
+describe('pi-experiment-6q0y.39 fan-out startup lint', () => {
+  it('rejects unknown branch targetState', () => {
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 2
+      branches:
+        - branchId: b1
+          targetState: UnknownState
+          routeEvents: [ADVANCE]
+      join:
+        target: done
+        mode: all
+        onFailure: collectErrors
+        routeEventPrecedence: []`);
+    writeTempYaml(yaml);
+    expect(() => new ConfigLoader().load(tempPath)).toThrow(/unknown/i);
+  });
+
+  it('rejects duplicate branchId within a fanout', () => {
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 2
+      branches:
+        - branchId: b1
+          targetState: BranchState
+          routeEvents: [ADVANCE]
+        - branchId: b1
+          targetState: BranchState
+          routeEvents: [ADVANCE]
+      join:
+        target: done
+        mode: all
+        onFailure: collectErrors
+        routeEventPrecedence: []`);
+    writeTempYaml(yaml);
+    expect(() => new ConfigLoader().load(tempPath)).toThrow(/duplicate/i);
+  });
+
+  it('rejects missing join.target', () => {
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 2
+      branches:
+        - branchId: b1
+          targetState: BranchState
+          routeEvents: [ADVANCE]
+      join:
+        target: ""
+        mode: all
+        onFailure: collectErrors
+        routeEventPrecedence: []`);
+    writeTempYaml(yaml);
+    // AJV schema enforces minLength:1 on join.target before semantic lint runs
+    expect(() => new ConfigLoader().load(tempPath)).toThrow(/missing or empty|fewer than 1 characters|minLength/i);
+  });
+
+  it('rejects unknown join.target', () => {
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 2
+      branches:
+        - branchId: b1
+          targetState: BranchState
+          routeEvents: [ADVANCE]
+      join:
+        target: UnknownTarget
+        mode: all
+        onFailure: collectErrors
+        routeEventPrecedence: []`);
+    writeTempYaml(yaml);
+    expect(() => new ConfigLoader().load(tempPath)).toThrow(/not a defined state/i);
+  });
+
+  it('rejects maxParallelism < 1', () => {
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 0
+      branches:
+        - branchId: b1
+          targetState: BranchState
+          routeEvents: [ADVANCE]
+      join:
+        target: done
+        mode: all
+        onFailure: collectErrors
+        routeEventPrecedence: []`);
+    writeTempYaml(yaml);
+    expect(() => new ConfigLoader().load(tempPath)).toThrow(/maxParallelism/i);
+  });
+
+  it('rejects undeclared branch route event', () => {
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 2
+      branches:
+        - branchId: b1
+          targetState: BranchState
+          routeEvents: [UNDECLARED_EVENT]
+      join:
+        target: done
+        mode: all
+        onFailure: collectErrors
+        routeEventPrecedence: []`);
+    writeTempYaml(yaml);
+    expect(() => new ConfigLoader().load(tempPath)).toThrow(/not in the declared statechart event vocabulary/i);
+  });
+
+  it('rejects missing routeEventPrecedence when >1 distinct route events exist', () => {
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 2
+      branches:
+        - branchId: b1
+          targetState: BranchState
+          routeEvents: [ADVANCE]
+        - branchId: b2
+          targetState: BranchState
+          routeEvents: [REWORK]
+      join:
+        target: done
+        mode: all
+        onFailure: collectErrors
+        routeEventPrecedence: []`);
+    writeTempYaml(yaml);
+    expect(() => new ConfigLoader().load(tempPath)).toThrow(/routeEventPrecedence/i);
+  });
+
+  it('accepts >1 distinct route events when routeEventPrecedence is provided', () => {
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 2
+      branches:
+        - branchId: b1
+          targetState: BranchState
+          routeEvents: [ADVANCE]
+        - branchId: b2
+          targetState: BranchState
+          routeEvents: [REWORK]
+      join:
+        target: done
+        mode: all
+        onFailure: collectErrors
+        routeEventPrecedence: [ADVANCE, REWORK]`);
+    writeTempYaml(yaml);
+    expect(() => new ConfigLoader().load(tempPath)).not.toThrow();
+  });
+
+  it('rejects invalid join.mode (any is schema-gated)', () => {
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 2
+      branches:
+        - branchId: b1
+          targetState: BranchState
+          routeEvents: [ADVANCE]
+      join:
+        target: done
+        mode: any
+        onFailure: collectErrors
+        routeEventPrecedence: []`);
+    writeTempYaml(yaml);
+    // AJV schema rejects invalid enum values before semantic lint
+    expect(() => new ConfigLoader().load(tempPath)).toThrow(/any|allowed values|mode/i);
+  });
+
+  it('rejects invalid join.mode (quorum is schema-gated)', () => {
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 2
+      branches:
+        - branchId: b1
+          targetState: BranchState
+          routeEvents: [ADVANCE]
+      join:
+        target: done
+        mode: quorum
+        onFailure: collectErrors
+        routeEventPrecedence: []`);
+    writeTempYaml(yaml);
+    // AJV schema rejects invalid enum values before semantic lint
+    expect(() => new ConfigLoader().load(tempPath)).toThrow(/quorum|allowed values|mode/i);
+  });
+
+  it('rejects invalid join.onFailure (non-collectErrors)', () => {
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 2
+      branches:
+        - branchId: b1
+          targetState: BranchState
+          routeEvents: [ADVANCE]
+      join:
+        target: done
+        mode: all
+        onFailure: failFast
+        routeEventPrecedence: []`);
+    writeTempYaml(yaml);
+    // AJV schema rejects invalid enum values before semantic lint
+    expect(() => new ConfigLoader().load(tempPath)).toThrow(/failFast|allowed values|onFailure/i);
+  });
+
+  it('rejects fan-out declared on terminal state', () => {
+    // We declare done as a state and also as a terminal state — then add fanout
+    const yaml = `
+settings:
+  maxConcurrentSlots: 2
+  handoverTemplate: "test"
+  defaultModel: "m1"
+  startState: Alpha
+  worktreePolicy:
+    default: always
+statechart:
+  terminalStates: [done]
+  advanceOutcomes: [ADVANCE]
+  failedOutcomes: [REWORK]
+  blockedOutcomes: [HALT]
+scheduler:
+  weights: { waitTime: 1, executionTime: 1, progress: 1, penalty: 1 }
+states:
+  Alpha:
+    identity: { role: "R", expertise: "E", constraints: [] }
+    baseInstructions: "i"
+    requiredTools: [dummy_tool]
+    actions:
+      - id: a1
+        type: prompt
+    transitions: { ADVANCE: "done", REWORK: "Alpha", HALT: "done" }
+  done:
+    identity: { role: "R", expertise: "E", constraints: [] }
+    baseInstructions: "i"
+    actions:
+      - id: a1
+        type: prompt
+    transitions: {}
+    fanout:
+      fanoutId: fo1
+      maxParallelism: 1
+      branches:
+        - branchId: b1
+          targetState: Alpha
+          routeEvents: [ADVANCE]
+      join:
+        target: done
+        mode: all
+        onFailure: collectErrors
+        routeEventPrecedence: []
+`;
+    writeTempYaml(yaml);
+    expect(() => new ConfigLoader().load(tempPath)).toThrow(/terminal state/i);
+  });
+
+  it('rejects recursive fan-out (branch targetState fans out with same fanoutId)', () => {
+    // Alpha fans out with fanoutId=fo1, and its branch target (Alpha itself) also has fanoutId=fo1
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 2
+      branches:
+        - branchId: b1
+          targetState: Alpha
+          routeEvents: [ADVANCE]
+      join:
+        target: done
+        mode: all
+        onFailure: collectErrors
+        routeEventPrecedence: []`);
+    // Alpha is the target of its own fan-out branch — targetState Alpha has fanoutId fo1
+    writeTempYaml(yaml);
+    // This IS recursive since Alpha fans out with fo1 and branch targets Alpha which also has fo1
+    expect(() => new ConfigLoader().load(tempPath)).toThrow(/[Rr]ecursive/i);
+  });
+
+  it('accepts a valid fan-out config with single branch route event', () => {
+    // Use a separate BranchState (not Alpha) so there's no recursive reference.
+    // BranchState is already included in fanoutBaseYaml's default extra states.
+    const yaml = fanoutBaseYaml(`    fanout:
+      fanoutId: fo1
+      maxParallelism: 2
+      branches:
+        - branchId: b1
+          targetState: BranchState
+          routeEvents: [ADVANCE]
+        - branchId: b2
+          targetState: BranchState
+          routeEvents: [ADVANCE]
+      join:
+        target: done
+        mode: all
+        onFailure: collectErrors
+        routeEventPrecedence: []`);
+    writeTempYaml(yaml);
+    expect(() => new ConfigLoader().load(tempPath)).not.toThrow();
+  });
+});
+
