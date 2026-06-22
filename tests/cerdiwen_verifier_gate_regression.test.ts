@@ -1570,3 +1570,107 @@ describe('ProgressProjection over cerdiwen verifiers (pi-experiment-6iae)', () =
     expect(projection.stateEligibility.hasInitialized).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// SUITE 11 (pi-experiment-1elr.3): required-tool-contract lint — cerdiwen
+// end-to-end admission proof
+//
+// Proves that the new validateRequiredToolContract does NOT throw on the
+// REAL cerdiwen harness.yaml + real catalog + registered cerdiwen verify()
+// callbacks. All cerdiwen requiredTools must be callable, canonical-evidence-
+// backed, and verifier-registered under the new contract.
+// ---------------------------------------------------------------------------
+
+import {
+  validateRequiredToolContract,
+} from '../src/core/RequiredToolContractLint.js';
+import {
+  buildToolSurfaceCatalog,
+} from '../src/core/ToolSurfaceCatalog.js';
+import {
+  ConfigLoader,
+} from '../src/core/ConfigLoader.js';
+import { parse as parseYamlForAdmission } from 'yaml';
+
+describe('pi-experiment-1elr.3 cerdiwen admission: validateRequiredToolContract does NOT throw on real cerdiwen config', () => {
+  it('real cerdiwen harness.yaml + real catalog + registered verifiers => validateRequiredToolContract passes', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) {
+      // Skip if cerdiwen is not present
+      return;
+    }
+
+    // 1. Load the real cerdiwen harness.yaml via ConfigLoader
+    const loader = new ConfigLoader(undefined, CERDIWEN_ROOT);
+    loader.setConfigPath(CERDIWEN_HARNESS_YAML);
+    const cerdiwenConfig = loader.load();
+
+    // 2. Build the real ToolSurfaceCatalog from cerdiwen's config.
+    // cerdiwen has no settings.pi.tools or settings.pi.observedTools, so
+    // we pass empty arrays for piToolNames and observedPiTools.
+    const piToolNames: string[] = [];
+    const observedPiTools: string[] = [];
+    const catalog = buildToolSurfaceCatalog(cerdiwenConfig, piToolNames, observedPiTools);
+
+    // 3. Register the real cerdiwen verify() callbacks into a local registry.
+    // We build a registry from the registered names by loading the real verifiers.
+    const {
+      requirementsSchemaVerify,
+      planContractVerify,
+      runQualityChecksVerify,
+      sonarqubeVerify,
+    } = await loadCerdiwenVerifiers();
+
+    // Build a fake registry that has the four semantic-gate tool names.
+    // The verifiers are loaded above; we confirm they are defined and register
+    // them into the global registry for the duration of this test.
+    // (afterEach cleanup neutralizes them back to NOT_APPLICABLE.)
+    registerVerify('requirements_schema', requirementsSchemaVerify);
+    registerVerify('plan_contract', planContractVerify);
+    registerVerify('run_quality_checks', runQualityChecksVerify);
+    registerVerify('sonarqube', sonarqubeVerify);
+
+    // Build a registry view from the globally registered names we just set.
+    // The global `verifier` registry is the singleton used by the harness.
+    const cerdiwenRegistry = { has: (name: string) => verifier.has(name) };
+
+    // 4. Call validateRequiredToolContract and assert it does NOT throw.
+    // If any cerdiwen requiredTool is not callable, not evidence-backed, or
+    // missing a verifier callback, this throws with the violation details.
+    expect(() => {
+      validateRequiredToolContract(cerdiwenConfig, catalog, cerdiwenRegistry);
+    }).not.toThrow();
+  });
+
+  it('verify the four expectsVerify tools are all callable + EVIDENCE_HANDLE-backed in the catalog', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const loader = new ConfigLoader(undefined, CERDIWEN_ROOT);
+    loader.setConfigPath(CERDIWEN_HARNESS_YAML);
+    const cerdiwenConfig = loader.load();
+    const catalog = buildToolSurfaceCatalog(cerdiwenConfig, [], []);
+
+    const SEMANTIC_GATES = ['requirements_schema', 'plan_contract', 'run_quality_checks', 'sonarqube'];
+    for (const toolName of SEMANTIC_GATES) {
+      const entry = catalog.get(toolName);
+      expect(
+        entry,
+        `Expected cerdiwen semantic gate tool "${toolName}" to be present in catalog`,
+      ).toBeDefined();
+      expect(
+        entry!.admissibleForRequiredTools,
+        `Expected "${toolName}" to be admissible for requiredTools`,
+      ).toBe(true);
+      expect(
+        entry!.callable,
+        `Expected "${toolName}" to be callable`,
+      ).toBe(true);
+      // All four semantic gates are PROJECT_TOOL (tsProjectTool → command expansion)
+      // and must carry EVIDENCE_HANDLE resultSchemaId.
+      const { ToolSchemaId } = await import('../src/core/SchemaRegistry.js');
+      expect(
+        entry!.resultSchemaId,
+        `Expected "${toolName}" to have resultSchemaId EVIDENCE_HANDLE`,
+      ).toBe(ToolSchemaId.EVIDENCE_HANDLE);
+    }
+  });
+});

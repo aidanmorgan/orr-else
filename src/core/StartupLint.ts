@@ -124,6 +124,13 @@ export interface StartupLintCheckFunctions {
    * in requiredTools; hidden/denylist tools have empty prompt surface.
    */
   checkMcpExposurePolicy: VoidCheck;
+  /**
+   * 1elr.3: verify the full required-tool callability + evidence-contract invariants
+   * over the fully-registered ToolSurfaceCatalog. Fails closed when any requiredTools
+   * name is non-callable, non-admissible, missing a verifier callback, violates the
+   * evidence-handle contract, has duplicate/shadow names, or uses unknown condition tokens.
+   */
+  checkRequiredToolContract: VoidCheck;
 }
 
 // ---------------------------------------------------------------------------
@@ -370,6 +377,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
   const { assertExecutionBoundaryConforming } = await import('./PiExecutionBoundaryInventory.js');
   const { assertProjectAssetReadinessConforming } = await import('./ProjectAssetReadinessInventory.js');
   const { assertMcpExposureValid: assertMcpExposureValidFn } = await import('./McpExposurePolicy.js');
+  const { validateRequiredToolContract } = await import('./RequiredToolContractLint.js');
 
   const resolvedChecks: StartupLintCheckFunctions = {
     checkCatalogValid: checks?.checkCatalogValid ?? (() => {
@@ -479,6 +487,10 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
         backendManifest: backendManifests ?? [],
       });
     }),
+    checkRequiredToolContract: checks?.checkRequiredToolContract ?? (() => {
+      if (!catalog) return;
+      validateRequiredToolContract(startupConfig, catalog, verifierRegistry);
+    }),
   };
 
   // ── Run checks — collect all blockers ──────────────────────────────────────
@@ -495,6 +507,8 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     { ruleCode: 'EXECUTION_BOUNDARY_CONFORMING', source: 'assertExecutionBoundaryConforming', fn: resolvedChecks.checkExecutionBoundaryConforming },
     // zog2.14: MCP exposure policy lint (fail-closed)
     { ruleCode: 'MCP_EXPOSURE_POLICY', source: 'assertMcpExposureValid', fn: resolvedChecks.checkMcpExposurePolicy },
+    // 1elr.3: required-tool callability + evidence-contract lint (fail-closed)
+    { ruleCode: 'REQUIRED_TOOL_CONTRACT', source: 'validateRequiredToolContract', fn: resolvedChecks.checkRequiredToolContract },
   ];
 
   for (const { ruleCode, source, fn } of syncChecks) {
@@ -545,7 +559,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
   if (ok) {
     await eventStore.record(DomainEventName.HARNESS_STARTUP_LINT_SUCCEEDED, {
       reportPath,
-      checkCount: syncChecks.length + 3, // +1 for probe admission, +1 for project asset readiness, +1 for backend readiness admission (zog2.14: MCP_EXPOSURE_POLICY in syncChecks)
+      checkCount: syncChecks.length + 3, // +1 for probe admission, +1 for project asset readiness, +1 for backend readiness admission (1elr.3: REQUIRED_TOOL_CONTRACT in syncChecks)
       // pi-experiment-1elr.6: carry the admission fingerprint on the lint-succeeded
       // event so consumers can reference the same value as HARNESS_STARTED and
       // STATE_RUN_INITIALIZED carry.

@@ -1064,7 +1064,17 @@ export enum BuiltInToolName {
   /** pi-experiment-6q0y.25: bounded, progressive-disclosure tmux transcript query. */
   QUERY_TMUX_TRANSCRIPTS = 'query_tmux_transcripts',
   /** pi-experiment-6q0y.26: bounded, progressive-disclosure OTEL span query. */
-  QUERY_OTEL_SPANS = 'query_otel_spans'
+  QUERY_OTEL_SPANS = 'query_otel_spans',
+  /**
+   * pi-experiment-0yt5.21: harness-OWNED common tool for git log/status/diff/show.
+   * Self-registers its verify() callback via src/tools/index.ts.
+   */
+  GIT_HISTORY = 'git_history',
+  /**
+   * pi-experiment-0yt5.22: harness-OWNED common tool for artifact-presence/schema validation.
+   * Self-registers its verify() callback via src/tools/index.ts.
+   */
+  ARTIFACT_VALIDATOR = 'artifact_validator',
 }
 
 // ---------------------------------------------------------------------------

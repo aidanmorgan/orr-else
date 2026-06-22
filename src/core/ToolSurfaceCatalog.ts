@@ -811,6 +811,10 @@ export function buildToolSurfaceCatalog(
     { name: BuiltInToolName.QUERY_HARNESS_LOGS, mutating: false },
     { name: BuiltInToolName.QUERY_TMUX_TRANSCRIPTS, mutating: false },
     { name: BuiltInToolName.QUERY_OTEL_SPANS, mutating: false },
+    // pi-experiment-0yt5.21/0yt5.22: harness-OWNED common tools (self-register verify()).
+    // These are admissible in requiredTools because they are pi.registerTool() callable surfaces.
+    { name: BuiltInToolName.GIT_HISTORY, mutating: false },
+    { name: BuiltInToolName.ARTIFACT_VALIDATOR, mutating: false },
   ];
 
   for (const { name, mutating } of builtInTools) {
