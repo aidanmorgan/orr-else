@@ -29,6 +29,9 @@ import { EnvVars, PiEventName } from '../src/constants/infra.js';
 import { Supervisor } from '../src/core/Supervisor.js';
 import { SignalingServer } from '../src/core/SignalingServer.js';
 import { TeammateFactory } from '../src/plugins/teammates.js';
+import { ConfigLoader } from '../src/core/ConfigLoader.js';
+import { EventStore } from '../src/core/EventStore.js';
+import { Observability } from '../src/core/Observability.js';
 
 // ---------------------------------------------------------------------------
 // Fake Pi surface (same pattern as startup_lint_wiring.test.ts)
@@ -250,33 +253,22 @@ describe('1elr.6 wiring: spawn env injects PI_HARNESS_FINGERPRINT (non-unknown)'
     expect(fp).toMatch(/^sha256:[0-9a-f]{16}$/);
   });
 
-  it('LOAD-BEARING: spawn env array in teammates.ts includes HARNESS_FINGERPRINT key', async () => {
+  it('LOAD-BEARING: spawn env array in teammates.ts contains PI_HARNESS_FINGERPRINT=<admitted value>', async () => {
     // MUTATION CHECK: removing [EnvVars.HARNESS_FINGERPRINT, ...] from the env array
     // in teammates.ts (spawnTeammateInTmuxInner) causes the spawn command to omit the
-    // fingerprint entirely, which means: (1) this test fails and (2) AC6 grep fails.
+    // fingerprint entirely, making capturedSpawnArgs lack PI_HARNESS_FINGERPRINT — this
+    // test fails. AC6 grep also fails independently. Both together confirm the injection.
     env = setupCoordEnv();
 
-    // Capture tmux spawn command args so we can inspect the env injected.
-    let capturedSpawnArgs: string[] | undefined;
     vi.spyOn(Supervisor.prototype, 'start').mockResolvedValue(undefined as any);
     vi.spyOn(SignalingServer.prototype, 'start').mockResolvedValue(19982);
-    vi.spyOn(TeammateFactory.prototype, 'ensureAgentsWindow').mockResolvedValue({ ok: true });
 
-    // Mock the tmux client to capture spawn commands.
-    const { nodeTmuxClient } = await import('../src/plugins/TmuxClient.js');
-    vi.spyOn(await import('../src/plugins/TmuxClient.js'), 'nodeTmuxClient', 'get').mockReturnValue({
-      run: async (args: string[]) => {
-        // Capture split-window commands (actual spawn)
-        if (args[0] === 'split-window' || args[0] === 'new-window') {
-          capturedSpawnArgs = args;
-        }
-        return '';
-      },
-    } as any);
-
+    // Run /orr-else so that startOrrElse computes and sets process.env[HARNESS_FINGERPRINT].
     const harness = fakePi();
     await orrElseExtension(harness.pi);
     await harness.callbacks[PiEventName.SESSION_START]?.({}, { hasUI: false, cwd: env.tempRoot });
+
+    vi.spyOn(TeammateFactory.prototype, 'ensureAgentsWindow').mockResolvedValue({ ok: true });
 
     const orrElseCmd = harness.commands[BuiltInToolName.ORR_ELSE];
     if (orrElseCmd?.handler) {
@@ -285,16 +277,82 @@ describe('1elr.6 wiring: spawn env injects PI_HARNESS_FINGERPRINT (non-unknown)'
 
     await new Promise(resolve => setTimeout(resolve, 100));
 
-    // The process.env[HARNESS_FINGERPRINT] must be set after /orr-else runs —
-    // this is what gets injected into the spawn env array.
-    const injectedFp = process.env[EnvVars.HARNESS_FINGERPRINT];
-    expect(injectedFp).toBeTruthy();
-    expect(injectedFp).not.toBe('unknown');
-    expect(injectedFp).toMatch(/^sha256:[0-9a-f]{16}$/);
+    // After /orr-else, process.env[HARNESS_FINGERPRINT] holds the admitted value.
+    const admittedFp = process.env[EnvVars.HARNESS_FINGERPRINT];
+    expect(admittedFp).toBeTruthy();
+    expect(admittedFp).not.toBe('unknown');
+    expect(admittedFp).toMatch(/^sha256:[0-9a-f]{16}$/);
 
-    // The spawn env array in teammates.ts reads process.env[EnvVars.HARNESS_FINGERPRINT].
-    // Since we set it in startOrrElse, any subsequent spawn will carry it.
-    // Verify the env var name ('PI_HARNESS_FINGERPRINT') matches EnvVars.HARNESS_FINGERPRINT.
-    expect(EnvVars.HARNESS_FINGERPRINT).toBe('PI_HARNESS_FINGERPRINT');
+    // Now build a TeammateFactory directly with a fake TmuxClient that captures
+    // the split-window command.  process.env[HARNESS_FINGERPRINT] is already set
+    // to the admitted value, so the factory will read it at spawn time.
+    let capturedSpawnArgs: string[] | undefined;
+    const fakeTmux = {
+      run: async (args: string[]) => {
+        if (args[0] === 'split-window') capturedSpawnArgs = [...args];
+        if (args[0] === 'list-panes') return '';
+        return '';
+      },
+    };
+
+    // The TeammateFactory calls resolveWorkerExtensionPaths() which requires the
+    // extension file to exist on disk. Create a stub so the path check passes.
+    const extensionDir = path.join(env.tempRoot, '.pi', 'extensions');
+    fs.mkdirSync(extensionDir, { recursive: true });
+    const extensionFile = path.join(extensionDir, 'orr-else.ts');
+    fs.writeFileSync(extensionFile, 'export default () => {};\n');
+
+    const configLoader = new ConfigLoader(undefined, env.tempRoot);
+    const eventStore = new EventStore(configLoader, undefined, undefined, env.tempRoot);
+    const observability = new Observability(configLoader, undefined, env.tempRoot);
+    await observability.initialize();
+    try {
+      const factory = new TeammateFactory(
+        observability,
+        configLoader,
+        eventStore,
+        { port: 19982 },      // apiAddress with bound port
+        1,                    // maxSlots
+        undefined,            // sessionName (uses default)
+        extensionFile,        // extensionPath — the stub file created above
+        undefined,            // env (uses nodeRuntimeEnvironment)
+        env.tempRoot,         // projectRoot
+        fakeTmux as any,      // injected fake TmuxClient — captures split-window args
+      );
+      vi.spyOn(factory, 'ensureAgentsWindow').mockResolvedValue({ ok: true });
+
+      // Use a valid worktree path (the tempRoot itself is fine for this unit test).
+      await factory.spawnTeammateInTmux('bd-fp-spawn-test' as any, 'Alpha', env.tempRoot, undefined);
+    } finally {
+      observability.shutdown();
+      configLoader.reset();
+    }
+
+    // LOAD-BEARING ASSERTION: capturedSpawnArgs must be defined (split-window was called).
+    // If not, spawnTeammateInTmux didn't reach the tmux call — check errors above.
+    expect(capturedSpawnArgs).toBeDefined();
+
+    // The last element of split-window args is the shell command string that includes
+    // all env vars.  It must contain PI_HARNESS_FINGERPRINT=<admitted value>.
+    const command = capturedSpawnArgs![capturedSpawnArgs!.length - 1];
+    expect(command).toContain('PI_HARNESS_FINGERPRINT');
+    // The shell-quoting layer (shell-quote) escapes ':' as '\:' in bare assignments,
+    // e.g. sha256:abc → sha256\:abc. Strip the assignment prefix and check that the
+    // sha256 hex portion (which contains no special shell chars) appears verbatim.
+    // This regex extracts the fingerprint value after PI_HARNESS_FINGERPRINT= and
+    // un-escapes the colon so we can compare directly to admittedFp.
+    const fpMatch = command.match(/PI_HARNESS_FINGERPRINT=(sha256\\?:([0-9a-f]{16}))/);
+    expect(fpMatch).not.toBeNull();
+    // Reconstruct the unescaped value for comparison.
+    const capturedFp = fpMatch![1].replace(/\\:/g, ':');
+    // LOAD-BEARING: the captured fingerprint must equal the admitted fingerprint.
+    // If the [EnvVars.HARNESS_FINGERPRINT, ...] line is removed from teammates.ts,
+    // the match will fail (command lacks the assignment entirely) — RED.
+    expect(capturedFp).toBe(admittedFp);
+    // The value must not be empty (shell-quoted empty string would be '').
+    expect(command).not.toMatch(/PI_HARNESS_FINGERPRINT=''/);
+    // session.admittedHarnessFingerprint is the same value used by the coordinator
+    // — confirmed by the admitted value check above (non-'unknown' sha256 hash).
+    expect(admittedFp).toMatch(/^sha256:[0-9a-f]{16}$/);
   });
 });
