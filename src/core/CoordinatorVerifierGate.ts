@@ -314,7 +314,7 @@ export async function evaluateCoordinatorGate(
   // NO-OP: a transition with no required tools is unguarded — behave EXACTLY as
   // before (no gate, no event recorded).
   if (evaluatedTools.length === 0) {
-    return { ran: false, pass: true, failures: [], rejectMessage: '', perTool: [], evaluatedTools: [] };
+    return { ran: false, pass: true, failures: [], rejectMessage: '', perTool: [], evaluatedTools: [], validatedHandles: new Map() };
   }
 
   const [artifacts, writeSet] = await Promise.all([

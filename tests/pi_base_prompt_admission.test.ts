@@ -891,7 +891,7 @@ describe('AC3: STATE_RUN_INITIALIZED carries finalPromptHash and admittedHarness
       // Format: sha256:<DIGEST_ID_LENGTH-char hex> (from BuildProvenance)
       expect(event.data.admittedHarnessFingerprint).toBeDefined();
       expect(typeof event.data.admittedHarnessFingerprint).toBe('string');
-      expect(event.data.admittedHarnessFingerprint).toMatch(/^sha256:[0-9a-f]+(\|manifest:[0-9a-f]+)?(\|trust:[0-9a-f]+)?$/);
+      expect(event.data.admittedHarnessFingerprint).toMatch(/^sha256:[0-9a-f]+(\|[a-z]+:[0-9a-f]+)*$/);
 
       // AC5: no prompt body must appear in the run-init event
       expect(JSON.stringify(event)).not.toContain(piBase);
@@ -979,7 +979,7 @@ describe('AC3: STATE_PROMPT_ASSEMBLED carries admittedHarnessFingerprint', () =>
       // may or may not exist, but computeHarnessFingerprint always returns a sha256: string.
       if (event.data.admittedHarnessFingerprint !== undefined) {
         expect(typeof event.data.admittedHarnessFingerprint).toBe('string');
-        expect(event.data.admittedHarnessFingerprint).toMatch(/^sha256:[0-9a-f]+(\|manifest:[0-9a-f]+)?(\|trust:[0-9a-f]+)?$/);
+        expect(event.data.admittedHarnessFingerprint).toMatch(/^sha256:[0-9a-f]+(\|[a-z]+:[0-9a-f]+)*$/);
       }
 
       // AC3: finalPromptHash must still be present

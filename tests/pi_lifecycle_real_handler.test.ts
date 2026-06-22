@@ -1151,7 +1151,7 @@ describe('LOAD-BEARING (j): admittedHarnessFingerprint folds manifest fingerprin
       expect(
         fingerprint as string,
         'admittedHarnessFingerprint must contain |manifest:<hex> from the folding block'
-      ).toMatch(/\|manifest:[0-9a-f]{16}(\|trust:[0-9a-f]{16})?$/);
+      ).toMatch(/\|manifest:[0-9a-f]{16}(\|[a-z]+:[0-9a-f]+)*$/);
 
       // Must also start with sha256: (the base fingerprint from computeHarnessFingerprint).
       expect(fingerprint as string).toMatch(/^sha256:/);

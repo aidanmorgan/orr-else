@@ -174,6 +174,37 @@ function writeArtifact(tmpDir: string, rel: string, content: string): string {
   return full;
 }
 
+/**
+ * Write a minimal .manifest.json sidecar for artifactPath so that
+ * isEvidenceBundleComplete() passes the loadValidatedManifest() check.
+ * Required by dsm2.7 bundle-integrity gate in plan_contract.ts verify().
+ */
+function writeManifestFor(artifactPath: string, tool: string): void {
+  const raw = fs.readFileSync(artifactPath);
+  const byteCount = raw.length;
+  const sha256 = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16);
+  const manifest = {
+    schemaVersion: '1.0.0',
+    artifactId: tool,
+    producingTool: tool,
+    producingAction: 'verify',
+    runId: 'run-zog2',
+    beadId: 'bd-zog2',
+    stateId: 'Implementation',
+    actionId: 'exec',
+    semanticType: tool,
+    contentSchemaId: 'test.schema',
+    contentSchemaVersion: '1.0.0',
+    path: artifactPath,
+    byteCount,
+    sha256,
+    retentionClass: 'semantic',
+    replayCritical: false,
+    verifierConsumptionPolicy: 'none',
+  };
+  fs.writeFileSync(`${artifactPath}.manifest.json`, JSON.stringify(manifest, null, 2), 'utf8');
+}
+
 // ---------------------------------------------------------------------------
 // Artifact fixtures
 // ---------------------------------------------------------------------------
@@ -429,6 +460,8 @@ describe('plan_contract semantic gate', () => {
 
     const artifactFile = writeArtifact(tmpDir, 'plan-contract.json', VALID_PLAN_CONTRACT);
     const outputFile = writeArtifact(tmpDir, 'pc/report.json', '{"ok":true}');
+    // dsm2.7: bundle-integrity gate in plan_contract.ts verify() requires a manifest sidecar.
+    writeManifestFor(outputFile, 'plan_contract');
     const handle = makeHandle('plan_contract', outputFile, tmpDir);
 
     const store = new FakeToolResultStore();
@@ -851,6 +884,8 @@ describe('all four semantic gates pass with valid evidence', () => {
 
     const rsOutputFile = writeArtifact(tmpDir, 'rs/report.json', '{"ok":true}');
     const pcOutputFile = writeArtifact(tmpDir, 'pc/report.json', '{"ok":true}');
+    // dsm2.7: plan_contract.ts verify() calls isEvidenceBundleComplete() — manifest required.
+    writeManifestFor(pcOutputFile, 'plan_contract');
 
     const rsHandle = makeHandle('requirements_schema', rsOutputFile, tmpDir);
     const pcHandle = makeHandle('plan_contract', pcOutputFile, tmpDir);
@@ -1203,6 +1238,8 @@ describe('zog2.20 cerdiwen: canonical evidence projection from real handles', ()
     const sqReportFile = writeArtifact(tmpDir, 'sq/sonarqube-quality_gate_status-ok.json', makeSonarqubeGateOutput('OK'));
     const rsOutputFile = writeArtifact(tmpDir, 'rs/report.json', '{"ok":true}');
     const pcOutputFile = writeArtifact(tmpDir, 'pc/report.json', '{"ok":true}');
+    // dsm2.7: plan_contract.ts verify() calls isEvidenceBundleComplete() — manifest required.
+    writeManifestFor(pcOutputFile, 'plan_contract');
 
     const rsHandle = makeHandle('requirements_schema', rsOutputFile, tmpDir);
     const pcHandle = makeHandle('plan_contract', pcOutputFile, tmpDir);

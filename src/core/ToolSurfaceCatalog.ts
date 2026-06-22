@@ -69,7 +69,7 @@ import type { HarnessConfig } from './ConfigLoader.js';
 import { BuiltInToolName, PluginToolName, ProjectToolType } from '../constants/domain.js';
 import { DEFAULT_OBSERVED_PI_TOOLS, NativePiToolName } from '../constants/infra.js';
 import type { ProjectToolConfig } from './domain/StateModels.js';
-import { PiLifecycleState } from './PiLifecycleStateMachine.js';
+import type { PiLifecycleState } from './PiLifecycleStateMachine.js';
 import { ToolSchemaId } from './SchemaRegistry.js';
 import { TOKEN_ESTIMATE_DIVISOR } from './BootstrapDigest.js';
 import { normalizeExtensionToolSemantics, ExtensionToolSemantics } from './vocabulary.js';

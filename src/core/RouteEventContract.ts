@@ -453,12 +453,16 @@ export async function applyV2RouteEvent(
  *                            been applied in the current projection.
  * STALE_CONFIG_FINGERPRINT — configFingerprint does not match the expected
  *                            fingerprint for this projection run.
+ * INCOMPLETE_BUNDLE        — the evidence bundle referenced by this event failed
+ *                            isEvidenceBundleComplete() (dsm2.7: hash/byte/schema
+ *                            mismatch, stale fingerprint, or boundary mismatch).
  */
 export type QuarantineReason =
   | 'UNDECLARED_EVENT'
   | 'SCHEMA_INVALID'
   | 'DUPLICATE_IDEMPOTENCY'
-  | 'STALE_CONFIG_FINGERPRINT';
+  | 'STALE_CONFIG_FINGERPRINT'
+  | 'INCOMPLETE_BUNDLE';
 
 /**
  * Payload for a V2_ROUTE_EVENT_QUARANTINED diagnostic event.
@@ -702,6 +706,27 @@ export interface V2ReplayProjectionOptions {
    * When absent, no terminal detection is performed.
    */
   readonly isTerminalState?: (stateId: string) => boolean;
+  /**
+   * Optional: evidence-bundle completeness predicate for replay events (dsm2.7).
+   * When provided, called for each ROUTE_EVENT_EMITTED event with the event data.
+   * Return false to quarantine the event with reason INCOMPLETE_BUNDLE (the
+   * referenced evidence bundle is hash-mismatched, stale, or boundary-mismatched).
+   * Return true (or null — "no bundle for this event") to allow the event through.
+   * When absent (default), no bundle check is performed (existing behaviour).
+   *
+   * Callers typically call isEvidenceBundleComplete() inside this predicate and
+   * return its result. The predicate is injected here to avoid a circular import
+   * (RouteEventContract ← SchemaRegistry ← EvidenceBundleCommit → SchemaRegistry).
+   *
+   * PRODUCTION WIRING DEFERRAL (dsm2.7 finding 2): replayProjectV2Transitions has
+   * no production caller in the harness yet. The replay path is currently exercised
+   * only in tests (v2_replay_quarantine.test.ts, dsm2_7_replay_bundle_wiring.test.ts).
+   * Wiring isBundleComplete into a production replay caller is deferred to the bead
+   * that introduces the harness replay/audit surface (post-dsm2.7 scope).
+   */
+  readonly isBundleComplete?: (
+    eventData: Record<string, unknown>
+  ) => boolean | null;
 }
 
 /**
@@ -838,6 +863,19 @@ export function replayProjectV2Transitions(
     if (seenRouteEventIds.has(routeEventId)) {
       quarantine('DUPLICATE_IDEMPOTENCY');
       continue;
+    }
+
+    // QUARANTINE GATE 5: evidence-bundle completeness (dsm2.7).
+    // When isBundleComplete is provided, call it for each ROUTE_EVENT_EMITTED event.
+    // A false return (incomplete/hash-mismatched/stale/boundary-mismatched bundle)
+    // quarantines the event with reason INCOMPLETE_BUNDLE.
+    // A true or null return (no bundle for this event) allows the event through.
+    if (options.isBundleComplete !== undefined) {
+      const bundleCheck = options.isBundleComplete(d);
+      if (bundleCheck === false) {
+        quarantine('INCOMPLETE_BUNDLE');
+        continue;
+      }
     }
 
     // Valid event — apply the transition.

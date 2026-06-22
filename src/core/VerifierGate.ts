@@ -218,6 +218,13 @@ export interface VerifierGateResult {
   rejectMessage: string;
   /** Per-tool diagnostics (verdict/reasons/timing) for the VERIFY_EVALUATED event. */
   perTool: VerifierGatePerTool[];
+  /**
+   * Validated ToolEvidenceHandle instances keyed by tool name (dsm2.7).
+   * Only tools whose handle passed structural + provenance + integrity validation
+   * appear here. Callers use this to construct EvidenceBundle for bundle-gate wiring
+   * (emitActionRouteEvent evidenceBundle option).
+   */
+  readonly validatedHandles: ReadonlyMap<string, ToolEvidenceHandle>;
 }
 
 /** The PATHS-ONLY inputs the caller already knows for this transition. */
@@ -714,6 +721,9 @@ export async function runVerifierGate(
   const registry = options.registry ?? defaultVerifier;
   const failures: VerifierGateFailure[] = [];
   const perTool: VerifierGatePerTool[] = [];
+  // Validated handles for bundle-gate wiring (dsm2.7): populated for each tool
+  // whose handle passes structural + provenance + integrity validation.
+  const validatedHandles = new Map<string, ToolEvidenceHandle>();
 
   // De-duplicate tool names while preserving first-seen order.
   const tools = [...new Set(requiredTools.filter(Boolean))];
@@ -844,6 +854,10 @@ export async function runVerifierGate(
       continue;
     }
 
+    // Handle passed structural + provenance + integrity validation — record for
+    // bundle-gate wiring (dsm2.7: used by callers to construct EvidenceBundle).
+    validatedHandles.set(tool, handle);
+
     // (5) Proceed to verify() lookup. For PRESENCE_ONLY tools (no verify()), the
     //     gate enforces artifact presence. For tools WITH verify(), the verify()
     //     callback is responsible for artifact checks.
@@ -912,6 +926,7 @@ export async function runVerifierGate(
     pass: failures.length === 0,
     failures,
     rejectMessage: renderRejectMessage(failures),
-    perTool
+    perTool,
+    validatedHandles,
   };
 }

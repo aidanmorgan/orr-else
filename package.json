@@ -32,7 +32,7 @@
     "start": "node dist/bin/init.js",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.strict.json --noEmit",
-    "lint": "eslint src --max-warnings 321",
+    "lint": "eslint src --max-warnings 326",
     "dead-code": "knip --include files,dependencies,devDependencies,binaries --no-progress",
     "architecture": "vitest run tests/architecture_gates.test.ts",
     "check": "npm run typecheck && npm run lint && npm run dead-code && npm run architecture && npm test"

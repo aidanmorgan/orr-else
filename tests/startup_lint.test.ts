@@ -87,6 +87,7 @@ describe('runStartupLint — success path', () => {
           checkStartupProbeAdmission: async () => { /* pass */ },
           checkBoundaryInventoryConforming: () => { /* pass */ },
           checkProjectTrustConforming: () => { /* pass */ },
+          checkExecutionBoundaryConforming: () => { /* pass */ },
         },
       });
       const report = await runStartupLint(args);
@@ -114,6 +115,7 @@ describe('runStartupLint — success path', () => {
           checkStartupProbeAdmission: async () => {},
           checkBoundaryInventoryConforming: () => {},
           checkProjectTrustConforming: () => {},
+          checkExecutionBoundaryConforming: () => {},
         },
       });
       await runStartupLint(args);
@@ -140,6 +142,7 @@ describe('runStartupLint — success path', () => {
           checkStartupProbeAdmission: async () => {},
           checkBoundaryInventoryConforming: () => {},
           checkProjectTrustConforming: () => {},
+          checkExecutionBoundaryConforming: () => {},
         },
       });
       await runStartupLint(args);
