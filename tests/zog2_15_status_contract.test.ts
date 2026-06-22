@@ -290,8 +290,8 @@ describe('zog2.15 AC3 + AC5: UNAVAILABLE status always blocks gate', () => {
 // and missing status fields result in EVIDENCE_HANDLE_INVALID because the handle
 // validator rejects them before the gate reads runStatus.
 
-describe('zog2.15 AC4 + AC5 (yhec): events without valid canonical handles fail closed with EVIDENCE_HANDLE_INVALID', () => {
-  it('event with no evidenceHandle (outputFile-only) fails closed with EVIDENCE_HANDLE_INVALID', async () => {
+describe('zog2.15 AC4 + AC5 (yhec): events without valid canonical handles fail closed with TOOL_EVIDENCE_INVALID', () => {
+  it('event with no evidenceHandle (outputFile-only) fails closed with TOOL_EVIDENCE_INVALID', async () => {
     // pi-experiment-yhec: outputFile-only events (no evidenceHandle) are rejected.
     const store = new FakeStatusStore();
     store.setFlatNoHandle('bd-zog2-15', 'Implementing', 'code', 'unknown_tool', 'SOME_FUTURE_STATUS');
@@ -299,22 +299,22 @@ describe('zog2.15 AC4 + AC5 (yhec): events without valid canonical handles fail 
     const result = await runVerifierGate(baseCtx, ['unknown_tool'], store);
     expect(result.pass).toBe(false);
     expect(result.failures).toHaveLength(1);
-    // pi-experiment-yhec: no handle → EVIDENCE_HANDLE_INVALID (not TOOL_STATUS_UNRECOGNIZED).
-    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+    // pi-experiment-yhec: no handle → TOOL_EVIDENCE_INVALID (not TOOL_STATUS_UNRECOGNIZED).
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
     expect(result.failures[0].tool).toBe('unknown_tool');
     // Diagnostic mentions the missing handle.
     const reason = result.failures[0].reasons.join(' ');
     expect(reason).toMatch(/canonical|evidenceHandle|outputFile-only|admissible/i);
   });
 
-  it('missing (undefined) status AND no handle fails closed with EVIDENCE_HANDLE_INVALID', async () => {
+  it('missing (undefined) status AND no handle fails closed with TOOL_EVIDENCE_INVALID', async () => {
     const store = new FakeStatusStore();
     store.setFlatNoStatus('bd-zog2-15', 'Implementing', 'code', 'malformed_tool');
 
     const result = await runVerifierGate(baseCtx, ['malformed_tool'], store);
     expect(result.pass).toBe(false);
     expect(result.failures).toHaveLength(1);
-    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
     expect(result.failures[0].tool).toBe('malformed_tool');
     // Diagnostic mentions the missing canonical handle.
     const reason = result.failures[0].reasons.join(' ');
@@ -435,13 +435,13 @@ describe('zog2.15 AC4: perTool diagnostics populated for all block paths', () =>
     expect(result.rejectMessage).toContain('TOOL_UNAVAILABLE');
   });
 
-  it('rejectMessage names the tool and block kind for missing-handle (EVIDENCE_HANDLE_INVALID)', async () => {
-    // pi-experiment-yhec: events without canonical handles → EVIDENCE_HANDLE_INVALID.
+  it('rejectMessage names the tool and block kind for missing-handle (TOOL_EVIDENCE_INVALID)', async () => {
+    // pi-experiment-yhec: events without canonical handles → TOOL_EVIDENCE_INVALID.
     const store = new FakeStatusStore();
     store.setFlatNoHandle('bd-zog2-15', 'Implementing', 'code', 'mystery_tool', 'MYSTERY');
 
     const result = await runVerifierGate(baseCtx, ['mystery_tool'], store);
     expect(result.rejectMessage).toContain('mystery_tool');
-    expect(result.rejectMessage).toContain('EVIDENCE_HANDLE_INVALID');
+    expect(result.rejectMessage).toContain('TOOL_EVIDENCE_INVALID');
   });
 });

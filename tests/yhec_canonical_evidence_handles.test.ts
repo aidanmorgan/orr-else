@@ -9,18 +9,18 @@
  *
  * ACCEPTANCE CRITERIA PROVEN HERE:
  *   1. VerifierGate REJECTS events without canonical evidenceHandle (outputFile-only,
- *      command envelopes, child ToolResultBase records) → EVIDENCE_HANDLE_INVALID.
- *   2. VerifierGate REJECTS handles with malformed fields → EVIDENCE_HANDLE_INVALID.
+ *      command envelopes, child ToolResultBase records) → TOOL_EVIDENCE_INVALID.
+ *   2. VerifierGate REJECTS handles with malformed fields → TOOL_EVIDENCE_INVALID.
  *   3. VerifierGate REJECTS handles where semanticArtifactPath is outside toolOutputRoot.
  *   4. VerifierGate REJECTS handles with REJECTED runStatus → TOOL_REJECTED.
  *   5. VerifierGate REJECTS handles with UNAVAILABLE runStatus → TOOL_UNAVAILABLE.
- *   6. VerifierGate REJECTS handles with PASSED runStatus but unreadable artifact → EVIDENCE_HANDLE_INVALID.
+ *   6. VerifierGate REJECTS handles with PASSED runStatus but unreadable artifact → TOOL_EVIDENCE_INVALID.
  *   7. A verifier callback cannot PASS by reading stdout (no stdout in evidenceHandles).
  *   8. A verifier callback cannot PASS by reading outputFile basename (not exposed).
  *   9. A verifier callback cannot PASS by reading logs/OTel/tmux/model summaries (not in context).
  *  10. A valid canonical PASSED handle with readable semanticArtifactPath PASSES.
- *  11. EVIDENCE_HANDLE_INVALID fires before verify() is ever called (fail closed).
- *  12. stale fingerprint / mismatched toolName → EVIDENCE_HANDLE_INVALID.
+ *  11. TOOL_EVIDENCE_INVALID fires before verify() is ever called (fail closed).
+ *  12. stale fingerprint / mismatched toolName → TOOL_EVIDENCE_INVALID.
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
@@ -86,10 +86,10 @@ afterEach(() => {
   }
 });
 
-// ── 1. EVIDENCE_HANDLE_INVALID for events without evidenceHandle ───────────────
+// ── 1. TOOL_EVIDENCE_INVALID for events without evidenceHandle ───────────────
 
-describe('yhec AC1: events without canonical evidenceHandle are rejected (EVIDENCE_HANDLE_INVALID)', () => {
-  it('outputFile-only event (flat shape, no evidenceHandle) → EVIDENCE_HANDLE_INVALID', async () => {
+describe('yhec AC1: events without canonical evidenceHandle are rejected (TOOL_EVIDENCE_INVALID)', () => {
+  it('outputFile-only event (flat shape, no evidenceHandle) → TOOL_EVIDENCE_INVALID', async () => {
     const event = makeEvent({
       beadId: 'bd-yhec', stateId: 'Implementing', actionId: 'code',
       tool: 'my_tool', status: 'PASSED',
@@ -98,11 +98,11 @@ describe('yhec AC1: events without canonical evidenceHandle are rejected (EVIDEN
     });
     const result = await runVerifierGate(baseCtx, ['my_tool'], new SingleEventStore(event));
     expect(result.pass).toBe(false);
-    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
     expect(result.failures[0].tool).toBe('my_tool');
   });
 
-  it('command envelope (outputArchive only, no evidenceHandle) → EVIDENCE_HANDLE_INVALID', async () => {
+  it('command envelope (outputArchive only, no evidenceHandle) → TOOL_EVIDENCE_INVALID', async () => {
     const event = makeEvent({
       beadId: 'bd-yhec', stateId: 'Implementing', actionId: 'code',
       tool: 'my_tool', type: 'command', cwd: '/cwd',
@@ -111,10 +111,10 @@ describe('yhec AC1: events without canonical evidenceHandle are rejected (EVIDEN
     });
     const result = await runVerifierGate(baseCtx, ['my_tool'], new SingleEventStore(event));
     expect(result.pass).toBe(false);
-    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
   });
 
-  it('child ToolResultBase record (nested toolResult, no top-level evidenceHandle) → EVIDENCE_HANDLE_INVALID', async () => {
+  it('child ToolResultBase record (nested toolResult, no top-level evidenceHandle) → TOOL_EVIDENCE_INVALID', async () => {
     const event: DomainEvent = {
       id: 'nested', type: DomainEventName.TOOL_INVOCATION_SUCCEEDED,
       timestamp: new Date().toISOString(), sessionId: 'test',
@@ -127,14 +127,14 @@ describe('yhec AC1: events without canonical evidenceHandle are rejected (EVIDEN
     };
     const result = await runVerifierGate(baseCtx, ['my_tool'], new SingleEventStore(event));
     expect(result.pass).toBe(false);
-    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
   });
 });
 
-// ── 2. EVIDENCE_HANDLE_INVALID for malformed handles ──────────────────────────
+// ── 2. TOOL_EVIDENCE_INVALID for malformed handles ──────────────────────────
 
-describe('yhec AC2: malformed evidenceHandle is rejected (EVIDENCE_HANDLE_INVALID)', () => {
-  it('evidenceHandle missing required schemaVersion → EVIDENCE_HANDLE_INVALID', async () => {
+describe('yhec AC2: malformed evidenceHandle is rejected (TOOL_EVIDENCE_INVALID)', () => {
+  it('evidenceHandle missing required schemaVersion → TOOL_EVIDENCE_INVALID', async () => {
     const event = makeEvent({
       beadId: 'bd-yhec', stateId: 'Implementing', actionId: 'code',
       tool: 'my_tool', status: 'PASSED',
@@ -147,10 +147,10 @@ describe('yhec AC2: malformed evidenceHandle is rejected (EVIDENCE_HANDLE_INVALI
     });
     const result = await runVerifierGate(baseCtx, ['my_tool'], new SingleEventStore(event));
     expect(result.pass).toBe(false);
-    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
   });
 
-  it('evidenceHandle with wrong toolName (mismatched) → EVIDENCE_HANDLE_INVALID', async () => {
+  it('evidenceHandle with wrong toolName (mismatched) → TOOL_EVIDENCE_INVALID', async () => {
     const event = makeEvent({
       beadId: 'bd-yhec', stateId: 'Implementing', actionId: 'code',
       tool: 'my_tool', status: 'PASSED',
@@ -165,12 +165,12 @@ describe('yhec AC2: malformed evidenceHandle is rejected (EVIDENCE_HANDLE_INVALI
     registerVerify('my_tool', () => ({ verdict: VerifyVerdict.PASS, reasons: ['would pass'] }));
     const result = await runVerifierGate(baseCtx, ['my_tool'], new SingleEventStore(event));
     expect(result.pass).toBe(false);
-    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
     // Diagnostic must mention the toolName mismatch.
     expect(result.failures[0].reasons.join(' ')).toMatch(/mismatch|toolName|different_tool/i);
   });
 
-  it('evidenceHandle with model-facing rawOutput field (forbidden) → EVIDENCE_HANDLE_INVALID', async () => {
+  it('evidenceHandle with model-facing rawOutput field (forbidden) → TOOL_EVIDENCE_INVALID', async () => {
     const event = makeEvent({
       beadId: 'bd-yhec', stateId: 'Implementing', actionId: 'code',
       tool: 'my_tool', status: 'PASSED',
@@ -185,14 +185,14 @@ describe('yhec AC2: malformed evidenceHandle is rejected (EVIDENCE_HANDLE_INVALI
     registerVerify('my_tool', () => ({ verdict: VerifyVerdict.PASS, reasons: [] }));
     const result = await runVerifierGate(baseCtx, ['my_tool'], new SingleEventStore(event));
     expect(result.pass).toBe(false);
-    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
     // No verifier saw the rawOutput — it was rejected before verify() ran.
   });
 });
 
-// ── 3. EVIDENCE_HANDLE_INVALID for out-of-root semanticArtifactPath ───────────
+// ── 3. TOOL_EVIDENCE_INVALID for out-of-root semanticArtifactPath ───────────
 
-describe('yhec AC3: semanticArtifactPath outside toolOutputRoot → EVIDENCE_HANDLE_INVALID', () => {
+describe('yhec AC3: semanticArtifactPath outside toolOutputRoot → TOOL_EVIDENCE_INVALID', () => {
   it('handle with semanticArtifactPath outside toolOutputRoot is rejected', async () => {
     const event = makeEvent({
       beadId: 'bd-yhec', stateId: 'Implementing', actionId: 'code',
@@ -209,7 +209,7 @@ describe('yhec AC3: semanticArtifactPath outside toolOutputRoot → EVIDENCE_HAN
     registerVerify('my_tool', () => ({ verdict: VerifyVerdict.PASS, reasons: ['would pass'] }));
     const result = await runVerifierGate(baseCtx, ['my_tool'], new SingleEventStore(event));
     expect(result.pass).toBe(false);
-    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
     // The verifier was NEVER called (gate blocked before verify()).
   });
 });
@@ -262,10 +262,10 @@ describe('yhec AC5: UNAVAILABLE runStatus in handle → TOOL_UNAVAILABLE', () =>
   });
 });
 
-// ── 6. EVIDENCE_HANDLE_INVALID for PASSED handle with unreadable artifact ──────
+// ── 6. TOOL_EVIDENCE_INVALID for PASSED handle with unreadable artifact ──────
 
 describe('yhec AC6: PASSED handle with unreadable semanticArtifactPath → blocked for presence-only tools', () => {
-  it('PASSED handle, no registered verify(), unreadable artifact → gate blocks (cannot pass via unreadable artifact)', async () => {
+  it('PASSED handle, no registered verify(), unreadable artifact → gate blocks with TOOL_EVIDENCE_INVALID', async () => {
     // Use a unique tool name to avoid cross-test verifier contamination from afterEach.
     const UNREADABLE_TOOL = 'yhec_ac6_unreadable_tool';
     // Write a file, then delete it to simulate a non-readable artifact path.
@@ -293,11 +293,8 @@ describe('yhec AC6: PASSED handle with unreadable semanticArtifactPath → block
       };
       const result = await runVerifierGate(gateCtx, [UNREADABLE_TOOL], new SingleEventStore(event));
       expect(result.pass).toBe(false);
-      // Gate blocks because the artifact is not readable on disk.
-      expect([
-        VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID,
-        VerifierGateBlockKind.TOOL_MISSING_ARTIFACT
-      ]).toContain(result.failures[0].kind);
+      // Gate blocks because the artifact is not readable on disk (TOOL_EVIDENCE_INVALID).
+      expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -464,9 +461,9 @@ describe('yhec AC10: valid canonical PASSED handle with readable artifact passes
   });
 });
 
-// ── 11. EVIDENCE_HANDLE_INVALID fires before verify() ─────────────────────────
+// ── 11. TOOL_EVIDENCE_INVALID fires before verify() ─────────────────────────
 
-describe('yhec AC11: EVIDENCE_HANDLE_INVALID fires before verify() is called', () => {
+describe('yhec AC11: TOOL_EVIDENCE_INVALID fires before verify() is called', () => {
   it('verify() is NEVER called when the event lacks a canonical handle', async () => {
     let verifyCallCount = 0;
     const event = makeEvent({
@@ -483,16 +480,16 @@ describe('yhec AC11: EVIDENCE_HANDLE_INVALID fires before verify() is called', (
     const result = await runVerifierGate(baseCtx, ['early_block_tool'], new SingleEventStore(event));
 
     expect(result.pass).toBe(false);
-    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
     // verify() was NEVER called — the gate failed closed before consulting it.
     expect(verifyCallCount).toBe(0);
   });
 });
 
-// ── 12. Mismatched toolName → EVIDENCE_HANDLE_INVALID ─────────────────────────
+// ── 12. Mismatched toolName → TOOL_EVIDENCE_INVALID ─────────────────────────
 
-describe('yhec AC12: mismatched toolName in handle → EVIDENCE_HANDLE_INVALID', () => {
-  it('handle with toolName different from the required tool → EVIDENCE_HANDLE_INVALID', async () => {
+describe('yhec AC12: mismatched toolName in handle → TOOL_EVIDENCE_INVALID', () => {
+  it('handle with toolName different from the required tool → TOOL_EVIDENCE_INVALID', async () => {
     const event = makeEvent({
       beadId: 'bd-yhec', stateId: 'Implementing', actionId: 'code',
       tool: 'target_tool', status: 'PASSED',
@@ -509,7 +506,7 @@ describe('yhec AC12: mismatched toolName in handle → EVIDENCE_HANDLE_INVALID',
     }));
     const result = await runVerifierGate(baseCtx, ['target_tool'], new SingleEventStore(event));
     expect(result.pass).toBe(false);
-    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
     // The mismatch was caught before verify() ran.
   });
 });

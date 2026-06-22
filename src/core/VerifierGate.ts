@@ -40,6 +40,9 @@
  * inside each tool's OWN verify().
  */
 
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+
 import {
   verifier as defaultVerifier,
   VerifyVerdict,
@@ -57,6 +60,7 @@ import { asToolName, type BeadId, type StateId, type ActionId, type ToolName } f
 import {
   validateToolEvidenceHandle,
   validateToolEvidenceArtifact,
+  TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
   type ToolEvidenceHandle,
 } from './ToolEvidenceHandle.js';
 
@@ -110,7 +114,24 @@ export enum VerifierGateBlockKind {
    * The gate FAILS CLOSED on every such case — outputFile-only events are
    * never admissible evidence.
    */
-  EVIDENCE_HANDLE_INVALID = 'EVIDENCE_HANDLE_INVALID'
+  EVIDENCE_HANDLE_INVALID = 'EVIDENCE_HANDLE_INVALID',
+  /**
+   * The tool's semantic artifact or handle failed integrity validation.
+   * Covers all forms of evidence tampering, drift, or invalid provenance:
+   *   - semanticArtifactPath does not exist on disk (missing file)
+   *   - semanticArtifactPath refers to a file outside toolOutputRoot (path escape)
+   *   - on-disk sha256 does not match semanticArtifactSha256 (hash mismatch)
+   *   - on-disk byte count does not match semanticArtifactBytes (byte mismatch)
+   *   - admittedExecutionBoundary does not match the current gate context
+   *     (bead:X/state:Y/action:Z) — wrong-boundary / cross-context reuse
+   *   - admittedHarnessFingerprint does not match the current harness fingerprint
+   *     (stale fingerprint — handle was produced by a different harness version)
+   *   - handle schemaVersion does not match TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION
+   *   - rawTransportArchivePaths path is being substituted as semanticArtifactPath
+   *     (raw archive path substitution — rejected; raw transport is not semantic)
+   * The gate FAILS CLOSED on every such integrity violation.
+   */
+  TOOL_EVIDENCE_INVALID = 'TOOL_EVIDENCE_INVALID'
 }
 
 /** One failing required tool, with its verdict (when a verify() ran) + reasons. */
@@ -169,6 +190,22 @@ export interface VerifierGateContext {
    * so that canonical evidence handle validation can check project-tool owning files.
    */
   projectRoot?: string;
+  /**
+   * The current harness fingerprint (e.g. from computeHarnessFingerprint).
+   * When provided, the gate compares each handle's admittedHarnessFingerprint
+   * against this value and rejects handles with a stale or mismatched fingerprint
+   * with TOOL_EVIDENCE_INVALID. When absent, the fingerprint check is skipped.
+   */
+  currentHarnessFingerprint?: string;
+  /**
+   * When true, the gate enforces that each handle's admittedExecutionBoundary
+   * matches the current gate context (`bead:${beadId}/state:${stateId}/action:${actionId}`).
+   * Defaults to false for backward compatibility with test fixtures that do not
+   * set this field. The production coordinator sets this to true.
+   * When the currentHarnessFingerprint is provided, boundary enforcement is
+   * automatically implied (both checks come together).
+   */
+  enforceExecutionBoundary?: boolean;
 }
 
 /** Optional dependency injection for tests. */
@@ -393,6 +430,155 @@ function validateEventHandle(
   return { valid: true, handle: result.handle };
 }
 
+/**
+ * Compute SHA-256 of a file's contents. Returns 'sha256:<hex>' format.
+ * Used for integrity validation of semanticArtifactPath.
+ */
+function computeFileSha256(filePath: string): string {
+  const contents = fs.readFileSync(filePath);
+  return 'sha256:' + crypto.createHash('sha256').update(contents).digest('hex');
+}
+
+/**
+ * Validate the INTEGRITY of a canonical ToolEvidenceHandle for a given gate context.
+ *
+ * Checks performed (all fail-closed — any violation returns errors):
+ *   1. schemaVersion must match TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION.
+ *   2. admittedExecutionBoundary must match `bead:${beadId}/state:${stateId}/action:${actionId}`.
+ *   3. admittedHarnessFingerprint must match currentHarnessFingerprint (when provided).
+ *   4. semanticArtifactPath (when present) must exist on disk (file not deleted).
+ *   5. On-disk sha256 must match semanticArtifactSha256 (when both present).
+ *   6. On-disk byte count must match semanticArtifactBytes (when both present).
+ *   7. rawTransportArchivePaths must not overlap semanticArtifactPath (raw archive substitution).
+ *
+ * Diagnostics are BOUNDED: file content is never included; only path names and
+ * short hash prefixes appear. No raw artifact dumps in error messages.
+ *
+ * Returns `{ valid: true }` when all checks pass, or `{ valid: false; errors }` otherwise.
+ */
+function validateHandleIntegrity(
+  handle: ToolEvidenceHandle,
+  tool: string,
+  beadId: string,
+  stateId: string,
+  actionId: string,
+  currentHarnessFingerprint: string | undefined,
+  enforceExecutionBoundary: boolean
+): { valid: true } | { valid: false; errors: string[] } {
+  const errors: string[] = [];
+
+  // (1) Schema version check
+  if (handle.schemaVersion !== TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION) {
+    errors.push(
+      `[TOOL_EVIDENCE_INVALID] tool "${tool}" handle schemaVersion mismatch: ` +
+      `expected "${TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION}", got "${handle.schemaVersion}". ` +
+      `The handle was produced by an incompatible schema version; reject.`
+    );
+  }
+
+  // (2) Execution boundary check — when enforced, must match the current gate context exactly.
+  // Enforcement is opt-in (enforceExecutionBoundary or currentHarnessFingerprint implies it).
+  const shouldCheckBoundary = enforceExecutionBoundary || currentHarnessFingerprint !== undefined;
+  if (shouldCheckBoundary) {
+    const expectedBoundary = `bead:${beadId}/state:${stateId}/action:${actionId}`;
+    if (handle.admittedExecutionBoundary !== expectedBoundary) {
+      errors.push(
+        `[TOOL_EVIDENCE_INVALID] tool "${tool}" handle admittedExecutionBoundary mismatch: ` +
+        `expected "${expectedBoundary}", got "${handle.admittedExecutionBoundary}". ` +
+        `The handle was produced in a different execution context (cross-context reuse); reject.`
+      );
+    }
+  }
+
+  // (3) Harness fingerprint check — when the current fingerprint is known.
+  if (currentHarnessFingerprint !== undefined && handle.admittedHarnessFingerprint !== currentHarnessFingerprint) {
+    errors.push(
+      `[TOOL_EVIDENCE_INVALID] tool "${tool}" handle admittedHarnessFingerprint mismatch: ` +
+      `handle was produced by fingerprint "${handle.admittedHarnessFingerprint.slice(0, 20)}..." ` +
+      `but current harness fingerprint is "${currentHarnessFingerprint.slice(0, 20)}...". ` +
+      `Stale fingerprint — the handle was produced by a different harness version; reject.`
+    );
+  }
+
+  // (4)–(7) Artifact integrity checks (only when semanticArtifactPath is present).
+  if (handle.semanticArtifactPath) {
+    const artifactPath = handle.semanticArtifactPath;
+
+    // (7) Raw archive path substitution check: reject if semanticArtifactPath is one of
+    //     the rawTransportArchivePaths (raw archive being used as a semantic artifact).
+    if (
+      handle.rawTransportArchivePaths !== undefined &&
+      handle.rawTransportArchivePaths.includes(artifactPath)
+    ) {
+      errors.push(
+        `[TOOL_EVIDENCE_INVALID] tool "${tool}" semanticArtifactPath is a raw transport archive path. ` +
+        `rawTransportArchivePaths must not be used as the semantic artifact path (raw archive substitution rejected). ` +
+        `The semantic artifact must be a distinct schema-owned output file.`
+      );
+      // Return immediately — no point checking hash/bytes of a substituted archive.
+      return { valid: false, errors };
+    }
+
+    // (4)–(6) On-disk integrity checks: only run when the handle attests to sha256 or bytes.
+    // If neither is declared, skip these checks — the verify() callback (for tools with verify())
+    // handles artifact validation itself. The separate validateToolEvidenceArtifact call (for
+    // presence-only tools) handles readability. This avoids failing tools that legitimately
+    // omit these optional fields (they haven't declared an integrity attestation to check against).
+    const hasIntegrityAttestation = handle.semanticArtifactSha256 !== undefined || handle.semanticArtifactBytes !== undefined;
+    if (hasIntegrityAttestation) {
+      // (4) File existence check — required before sha256/bytes can be verified.
+      let fileStats: { size: number } | undefined;
+      try {
+        fileStats = fs.statSync(artifactPath);
+      } catch {
+        errors.push(
+          `[TOOL_EVIDENCE_INVALID] tool "${tool}" semanticArtifactPath does not exist on disk: ` +
+          `"${artifactPath}". The artifact was deleted or never written; reject.`
+        );
+        // Can't check hash/bytes if file doesn't exist.
+        return { valid: false, errors };
+      }
+
+      if (fileStats) {
+        // (6) Byte count check.
+        if (handle.semanticArtifactBytes !== undefined) {
+          const actualBytes = fileStats.size;
+          if (actualBytes !== handle.semanticArtifactBytes) {
+            errors.push(
+              `[TOOL_EVIDENCE_INVALID] tool "${tool}" semanticArtifactBytes mismatch: ` +
+              `handle declares ${handle.semanticArtifactBytes} bytes but on-disk file is ${actualBytes} bytes. ` +
+              `The artifact was modified after the handle was produced; reject.`
+            );
+          }
+        }
+
+        // (5) SHA-256 check.
+        if (handle.semanticArtifactSha256 !== undefined) {
+          try {
+            const actualSha256 = computeFileSha256(artifactPath);
+            if (actualSha256 !== handle.semanticArtifactSha256) {
+              errors.push(
+                `[TOOL_EVIDENCE_INVALID] tool "${tool}" semanticArtifactSha256 mismatch: ` +
+                `handle declares sha256 "...${handle.semanticArtifactSha256.slice(-8)}" ` +
+                `but on-disk hash is "...${actualSha256.slice(-8)}". ` +
+                `The artifact content was modified after the handle was produced; reject.`
+              );
+            }
+          } catch {
+            errors.push(
+              `[TOOL_EVIDENCE_INVALID] tool "${tool}" failed to compute sha256 of semanticArtifactPath ` +
+              `"${artifactPath}"; cannot verify integrity; reject.`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  if (errors.length > 0) return { valid: false, errors };
+  return { valid: true };
+}
+
 function renderRejectMessage(failures: VerifierGateFailure[]): string {
   if (failures.length === 0) return '';
   const header = failures.length === 1
@@ -441,7 +627,7 @@ export async function runVerifierGate(
 
   // Build the validated evidenceHandles map. Only tools with valid canonical
   // ToolEvidenceHandle instances appear here. Tools without a valid handle are
-  // not included — they are blocked below with EVIDENCE_HANDLE_INVALID.
+  // not included — they are blocked below with TOOL_EVIDENCE_INVALID.
   const evidenceHandles: Record<string, VerifyEvidenceHandle> = {};
   for (const [tool, event] of latestByTool) {
     if (!event) continue;
@@ -476,10 +662,11 @@ export async function runVerifierGate(
 
     // (2) Validate the canonical ToolEvidenceHandle from the event.
     //     Fail CLOSED if no handle or invalid handle (pi-experiment-yhec).
+    //     Emits TOOL_EVIDENCE_INVALID for all handle-validation failures.
     const rawHandle = readEventEvidenceHandle(event);
     const handleValidation = validateEventHandle(rawHandle, tool, ctx.projectRoot);
     if (!handleValidation.valid) {
-      failures.push({ tool, kind: VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID, reasons: handleValidation.errors });
+      failures.push({ tool, kind: VerifierGateBlockKind.TOOL_EVIDENCE_INVALID, reasons: handleValidation.errors });
       perTool.push({ tool, reasons: handleValidation.errors, durationMs: 0 });
       continue;
     }
@@ -520,7 +707,25 @@ export async function runVerifierGate(
 
     // statusClass === 'PASSED': the tool ran to completion.
 
-    // (4) Proceed to verify() lookup. For PRESENCE_ONLY tools (no verify()), the
+    // (4) Integrity validation: schema version, execution boundary, harness
+    //     fingerprint, artifact hash/bytes, raw-archive substitution.
+    //     Fail CLOSED on any integrity violation with TOOL_EVIDENCE_INVALID.
+    const integrityCheck = validateHandleIntegrity(
+      handle,
+      tool,
+      ctx.beadId,
+      ctx.stateId,
+      ctx.actionId,
+      ctx.currentHarnessFingerprint,
+      ctx.enforceExecutionBoundary ?? false
+    );
+    if (!integrityCheck.valid) {
+      failures.push({ tool, kind: VerifierGateBlockKind.TOOL_EVIDENCE_INVALID, reasons: integrityCheck.errors });
+      perTool.push({ tool, reasons: integrityCheck.errors, durationMs: 0 });
+      continue;
+    }
+
+    // (5) Proceed to verify() lookup. For PRESENCE_ONLY tools (no verify()), the
     //     gate enforces artifact presence. For tools WITH verify(), the verify()
     //     callback is responsible for artifact checks.
     const verify = registry.get(tool);
@@ -543,10 +748,10 @@ export async function runVerifierGate(
       const artifactCheck = validateToolEvidenceArtifact(handle);
       if (!artifactCheck.readable) {
         const reasons = [
-          `Required tool "${tool}" semantic artifact path is not readable: ${artifactCheck.error}. ` +
+          `[TOOL_EVIDENCE_INVALID] Required tool "${tool}" semantic artifact path is not readable: ${artifactCheck.error}. ` +
           `Gate fails closed on unreadable artifact paths (pi-experiment-yhec).`
         ];
-        failures.push({ tool, kind: VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID, reasons });
+        failures.push({ tool, kind: VerifierGateBlockKind.TOOL_EVIDENCE_INVALID, reasons });
         perTool.push({ tool, reasons, durationMs: 0 });
         continue;
       }

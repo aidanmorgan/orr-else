@@ -265,12 +265,12 @@ describe('VerifierGate — short-circuit rejection treated as INVOKED-BUT-FAILED
     expect(result.pass).toBe(false);
     expect(result.failures).toHaveLength(1);
     // pi-experiment-yhec: TOOL_INVOCATION_FAILED events without a canonical evidenceHandle
-    // are caught by EVIDENCE_HANDLE_INVALID (fail closed). Old events with only toolResult
-    // shape (no top-level evidenceHandle) also get EVIDENCE_HANDLE_INVALID.
-    // Both TOOL_REJECTED and EVIDENCE_HANDLE_INVALID correctly block the gate.
+    // are caught by TOOL_EVIDENCE_INVALID (fail closed). Old events with only toolResult
+    // shape (no top-level evidenceHandle) also get TOOL_EVIDENCE_INVALID.
+    // Both TOOL_REJECTED and TOOL_EVIDENCE_INVALID correctly block the gate.
     expect([
       VerifierGateBlockKind.TOOL_REJECTED,
-      VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID
+      VerifierGateBlockKind.TOOL_EVIDENCE_INVALID
     ]).toContain(result.failures[0].kind);
     expect(result.failures[0].tool).toBe('my_tool');
   });
