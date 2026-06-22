@@ -327,6 +327,13 @@ function _schemaCategory(id: string): BoundaryCategory {
   if (id.startsWith('harness.host.')) {
     return 'IPC_ENVELOPE';
   }
+  // pi-experiment-dsm2.6: telemetry schemas (non-authoritative, observability-only)
+  if (id === 'harness.telemetry.structuredLogRecord') {
+    return 'STRUCTURED_LOG';
+  }
+  if (id === 'harness.telemetry.otelSpanRecord') {
+    return 'OTEL_PAYLOAD';
+  }
   // Default: treat as a config/structural boundary
   return 'TOOL_CALL';
 }

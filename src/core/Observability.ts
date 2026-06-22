@@ -26,6 +26,14 @@ import { v7 as uuidv7 } from 'uuid';
 import type { ConfigLoader } from './ConfigLoader.js';
 import { Logger, type LoggerPort } from './Logger.js'
 import { resolveProjectFrom } from './Paths.js';
+import {
+  OTEL_SPAN_SCHEMA_ID,
+  buildOtelSpanPayload,
+  validateTelemetryPayload,
+  getDiagnosticCount,
+  incrementDiagnosticCount,
+  TELEMETRY_DIAGNOSTIC_CAP,
+} from './TelemetrySchemas.js';
 import { isRecord } from './RecordUtils.js';
 import { nodeRuntimeEnvironment, type RuntimeEnvironment } from './RuntimeEnvironment.js';
 import { App, ToolResultStatus } from '../constants/domain.js';
@@ -114,7 +122,28 @@ export class JsonlSpanExporter implements SpanExporter {
     try {
       const stream = this.getOrCreateStream();
       for (const span of spans) {
-        stream.write(`${JSON.stringify(this.serialize(span))}\n`);
+        const raw = this.serialize(span);
+        // pi-experiment-dsm2.6: stamp schemaId+version and validate before write.
+        // Malformed spans are dropped with a bounded diagnostic (non-authoritative).
+        const payload = buildOtelSpanPayload({
+          ...raw,
+          // Cast status to the open Record type expected by buildOtelSpanPayload
+          status: raw.status as unknown as Record<string, unknown>,
+        });
+        const validation = validateTelemetryPayload(OTEL_SPAN_SCHEMA_ID, payload);
+        if (!validation.ok) {
+          // Bounded diagnostic — do not emit more than TELEMETRY_DIAGNOSTIC_CAP warnings
+          if (getDiagnosticCount(OTEL_SPAN_SCHEMA_ID) < TELEMETRY_DIAGNOSTIC_CAP) {
+            this.logger.warn(Component.OBSERVABILITY, 'Malformed OTel span dropped (telemetry schema validation failed)', {
+              spanName: raw.name,
+              errors: (validation.errors ?? []).slice(0, 3).join('; ')
+            });
+            incrementDiagnosticCount(OTEL_SPAN_SCHEMA_ID);
+          }
+          // Drop the span — do not write it
+          continue;
+        }
+        stream.write(`${JSON.stringify(payload)}\n`);
       }
       resultCallback({ code: ExportResultCode.SUCCESS });
     } catch (error) {
