@@ -74,6 +74,7 @@ function makeArgs(
       checkGateSatisfyingNativeToolContracts: () => {},
       checkBoundaryInventoryConforming: () => {},
       checkProjectTrustConforming: trustOverride ?? (() => {}),
+      checkExecutionBoundaryConforming: () => {},
     },
   };
   return args;
@@ -193,6 +194,7 @@ describe('1elr.11 default trust check wiring (no override)', () => {
         checkGateSatisfyingNativeToolContracts: () => {},
         checkBoundaryInventoryConforming: () => {},
         // checkProjectTrustConforming NOT provided → real implementation used
+        checkExecutionBoundaryConforming: () => {},
       },
     };
 

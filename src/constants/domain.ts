@@ -653,6 +653,17 @@ export enum DomainEventName {
   PROJECT_TRUST_FINGERPRINT_RECORDED = 'PROJECT_TRUST_FINGERPRINT_RECORDED',
 
   /**
+   * pi-experiment-1elr.12: execution boundary admitted at startup.
+   *
+   * Emitted once per session after assertExecutionBoundaryConforming passes.
+   * The execution boundary fingerprint is folded into admittedHarnessFingerprint.
+   *
+   * Carries: { boundaryFingerprint }.
+   * replayImpact: AUDIT — observability only; not consumed by any projection.
+   */
+  PI_EXECUTION_BOUNDARY_ADMITTED = 'PI_EXECUTION_BOUNDARY_ADMITTED',
+
+  /**
    * pi-experiment-6q0y.39: Fan-out executor domain events.
    *
    * These events are emitted by the deterministic FanoutExecutor when a state
