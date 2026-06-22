@@ -139,14 +139,20 @@ export interface ProjectTrustViolation {
   /**
    * Compact rule code identifying the violation kind.
    *
-   *   PTI_SETTINGS_MISSING         — .pi/settings.json absent or unreadable
-   *   PTI_LOCK_MISSING             — .pi/npm/package-lock.json absent or unreadable
-   *   PTI_SETTINGS_PARSE_ERROR     — .pi/settings.json is not valid JSON
-   *   PTI_LOCK_PARSE_ERROR         — package-lock.json is not valid JSON
-   *   PTI_PACKAGE_VERSION_DRIFT    — resolved lock version != pinned settings version
-   *   PTI_SDK_PEER_DRIFT           — host SDK version differs from installed lock
-   *   PTI_POLICY_PARSE_ERROR       — trust-approval-policy.json parse failed
-   *   PTI_POLICY_SCHEMA_INVALID    — trust-approval-policy.json failed schema validation
+   *   PTI_SETTINGS_MISSING            — .pi/settings.json absent or unreadable
+   *   PTI_LOCK_MISSING                — .pi/npm/package-lock.json absent or unreadable
+   *   PTI_SETTINGS_PARSE_ERROR        — .pi/settings.json is not valid JSON
+   *   PTI_LOCK_PARSE_ERROR            — package-lock.json is not valid JSON
+   *   PTI_PACKAGE_VERSION_DRIFT       — resolved lock version != pinned settings version
+   *   PTI_SDK_PEER_DRIFT              — host SDK version differs from installed lock
+   *   PTI_POLICY_PARSE_ERROR          — trust-approval-policy.json parse failed
+   *   PTI_POLICY_SCHEMA_INVALID       — trust-approval-policy.json failed schema validation
+   *   PTI_UNTRUSTED_PROJECT_MODE      — settings.json declares projectMode: "untrusted"
+   *   PTI_DISABLED_REQUIRED_TOOL      — settings.json lists a tool in disabledTools
+   *   PTI_HIDDEN_REQUIRED_TOOL        — settings.json lists a tool in hiddenTools
+   *   PTI_GLOBAL_PACKAGE_SURPRISE     — settings.json lists an unexpected global package
+   *   PTI_LOADER_PROVENANCE_MISSING   — settings.json declares loaderProvenanceRequired but no provenance recorded
+   *   PTI_LOADER_DRIFT                — recorded loaderFingerprint in settings differs from actual
    */
   readonly ruleCode:
     | 'PTI_SETTINGS_MISSING'
@@ -156,7 +162,13 @@ export interface ProjectTrustViolation {
     | 'PTI_PACKAGE_VERSION_DRIFT'
     | 'PTI_SDK_PEER_DRIFT'
     | 'PTI_POLICY_PARSE_ERROR'
-    | 'PTI_POLICY_SCHEMA_INVALID';
+    | 'PTI_POLICY_SCHEMA_INVALID'
+    | 'PTI_UNTRUSTED_PROJECT_MODE'
+    | 'PTI_DISABLED_REQUIRED_TOOL'
+    | 'PTI_HIDDEN_REQUIRED_TOOL'
+    | 'PTI_GLOBAL_PACKAGE_SURPRISE'
+    | 'PTI_LOADER_PROVENANCE_MISSING'
+    | 'PTI_LOADER_DRIFT';
   /** Short human-readable subject (package name, field, etc). Never a raw payload body. */
   readonly subject: string;
   /** Human-readable description of the violation. */
@@ -389,6 +401,23 @@ function _listFilesRecursively(dir: string): string[] {
 // ---------------------------------------------------------------------------
 
 /**
+ * Options for assertProjectTrustConforming.
+ *
+ *   forceApprove  — bypass all trust violations (all checks pass regardless). Useful in
+ *                   tests that want to verify the calling harness path without triggering
+ *                   trust failures (equivalent to --approve CLI flag).
+ *   forceNoApprove — ignore the approval policy; all violations are hard failures even if
+ *                    the policy would admit them (equivalent to --no-approve CLI flag).
+ *   loaderArtifactHash — hash of the running dist artifact to compare against the
+ *                    loaderFingerprint recorded in settings (from computeHarnessFingerprint).
+ */
+export interface TrustConformingOptions {
+  forceApprove?: boolean;
+  forceNoApprove?: boolean;
+  loaderArtifactHash?: string | undefined;
+}
+
+/**
  * Fail-closed project trust conformance check (1elr.11).
  *
  * Validates:
@@ -396,20 +425,43 @@ function _listFilesRecursively(dir: string): string[] {
  *   2. .pi/npm/package-lock.json is present and parseable
  *   3. trust-approval-policy.json (if present) passes schema validation
  *   4. Package version drift: settings.json pinned version matches resolved lock version
- *      (OR the approval policy admits the drift via a matching reason string)
+ *      (OR the approval policy admits the drift via exact key)
  *   5. Host SDK peer drift: host SDK version matches the resolved lock (if applicable)
- *      (OR the approval policy admits the drift)
+ *      (OR the approval policy admits the drift via exact key)
+ *   6. Untrusted project mode: settings.json must NOT declare projectMode: "untrusted"
+ *      (unless admitted by approval with key "untrusted-project-mode")
+ *   7. Disabled required tools: settings.json disabledTools list must be empty
+ *      (unless each tool is admitted by approval with key "disabled-required-tool: <name>")
+ *   8. Hidden required tools: settings.json hiddenTools list must be empty
+ *      (unless each tool is admitted by approval with key "hidden-required-tool: <name>")
+ *   9. Global package surprise: settings.json unexpectedGlobalPackages list must be empty
+ *      (unless each is admitted by approval with key "global-package-surprise: <pkg@version>")
+ *  10. Loader provenance missing: when settings.json declares loaderProvenanceRequired:true,
+ *      loaderFingerprint must also be present and non-empty
+ *      (unless admitted by approval with key "loader-provenance-missing")
+ *  11. Loader drift: when settings.json records a loaderFingerprint and options.loaderArtifactHash
+ *      is provided, they must match
+ *      (unless admitted by approval with key "loader-drift: recorded:<fp>/actual:<actual>")
+ *
+ * Approval matching is EXACT (no substring/prefix matching).
+ * Each approval key admits exactly one named deviation class.
  *
  * Throws ProjectTrustError with compact rule codes + subjects.
  * Never includes raw payload bodies in the error.
  *
- * @param projectRoot   Absolute project root path.
+ * @param projectRoot         Absolute project root path.
  * @param hostSdkFingerprint  From PackageConformance.resolveHostSdkFingerprint (may be undefined).
+ * @param options             Optional: forceApprove, forceNoApprove, loaderArtifactHash.
  */
 export function assertProjectTrustConforming(
   projectRoot: string,
   hostSdkFingerprint: HostSdkFingerprint | undefined,
+  options?: TrustConformingOptions,
 ): void {
+  // forceApprove: skip all checks (equivalent to --approve)
+  if (options?.forceApprove === true) {
+    return;
+  }
   const violations: ProjectTrustViolation[] = [];
 
   // ── 1. Load trust-approval-policy.json ─────────────────────────────────────
@@ -417,9 +469,11 @@ export function assertProjectTrustConforming(
   if (policyError) {
     violations.push(policyError);
   }
-  const approvalReasons = new Set<string>(
-    (policy?.approvals ?? []).map(a => a.reason)
-  );
+  // forceNoApprove: ignore policy approvals (equivalent to --no-approve)
+  const rawApprovalReasons = options?.forceNoApprove === true
+    ? new Set<string>()
+    : new Set<string>((policy?.approvals ?? []).map(a => a.reason));
+  const approvalReasons = rawApprovalReasons;
 
   // ── 2. Load and parse .pi/settings.json ────────────────────────────────────
   const settingsPath = path.join(projectRoot, '.pi', 'settings.json');
@@ -492,14 +546,10 @@ export function assertProjectTrustConforming(
 
       if (resolvedVersion !== pinnedVersion) {
         const subject = `${pkgName}@pinned:${pinnedVersion}/resolved:${resolvedVersion}`;
-        // Check if any approval reason matches this drift (substring match)
-        const approvalKey = `sdk-peer-drift: ${pkgName}@${pinnedVersion} vs resolved ${resolvedVersion}`;
-        const packageApprovalKey = `package-version-drift: ${pkgName}@${pinnedVersion} vs resolved ${resolvedVersion}`;
-        if (
-          approvalReasons.has(approvalKey) ||
-          approvalReasons.has(packageApprovalKey) ||
-          _hasMatchingApproval(approvalReasons, pkgName)
-        ) {
+        // Exact-key matching only — no substring/prefix matching.
+        // The approval key is the canonical deviation-class identifier for this drift.
+        const approvalKey = `package-version-drift: ${pkgName}@${pinnedVersion} vs resolved ${resolvedVersion}`;
+        if (approvalReasons.has(approvalKey)) {
           // Approved — skip
           continue;
         }
@@ -509,7 +559,8 @@ export function assertProjectTrustConforming(
           message:
             `Package "${pkgName}" pinned at "${pinnedVersion}" in .pi/settings.json but ` +
             `resolved to "${resolvedVersion}" in package-lock.json. ` +
-            `Update the pin or add an approval to .pi/trust-approval-policy.json.`,
+            `Add an approval to .pi/trust-approval-policy.json with reason ` +
+            `"${approvalKey}" to admit this drift.`,
         });
       }
     }
@@ -526,14 +577,146 @@ export function assertProjectTrustConforming(
     if (resolvedVersion && resolvedVersion !== hostSdkFingerprint.version) {
       const subject = `${hostSdkName}@host:${hostSdkFingerprint.version}/lock:${resolvedVersion}`;
       const approvalKey = `sdk-peer-drift: ${hostSdkName}@${hostSdkFingerprint.version} vs resolved ${resolvedVersion}`;
-      if (!approvalReasons.has(approvalKey) && !_hasMatchingApproval(approvalReasons, hostSdkName)) {
+      if (!approvalReasons.has(approvalKey)) {
         violations.push({
           ruleCode: 'PTI_SDK_PEER_DRIFT',
           subject,
           message:
             `Host SDK "${hostSdkName}" is version "${hostSdkFingerprint.version}" but ` +
             `the lock resolves "${resolvedVersion}". ` +
-            `Add an approval to .pi/trust-approval-policy.json to admit this drift.`,
+            `Add an approval to .pi/trust-approval-policy.json with reason ` +
+            `"${approvalKey}" to admit this drift.`,
+        });
+      }
+    }
+  }
+
+  // ── 6. Untrusted project mode ──────────────────────────────────────────────
+  // settings.json may declare projectMode: "untrusted" to signal that the project
+  // runs in untrusted mode. This is a hard failure unless admitted.
+  if (settings) {
+    const projectMode = settings['projectMode'];
+    if (projectMode === 'untrusted') {
+      const approvalKey = 'untrusted-project-mode';
+      if (!approvalReasons.has(approvalKey)) {
+        violations.push({
+          ruleCode: 'PTI_UNTRUSTED_PROJECT_MODE',
+          subject: 'projectMode:untrusted',
+          message:
+            `.pi/settings.json declares projectMode: "untrusted". ` +
+            `Add an approval to .pi/trust-approval-policy.json with reason ` +
+            `"${approvalKey}" to explicitly admit running in untrusted mode.`,
+        });
+      }
+    }
+  }
+
+  // ── 7. Disabled required tools ────────────────────────────────────────────
+  // settings.json may declare disabledTools: ["tool-name", ...] to mark tools
+  // that have been disabled (callable: false). Each must be explicitly admitted.
+  if (settings) {
+    const disabledTools = (settings['disabledTools'] ?? []) as string[];
+    for (const toolName of disabledTools) {
+      const approvalKey = `disabled-required-tool: ${toolName}`;
+      if (!approvalReasons.has(approvalKey)) {
+        violations.push({
+          ruleCode: 'PTI_DISABLED_REQUIRED_TOOL',
+          subject: `disabledTool:${toolName}`,
+          message:
+            `Tool "${toolName}" is listed in disabledTools in .pi/settings.json. ` +
+            `Add an approval to .pi/trust-approval-policy.json with reason ` +
+            `"${approvalKey}" to explicitly admit this disabled tool.`,
+        });
+      }
+    }
+  }
+
+  // ── 8. Hidden required tools ──────────────────────────────────────────────
+  // settings.json may declare hiddenTools: ["tool-name", ...] to mark tools
+  // that are hidden from prompt exposure. Each must be explicitly admitted.
+  if (settings) {
+    const hiddenTools = (settings['hiddenTools'] ?? []) as string[];
+    for (const toolName of hiddenTools) {
+      const approvalKey = `hidden-required-tool: ${toolName}`;
+      if (!approvalReasons.has(approvalKey)) {
+        violations.push({
+          ruleCode: 'PTI_HIDDEN_REQUIRED_TOOL',
+          subject: `hiddenTool:${toolName}`,
+          message:
+            `Tool "${toolName}" is listed in hiddenTools in .pi/settings.json. ` +
+            `Add an approval to .pi/trust-approval-policy.json with reason ` +
+            `"${approvalKey}" to explicitly admit this hidden tool.`,
+        });
+      }
+    }
+  }
+
+  // ── 9. Global package surprise ────────────────────────────────────────────
+  // settings.json may declare unexpectedGlobalPackages: ["pkg@version", ...] to
+  // record globally-installed packages that were detected but not expected. Each
+  // must be explicitly admitted.
+  if (settings) {
+    const unexpectedGlobalPackages = (settings['unexpectedGlobalPackages'] ?? []) as string[];
+    for (const pkg of unexpectedGlobalPackages) {
+      const approvalKey = `global-package-surprise: ${pkg}`;
+      if (!approvalReasons.has(approvalKey)) {
+        violations.push({
+          ruleCode: 'PTI_GLOBAL_PACKAGE_SURPRISE',
+          subject: `globalPackage:${pkg}`,
+          message:
+            `Unexpected global package "${pkg}" is listed in unexpectedGlobalPackages in .pi/settings.json. ` +
+            `Add an approval to .pi/trust-approval-policy.json with reason ` +
+            `"${approvalKey}" to explicitly admit this global package.`,
+        });
+      }
+    }
+  }
+
+  // ── 10. Loader provenance missing ─────────────────────────────────────────
+  // When settings.json declares loaderProvenanceRequired: true, loaderFingerprint
+  // must also be present and non-empty.
+  if (settings) {
+    const loaderProvenanceRequired = settings['loaderProvenanceRequired'];
+    const loaderFingerprint = settings['loaderFingerprint'];
+    if (
+      loaderProvenanceRequired === true &&
+      (typeof loaderFingerprint !== 'string' || loaderFingerprint.length === 0)
+    ) {
+      const approvalKey = 'loader-provenance-missing';
+      if (!approvalReasons.has(approvalKey)) {
+        violations.push({
+          ruleCode: 'PTI_LOADER_PROVENANCE_MISSING',
+          subject: 'loaderFingerprint:absent',
+          message:
+            `.pi/settings.json declares loaderProvenanceRequired: true but no loaderFingerprint is recorded. ` +
+            `Add the expected loader fingerprint or add an approval with reason ` +
+            `"${approvalKey}".`,
+        });
+      }
+    }
+  }
+
+  // ── 11. Loader drift ──────────────────────────────────────────────────────
+  // When settings.json records a loaderFingerprint and options.loaderArtifactHash
+  // is provided, they must match. A mismatch means the running harness differs
+  // from the approved build.
+  if (settings && options?.loaderArtifactHash !== undefined) {
+    const recordedFingerprint = settings['loaderFingerprint'];
+    if (
+      typeof recordedFingerprint === 'string' &&
+      recordedFingerprint.length > 0 &&
+      recordedFingerprint !== options.loaderArtifactHash
+    ) {
+      const approvalKey = `loader-drift: recorded:${recordedFingerprint}/actual:${options.loaderArtifactHash}`;
+      if (!approvalReasons.has(approvalKey)) {
+        violations.push({
+          ruleCode: 'PTI_LOADER_DRIFT',
+          subject: `loaderFingerprint:recorded:${recordedFingerprint}/actual:${options.loaderArtifactHash}`,
+          message:
+            `Loader fingerprint recorded in .pi/settings.json ("${recordedFingerprint}") differs from ` +
+            `the actual running artifact hash ("${options.loaderArtifactHash}"). ` +
+            `Update loaderFingerprint in settings or add an approval with reason ` +
+            `"${approvalKey}".`,
         });
       }
     }
@@ -542,15 +725,4 @@ export function assertProjectTrustConforming(
   if (violations.length > 0) {
     throw new ProjectTrustError(violations);
   }
-}
-
-/**
- * Returns true if any approval reason contains the package name.
- * Provides flexible matching beyond exact string equality.
- */
-function _hasMatchingApproval(approvalReasons: Set<string>, pkgName: string): boolean {
-  for (const reason of approvalReasons) {
-    if (reason.includes(pkgName)) return true;
-  }
-  return false;
 }
