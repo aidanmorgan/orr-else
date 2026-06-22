@@ -86,6 +86,7 @@ describe('runStartupLint — success path', () => {
           checkRequiredToolVerifiers: () => { /* pass */ },
           checkStartupProbeAdmission: async () => { /* pass */ },
           checkBoundaryInventoryConforming: () => { /* pass */ },
+          checkProjectTrustConforming: () => { /* pass */ },
         },
       });
       const report = await runStartupLint(args);
@@ -112,6 +113,7 @@ describe('runStartupLint — success path', () => {
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
           checkBoundaryInventoryConforming: () => {},
+          checkProjectTrustConforming: () => {},
         },
       });
       await runStartupLint(args);
@@ -137,6 +139,7 @@ describe('runStartupLint — success path', () => {
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
           checkBoundaryInventoryConforming: () => {},
+          checkProjectTrustConforming: () => {},
         },
       });
       await runStartupLint(args);
@@ -166,6 +169,7 @@ describe('runStartupLint — failure path', () => {
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
           checkBoundaryInventoryConforming: () => {},
+          checkProjectTrustConforming: () => {},
         },
       });
       const report = await runStartupLint(args);
@@ -191,6 +195,7 @@ describe('runStartupLint — failure path', () => {
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
           checkBoundaryInventoryConforming: () => {},
+          checkProjectTrustConforming: () => {},
         },
       });
       const report = await runStartupLint(args);
@@ -219,6 +224,7 @@ describe('runStartupLint — failure path', () => {
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
           checkBoundaryInventoryConforming: () => {},
+          checkProjectTrustConforming: () => {},
         },
       });
       await runStartupLint(args);
@@ -245,6 +251,7 @@ describe('runStartupLint — failure path', () => {
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
           checkBoundaryInventoryConforming: () => {},
+          checkProjectTrustConforming: () => {},
         },
       });
       await runStartupLint(args);
@@ -272,6 +279,7 @@ describe('runStartupLint — failure path', () => {
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => { throw new Error('probe denied: my_tool'); },
           checkBoundaryInventoryConforming: () => {},
+          checkProjectTrustConforming: () => {},
         },
       });
       const report = await runStartupLint(args);
@@ -299,6 +307,7 @@ describe('runStartupLint — reportPath invariant', () => {
           checkRequiredToolVerifiers: () => {},
           checkStartupProbeAdmission: async () => {},
           checkBoundaryInventoryConforming: () => {},
+          checkProjectTrustConforming: () => {},
         },
       });
       const report = await runStartupLint(args);
@@ -329,6 +338,7 @@ describe('runStartupLint — BOUNDARY_INVENTORY_CONFORMING (dsm2.5)', () => {
           checkBoundaryInventoryConforming: () => {
             throw new Error('[BCI_UNCOVERED_ACTION] action-missing-entry');
           },
+          checkProjectTrustConforming: () => {},
         },
       });
       const report = await runStartupLint(args);
@@ -359,6 +369,7 @@ describe('runStartupLint — BOUNDARY_INVENTORY_CONFORMING (dsm2.5)', () => {
           checkBoundaryInventoryConforming: () => {
             throw new Error('[BCI_OPEN_BY_ACCIDENT] test.open.byaccident');
           },
+          checkProjectTrustConforming: () => {},
         },
       });
       const report = await runStartupLint(args);
@@ -388,6 +399,7 @@ describe('runStartupLint — BOUNDARY_INVENTORY_CONFORMING (dsm2.5)', () => {
           checkBoundaryInventoryConforming: () => {
             throw new Error('[BCI_UNCOVERED_TOOL] my_tool_name\n[BCI_UNCOVERED_ACTION] my_action_id');
           },
+          checkProjectTrustConforming: () => {},
         },
       });
       const report = await runStartupLint(args);

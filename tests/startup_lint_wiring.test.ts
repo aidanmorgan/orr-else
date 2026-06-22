@@ -163,6 +163,10 @@ function setup(yaml: string): TestEnv {
   );
   fs.writeFileSync(path.join(tempRoot, 'harness.yaml'), yaml);
   fs.mkdirSync(path.join(tempRoot, '.pi', 'logs'), { recursive: true });
+  // 1elr.11: trust conformance check requires .pi/settings.json + .pi/npm/package-lock.json
+  fs.writeFileSync(path.join(tempRoot, '.pi', 'settings.json'), JSON.stringify({ packages: [] }));
+  fs.mkdirSync(path.join(tempRoot, '.pi', 'npm'), { recursive: true });
+  fs.writeFileSync(path.join(tempRoot, '.pi', 'npm', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
   process.chdir(tempRoot);
   process.env[EnvVars.PROJECT_ROOT] = tempRoot;
   process.env[EnvVars.WORKTREE_PATH] = tempRoot;

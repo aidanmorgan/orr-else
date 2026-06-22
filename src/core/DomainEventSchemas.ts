@@ -633,6 +633,13 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
     replayImpact: 'AUDIT',
     optionalFields: ['beadId', 'stateId', 'actionId', 'runId']
   },
+
+  // pi-experiment-1elr.11: project trust fingerprint recorded at startup.
+  [DomainEventName.PROJECT_TRUST_FINGERPRINT_RECORDED]: {
+    version: 1,
+    replayImpact: 'AUDIT',
+    optionalFields: []
+  },
 };
 
 /**
@@ -948,4 +955,8 @@ export const DOMAIN_EVENT_SCHEMAS: Readonly<Record<string, readonly string[]>> =
   [DomainEventName.PIPELINE_STAGE_REJECTED]: [
     'stage', 'policyId', 'decision', 'idempotencyKey', 'evidenceRefs'
   ],
+
+  // pi-experiment-1elr.11: project trust fingerprint.
+  // Required: trustFingerprint (compact deterministic hash of Pi trust surface).
+  [DomainEventName.PROJECT_TRUST_FINGERPRINT_RECORDED]: ['trustFingerprint'],
 };
