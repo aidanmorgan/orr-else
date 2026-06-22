@@ -1398,6 +1398,12 @@ async function handleTeammateEvent(pi: ExtensionAPI, ctx: ExtensionContext, even
   if (!currentSupervisor) return;
 
   const beadId = event.beadId as BeadId;
+  // pi-experiment-7ejv: sentinel to prevent the trailing unconditional ack?.send()
+  // at the bottom of this function from overwriting a verdict that was already
+  // round-tripped on the v1 gated-advance PASS path (extension.ts line ~1944).
+  // SignalAck.send is last-wins (SignalingServer.ts:212), so a no-arg send after
+  // a {pass:true} send would degrade {ok:true,gate:{pass:true}} to {ok:true}.
+  let verdictSent = false;
 
   if (event.type === TeammateEventType.HEARTBEAT) {
     Logger.debug(Component.ORR_ELSE, 'Received teammate heartbeat', { beadId: event.beadId, workerId: event.workerId });
@@ -1941,8 +1947,13 @@ async function handleTeammateEvent(pi: ExtensionAPI, ctx: ExtensionContext, even
 
         // AC3: the gate ran and PASSed — round-trip the advance verdict to the
         // caller before continuing the (slow) advance side effects.
+        // pi-experiment-7ejv: set verdictSent so the trailing unconditional
+        // ack?.send() at the bottom of handleTeammateEvent does NOT overwrite
+        // this verdict (SignalAck.send is last-wins; a no-arg send would clear
+        // the gate field, degrading {ok:true,gate:{pass:true}} to {ok:true}).
         if (gateOutcome.ran) {
           ack?.send({ pass: true, failures: [], rejectMessage: '' });
+          verdictSent = true;
         }
       }
     } else if (event.transitionEvent) {
@@ -2434,7 +2445,12 @@ async function handleTeammateEvent(pi: ExtensionAPI, ctx: ExtensionContext, even
   // (now held synchronously for v2 verdict round-trip). In v1 configs this is
   // a no-op send (no verdict = {ok:true} response, preserving existing behavior).
   // In v2 configs the ack was already sent by the stripping block (returns early).
-  ack?.send();
+  //
+  // pi-experiment-7ejv: guard against overwriting a verdict already sent on the
+  // v1 non-terminal gated-advance PASS path (gateOutcome.ran && pass:true sends
+  // above and sets verdictSent). SignalAck.send is last-wins; a no-arg send here
+  // would degrade {ok:true,gate:{pass:true}} to {ok:true}.
+  if (!verdictSent) ack?.send();
 
   await Promise.resolve(releaseTool.execute({ id: beadId })).catch((error: unknown) => {
     Logger.warn(Component.ORR_ELSE, 'Unable to release Bead lease after event', { beadId: beadId, error: String(error) });
