@@ -144,6 +144,48 @@ export interface VerifierGateFailure {
 }
 
 /**
+ * Bounded canonical evidence snapshot for one required tool, sourced exclusively
+ * from the validated ToolEvidenceHandle read by runVerifierGate (zog2.20).
+ *
+ * NEVER includes raw handle fields, artifact body, sha256, rtkSummary.summary
+ * content, rawTransportArchivePaths, or any path-only / telemetry / tmux / log
+ * fields.  The only per-invocation identifiers surfaced are invocationId and
+ * admittedExecutionBoundary (parsed to stateId/actionId).
+ *
+ * Present on every VerifierGatePerTool entry, including failure branches.
+ * When no valid canonical handle was found the fields are safe defaults and
+ * `diagnostic` carries a single bounded error string.
+ */
+export interface CanonicalToolEvidence {
+  /** Unique per-invocation id from the handle's invocationId field. */
+  invocationId: string;
+  /** Execution status from the handle (PASSED | REJECTED | UNAVAILABLE). */
+  runStatus: string;
+  /** True when handle.semanticArtifactPath is present and non-empty. */
+  semanticArtifactPresent: boolean;
+  /** State id parsed from handle.admittedExecutionBoundary ('bead:X/state:Y/action:Z'). */
+  sourceStateId?: string;
+  /** Action id parsed from handle.admittedExecutionBoundary ('bead:X/state:Y/action:Z'). */
+  sourceActionId?: string;
+  /**
+   * True when handle.summaryMode === 'summary' AND handle.rtkSummary is present.
+   * Never inspects or inlines the summary content.
+   */
+  summaryPresent: boolean;
+  /**
+   * True when summaryPresent AND rtkSummary.owningFile ends with '.ts' AND
+   * rtkSummary.schemaTypeName is non-empty.  Validate-only; never synthesize.
+   */
+  summaryValid: boolean;
+  /**
+   * Set when no valid canonical handle was available (no-handle, invalid-handle,
+   * tool-not-invoked, etc.).  Single bounded diagnostic string — no raw handle dump.
+   * Absent when a valid handle was read.
+   */
+  diagnostic?: string;
+}
+
+/**
  * Per-tool diagnostic for the VERIFY_EVALUATED observability event (0yt5.20 AC6).
  * One entry per required tool the loop considered, in tool order.
  */
@@ -158,6 +200,12 @@ export interface VerifierGatePerTool {
   timedOut?: boolean;
   /** True when the verify() callback threw (converted to FAIL). */
   threw?: boolean;
+  /**
+   * Bounded canonical evidence snapshot sourced from the validated
+   * ToolEvidenceHandle (zog2.20).  Never includes raw handle body,
+   * artifact content, sha256, or path-only / telemetry fields.
+   */
+  canonicalEvidence: CanonicalToolEvidence;
 }
 
 /** The aggregate result of running the verifier loop over the required tools. */
@@ -594,6 +642,58 @@ function renderRejectMessage(failures: VerifierGateFailure[]): string {
 }
 
 /**
+ * Parse the sourceStateId and sourceActionId from an admittedExecutionBoundary string.
+ * Format: 'bead:X/state:Y/action:Z'. Returns undefined fields on any parse failure.
+ */
+function parseExecutionBoundary(boundary: string): { stateId?: string; actionId?: string } {
+  // Expected format: 'bead:BEADID/state:STATEID/action:ACTIONID'
+  const stateMatch = boundary.match(/\/state:([^/]+)/);
+  const actionMatch = boundary.match(/\/action:([^/]+)/);
+  return {
+    stateId: stateMatch ? stateMatch[1] : undefined,
+    actionId: actionMatch ? actionMatch[1] : undefined,
+  };
+}
+
+/**
+ * Build a CanonicalToolEvidence from a validated ToolEvidenceHandle (zog2.20).
+ * Never inlines the rtkSummary content, artifact body, sha256, or raw paths.
+ */
+function buildCanonicalEvidence(handle: ToolEvidenceHandle): CanonicalToolEvidence {
+  const boundary = parseExecutionBoundary(handle.admittedExecutionBoundary);
+  const summaryPresent = handle.summaryMode === 'summary' && handle.rtkSummary != null;
+  const summaryValid = summaryPresent &&
+    typeof handle.rtkSummary!.owningFile === 'string' &&
+    handle.rtkSummary!.owningFile.endsWith('.ts') &&
+    typeof handle.rtkSummary!.schemaTypeName === 'string' &&
+    handle.rtkSummary!.schemaTypeName.length > 0;
+  return {
+    invocationId: handle.invocationId,
+    runStatus: handle.runStatus,
+    semanticArtifactPresent: typeof handle.semanticArtifactPath === 'string' && handle.semanticArtifactPath.length > 0,
+    ...(boundary.stateId !== undefined ? { sourceStateId: boundary.stateId } : {}),
+    ...(boundary.actionId !== undefined ? { sourceActionId: boundary.actionId } : {}),
+    summaryPresent,
+    summaryValid,
+  };
+}
+
+/**
+ * Build a CanonicalToolEvidence for the no-handle / invalid-handle / not-invoked branches.
+ * Safe defaults with a single bounded diagnostic string.
+ */
+function buildMissingEvidence(diagnostic: string): CanonicalToolEvidence {
+  return {
+    invocationId: '',
+    runStatus: '',
+    semanticArtifactPresent: false,
+    summaryPresent: false,
+    summaryValid: false,
+    diagnostic,
+  };
+}
+
+/**
  * Run the coordinator-side verifier loop over the (already write-set-resolved)
  * required tool names. The loop resolves each tool's latest tool-result event
  * coordinator-side, runs its registered verify() callback when the tool ran,
@@ -656,7 +756,10 @@ export async function runVerifierGate(
     if (!event) {
       const reasons = [`Required tool "${tool}" has no tool-result event for this attempt (it was not invoked).`];
       failures.push({ tool, kind: VerifierGateBlockKind.TOOL_NOT_INVOKED, reasons });
-      perTool.push({ tool, reasons, durationMs: 0 });
+      perTool.push({
+        tool, reasons, durationMs: 0,
+        canonicalEvidence: buildMissingEvidence(`Required tool "${tool}" was not invoked; no canonical handle available.`)
+      });
       continue;
     }
 
@@ -680,7 +783,10 @@ export async function runVerifierGate(
         reasons: handleValidation.errors,
         ...(legacyQuarantineDiagnostic !== undefined ? { legacyQuarantineDiagnostic } : {}),
       });
-      perTool.push({ tool, reasons: handleValidation.errors, durationMs: 0 });
+      perTool.push({
+        tool, reasons: handleValidation.errors, durationMs: 0,
+        canonicalEvidence: buildMissingEvidence(`Required tool "${tool}" event carries no valid canonical ToolEvidenceHandle (outputFile-only or invalid handle; pi-experiment-yhec).`)
+      });
       continue;
     }
 
@@ -692,7 +798,7 @@ export async function runVerifierGate(
     if (statusClass === 'REJECTED') {
       const reasons = [`Required tool "${tool}" did not run to completion (latest tool-result status === REJECTED).`];
       failures.push({ tool, kind: VerifierGateBlockKind.TOOL_REJECTED, reasons });
-      perTool.push({ tool, reasons, durationMs: 0 });
+      perTool.push({ tool, reasons, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle) });
       continue;
     }
 
@@ -702,7 +808,7 @@ export async function runVerifierGate(
         `The tool did not produce usable output; required-tool satisfaction cannot be met.`
       ];
       failures.push({ tool, kind: VerifierGateBlockKind.TOOL_UNAVAILABLE, reasons });
-      perTool.push({ tool, reasons, durationMs: 0 });
+      perTool.push({ tool, reasons, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle) });
       continue;
     }
 
@@ -714,7 +820,7 @@ export async function runVerifierGate(
         `Gate fails closed on any non-PASSED or unknown status (zog2.15 exhaustive handling).`
       ];
       failures.push({ tool, kind: VerifierGateBlockKind.TOOL_STATUS_UNRECOGNIZED, reasons });
-      perTool.push({ tool, reasons, durationMs: 0 });
+      perTool.push({ tool, reasons, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle) });
       continue;
     }
 
@@ -734,7 +840,7 @@ export async function runVerifierGate(
     );
     if (!integrityCheck.valid) {
       failures.push({ tool, kind: VerifierGateBlockKind.TOOL_EVIDENCE_INVALID, reasons: integrityCheck.errors });
-      perTool.push({ tool, reasons: integrityCheck.errors, durationMs: 0 });
+      perTool.push({ tool, reasons: integrityCheck.errors, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle) });
       continue;
     }
 
@@ -754,7 +860,7 @@ export async function runVerifierGate(
           `The tool must persist a minimal semantic artifact and record its path in the ToolEvidenceHandle.`
         ];
         failures.push({ tool, kind: VerifierGateBlockKind.TOOL_MISSING_ARTIFACT, reasons });
-        perTool.push({ tool, reasons, durationMs: 0 });
+        perTool.push({ tool, reasons, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle) });
         continue;
       }
       // For presence-only tools: validate the semantic artifact is readable on disk.
@@ -765,11 +871,16 @@ export async function runVerifierGate(
           `Gate fails closed on unreadable artifact paths (pi-experiment-yhec).`
         ];
         failures.push({ tool, kind: VerifierGateBlockKind.TOOL_EVIDENCE_INVALID, reasons });
-        perTool.push({ tool, reasons, durationMs: 0 });
+        perTool.push({ tool, reasons, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle) });
         continue;
       }
       // The tool ran and recorded a readable semantic artifact path — presence satisfied with artifact.
-      perTool.push({ tool, verdict: VerifyVerdict.NOT_APPLICABLE, reasons: ['no registered verify() callback; semantic artifact present'], durationMs: 0 });
+      perTool.push({
+        tool, verdict: VerifyVerdict.NOT_APPLICABLE,
+        reasons: ['no registered verify() callback; semantic artifact present'],
+        durationMs: 0,
+        canonicalEvidence: buildCanonicalEvidence(handle)
+      });
       continue;
     }
 
@@ -782,7 +893,8 @@ export async function runVerifierGate(
       reasons: result.reasons,
       durationMs,
       ...(timedOut ? { timedOut: true } : {}),
-      ...(threw ? { threw: true } : {})
+      ...(threw ? { threw: true } : {}),
+      canonicalEvidence: buildCanonicalEvidence(handle)
     });
     if (result.verdict === VerifyVerdict.FAIL) {
       failures.push({
