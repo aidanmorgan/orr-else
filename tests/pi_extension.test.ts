@@ -760,7 +760,8 @@ states:
       }, undefined, undefined, HEADLESS_TOOL_CONTEXT);
 
       expect(completion.details).toContain('REJECTED: Protocol Violation');
-      expect(completion.details).toContain('Tool `action_gate` was NEVER invoked.');
+      // ProgressProjection (6iae) emits TOOL_NOT_INVOKED in its structured missingEvidence.
+      expect(completion.details).toMatch(/action_gate.*TOOL_NOT_INVOKED|action_gate.*NEVER invoked|action_gate.*was not invoked/);
     } finally {
       await harness?.callbacks[PiEventName.SESSION_SHUTDOWN]?.();
       await new Promise(resolve => setTimeout(resolve, 25));
@@ -1756,7 +1757,10 @@ states:
           expect.stringContaining('required_verifier')
         ])
       );
-      expect(audit.blockingEvidence.some((e: string) => e.includes('never invoked'))).toBe(true);
+      // ProgressProjection (6iae) emits TOOL_NOT_INVOKED in its structured missingEvidence.
+      expect(audit.blockingEvidence.some((e: string) =>
+        e.includes('never invoked') || e.includes('TOOL_NOT_INVOKED') || e.includes('was not invoked')
+      )).toBe(true);
 
       // Wait briefly for the async event store write to complete
       await new Promise(resolve => setTimeout(resolve, 50));
