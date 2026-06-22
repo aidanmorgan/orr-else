@@ -451,6 +451,22 @@ export interface ProjectExtensionToolConfig extends BaseProjectToolConfig {
    * a full host-inventory contract at startup.
    */
   observeOnly?: boolean;
+  /**
+   * zog2.10: explicit two-value semantics for this native Pi extension tool.
+   *
+   *   'observeOnly'    — observation only; equivalent to observeOnly:true.
+   *                      Cannot satisfy a requiredTools gate.
+   *   'gateSatisfying' — required extension tool; must emit a canonical
+   *                      ToolEvidenceHandle on the TOOL_RESULT path.
+   *                      Equivalent to absent/false observeOnly.
+   *
+   * When absent, the value is DERIVED from the `observeOnly` flag via
+   * normalizeExtensionToolSemantics() in vocabulary.ts.
+   * This field is an ALIAS for lint/audit wording — the load-bearing input
+   * remains `observeOnly`. No backcompat shims: remove `observeOnly` when
+   * you switch to the explicit `semantics` field.
+   */
+  semantics?: import('../vocabulary.js').ExtensionToolSemantics;
 }
 
 export type ProjectToolConfig = (ProjectCommandToolConfig | ProjectMcpToolConfig | ProjectExtensionToolConfig) & {

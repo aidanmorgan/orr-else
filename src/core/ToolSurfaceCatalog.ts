@@ -72,6 +72,7 @@ import type { ProjectToolConfig } from './domain/StateModels.js';
 import { PiLifecycleState } from './PiLifecycleStateMachine.js';
 import { ToolSchemaId } from './SchemaRegistry.js';
 import { TOKEN_ESTIMATE_DIVISOR } from './BootstrapDigest.js';
+import { normalizeExtensionToolSemantics, ExtensionToolSemantics } from './vocabulary.js';
 
 // ---------------------------------------------------------------------------
 // Lifecycle registration site
@@ -160,6 +161,12 @@ export interface ToolSurfaceEntry {
   readonly hidden: boolean;
   readonly deprecated: boolean;
   readonly observeOnly: boolean;
+  /**
+   * zog2.10: explicit two-value semantics for native extension tools.
+   * 'observeOnly' | 'gateSatisfying' for EXTENSION_TOOL / OBSERVE_ONLY entries.
+   * undefined for all other kinds (non-extension tools have no semantics declaration).
+   */
+  readonly extensionSemantics?: ExtensionToolSemantics;
   readonly rtkToolClass: 'built_in' | 'plugin' | 'native_pi' | 'project_configured' | undefined;
   readonly sideEffectContract: 'mutating' | 'read_only' | 'unknown';
   readonly configEntry: ProjectToolConfig | undefined;
@@ -375,6 +382,25 @@ export class ToolSurfaceCatalog {
     return this._entries
       .filter(e => e.kind === 'EXTENSION_TOOL')
       .map(e => e.name);
+  }
+
+  /**
+   * zog2.10: Returns native Pi extension tool names that are gate-satisfying
+   * (extensionSemantics==='gateSatisfying').
+   *
+   * These tools must emit a canonical ToolEvidenceHandle on the TOOL_RESULT path.
+   * Distinct from OBSERVE_ONLY tools (which keep the raw-summary behaviour).
+   *
+   * Filtering on extensionSemantics (not kind) ensures that a tool with an explicit
+   * semantics:'observeOnly' declaration is never treated as gate-satisfying, even if
+   * kind disagrees (e.g. observeOnly:false + semantics:'observeOnly' config error).
+   */
+  getGateSatisfyingNativeExtensionToolNames(): ReadonlySet<string> {
+    return new Set(
+      this._entries
+        .filter(e => e.extensionSemantics === ExtensionToolSemantics.GATE_SATISFYING)
+        .map(e => e.name)
+    );
   }
 
   /**
@@ -972,6 +998,10 @@ export function buildToolSurfaceCatalog(
     if (tool.type === ProjectToolType.EXTENSION) {
       const isObserveOnly = !!(tool as { observeOnly?: boolean }).observeOnly;
       const extKind: ToolSurfaceKind = isObserveOnly ? 'OBSERVE_ONLY' : 'EXTENSION_TOOL';
+      // zog2.10: derive explicit two-value semantics for audit/status wording.
+      const extSemantics = normalizeExtensionToolSemantics(
+        tool as { observeOnly?: boolean; semantics?: ExtensionToolSemantics }
+      );
       const extSurface = deriveToolPromptSurface(
         tool.name, extKind, false, false,
         (tool as { description?: string }).description
@@ -989,6 +1019,7 @@ export function buildToolSurfaceCatalog(
         hidden: false,
         deprecated: false,
         observeOnly: isObserveOnly,
+        extensionSemantics: extSemantics,
         rtkToolClass: 'project_configured',
         sideEffectContract: 'unknown',
         configEntry: tool,

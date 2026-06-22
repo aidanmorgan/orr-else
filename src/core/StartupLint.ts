@@ -68,6 +68,12 @@ export interface StartupLintCheckFunctions {
   checkPromptSurfaceValid: VoidCheck;
   checkRequiredToolVerifiers: VoidCheck;
   checkStartupProbeAdmission: AsyncVoidCheck;
+  /**
+   * zog2.10: verify that every gate-satisfying native extension tool appearing in
+   * requiredTools has a resolvable Pi-tool-call schema id (so dsm2.8 mutation
+   * revalidation can run at TOOL_CALL time).
+   */
+  checkGateSatisfyingNativeToolContracts: VoidCheck;
 }
 
 // ---------------------------------------------------------------------------
@@ -161,6 +167,8 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
   const { validateRequiredToolVerifiers } = await import('./CoordinatorVerifierGate.js');
   const { runStartupProbeAdmission } = await import('../plugins/projectTools/readinessProbe.js');
 
+  const { resolvePiToolCallSchemaId } = await import('./PiToolCallSchemas.js');
+
   const resolvedChecks: StartupLintCheckFunctions = {
     checkCatalogValid: checks?.checkCatalogValid ?? (() => {
       if (catalog) assertCatalogValid(catalog);
@@ -184,6 +192,45 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
         eventStore
       );
     }),
+    checkGateSatisfyingNativeToolContracts: checks?.checkGateSatisfyingNativeToolContracts ?? (() => {
+      if (!catalog) return;
+      // zog2.10: verify every gate-satisfying native extension tool in requiredTools
+      // has a resolvable Pi-tool-call schema id (so dsm2.8 mutation revalidation works).
+      const gateSatisfyingNames = catalog.getGateSatisfyingNativeExtensionToolNames();
+      if (gateSatisfyingNames.size === 0) return;
+
+      // Collect all required tool names across all states and actions.
+      const requiredToolNames = new Set<string>();
+      for (const state of Object.values(startupConfig.states ?? {})) {
+        for (const rt of (state as import('./domain/StateModels.js').SDLCState).requiredTools ?? []) {
+          requiredToolNames.add(typeof rt === 'string' ? rt : rt.name);
+        }
+        for (const action of (state as import('./domain/StateModels.js').SDLCState).actions ?? []) {
+          for (const rt of action.requiredTools ?? []) {
+            requiredToolNames.add(typeof rt === 'string' ? rt : rt.name);
+          }
+        }
+      }
+
+      for (const toolName of gateSatisfyingNames) {
+        if (!requiredToolNames.has(toolName)) continue;
+        // The tool is in requiredTools — verify it has a resolvable schema id.
+        // resolvePiToolCallSchemaId always returns a value (falls back to NATIVE),
+        // so this check is structural: if the catalog entry is missing it would
+        // have failed the catalog check already. Confirm the schema is registered.
+        const schemaId = resolvePiToolCallSchemaId(toolName);
+        try {
+          schemaRegistry.getValidator(schemaId);
+        } catch {
+          throw new Error(
+            `[zog2.10] Gate-satisfying native extension tool "${toolName}" is listed in requiredTools ` +
+            `but its Pi-tool-call schema id "${schemaId}" is not registered in the schema registry. ` +
+            `dsm2.8 mutation revalidation requires a registered schema for every gate-satisfying native tool. ` +
+            `Either register the schema or declare "${toolName}" as observeOnly:true (then remove from requiredTools).`
+          );
+        }
+      }
+    }),
   };
 
   // ── Run checks — collect all blockers ──────────────────────────────────────
@@ -194,6 +241,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     { ruleCode: 'TOOL_SCHEMA_CONTRACTS_VALID', source: 'assertToolSchemaContractsValid', fn: resolvedChecks.checkToolSchemaContractsValid },
     { ruleCode: 'PROMPT_SURFACE_VALID', source: 'assertPromptSurfaceValid', fn: resolvedChecks.checkPromptSurfaceValid },
     { ruleCode: 'REQUIRED_TOOL_VERIFIERS', source: 'validateRequiredToolVerifiers', fn: resolvedChecks.checkRequiredToolVerifiers },
+    { ruleCode: 'GATE_SATISFYING_NATIVE_TOOL_CONTRACTS', source: 'checkGateSatisfyingNativeToolContracts', fn: resolvedChecks.checkGateSatisfyingNativeToolContracts },
   ];
 
   for (const { ruleCode, source, fn } of syncChecks) {
