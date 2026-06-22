@@ -2512,7 +2512,7 @@ interface SignalingHealthSummary {
  * Bounded evidence summary for one required tool in the harness_status teammate surface (zog2.20).
  * Sourced exclusively from CanonicalToolEvidence (runVerifierGate); never from logs/tmux/otel/paths.
  */
-interface RequiredToolEvidenceSummary {
+export interface RequiredToolEvidenceSummary {
   /** Tool name. */
   tool: string;
   /** Verifier verdict when a callback ran (absent for did-not-run blocks). */
@@ -2522,9 +2522,9 @@ interface RequiredToolEvidenceSummary {
 }
 
 /** Char cap for the requiredToolEvidence block in flowStatusText (prompt-size bound, zog2.20). */
-const REQUIRED_TOOL_EVIDENCE_TEXT_CAP = 1200;
+export const REQUIRED_TOOL_EVIDENCE_TEXT_CAP = 1200;
 
-interface FlowStatusDetails {
+export interface FlowStatusDetails {
   mode: 'teammate' | 'coordinator' | 'inactive';
   beadId?: string;
   stateId?: string;
@@ -2720,7 +2720,7 @@ async function flowStatusDetails(services: RuntimeServices, session: ExtensionSe
   };
 }
 
-function flowStatusText(details: FlowStatusDetails): string {
+export function flowStatusText(details: FlowStatusDetails): string {
   const projectToolStatus = projectToolStatusText(details.configuredProjectTools);
 
   if (details.mode === 'teammate') {

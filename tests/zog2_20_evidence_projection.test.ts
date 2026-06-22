@@ -17,11 +17,15 @@
  * (c) Malformed rtkSummary (owningFile not .ts / empty schemaTypeName) ->
  *     summaryValid:false while semanticArtifactPresent stays true.
  * (d) Built-in tool evidence (git_history) path.
- * (e) Status output prompt/token-size bound: serialized requiredToolEvidence
- *     stays under a fixed char cap.
+ * (e) Status output prompt/token-size bound: flowStatusText text builder stays under
+ *     REQUIRED_TOOL_EVIDENCE_TEXT_CAP — uses the REAL production path, not a reimplementation.
+ * (g) REAL harness_status surface: flowStatusText with requiredToolEvidence populated from
+ *     canonicalEvidence — mutation-verified (removing requiredToolEvidence turns it red).
+ * (h) REAL pre_signal_audit path: evaluateGateReadiness with required tools carrying
+ *     canonical evidence — mutation-verified (dropping evidence attachment turns it red).
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -44,6 +48,17 @@ import {
 } from '../src/core/ToolEvidenceHandle.js';
 import { DomainEventName, ToolResultStatus } from '../src/constants/domain.js';
 import type { DomainEvent } from '../src/core/EventStoreTypes.js';
+import {
+  flowStatusText,
+  REQUIRED_TOOL_EVIDENCE_TEXT_CAP,
+  type FlowStatusDetails,
+} from '../src/extension.js';
+import {
+  evaluateGateReadiness,
+} from '../src/extension/WorkerRunController.js';
+import { ActionType } from '../src/constants/domain.js';
+import type { SDLCState, TeammateAction } from '../src/core/domain/StateModels.js';
+import type { ActiveRun } from '../src/extension/SessionTypes.js';
 
 // ---------------------------------------------------------------------------
 // Shared store doubles (mirrors zog2_4_verifier_gate_evidence.test.ts)
@@ -516,11 +531,13 @@ describe('(d) built-in tool evidence path', () => {
 });
 
 // ---------------------------------------------------------------------------
-// (e) Status output prompt/token-size bound
+// (e) Status output prompt/token-size bound — uses the REAL flowStatusText
+//     production builder (not a reimplementation of gate.perTool.map()).
+//     The prompt/token bound being asserted is exactly what production emits.
 // ---------------------------------------------------------------------------
 
-describe('(e) status output token-size bound', () => {
-  it('serialized requiredToolEvidence for many tools stays under 4000 chars', async () => {
+describe('(e) status output token-size bound via REAL flowStatusText', () => {
+  it('flowStatusText requiredToolEvidence block for 20 tools stays under REQUIRED_TOOL_EVIDENCE_TEXT_CAP', async () => {
     const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-20-e-')));
     try {
       const store = new MultiEventStore();
@@ -546,24 +563,52 @@ describe('(e) status output token-size bound', () => {
 
       const gate = await runVerifierGate(BASE_CTX, tools, store);
 
-      // Serialize requiredToolEvidence (the JSON output for harness_status)
+      // Build requiredToolEvidence the same way flowStatusDetails does (zog2.20).
       const requiredToolEvidence = gate.perTool.map(pt => ({
         tool: pt.tool,
-        verdict: pt.verdict,
+        ...(pt.verdict !== undefined ? { verdict: pt.verdict } : {}),
         canonicalEvidence: pt.canonicalEvidence,
       }));
 
-      const serialized = JSON.stringify(requiredToolEvidence);
-      // Must be under 6000 chars for 20 tools (the design calls for bounded per-tool output;
-      // each tool's canonicalEvidence is bounded to essential identifiers only).
-      expect(serialized.length).toBeLessThan(6000);
+      // Use the REAL flowStatusText production builder — not a reimplementation.
+      // This asserts the prompt/token bound that production actually emits.
+      const details: FlowStatusDetails = {
+        mode: 'teammate',
+        beadId: BASE_CTX.beadId,
+        stateId: BASE_CTX.stateId,
+        actionId: BASE_CTX.actionId,
+        projectRoot: '/test/root',
+        configPath: '/test/harness.yaml',
+        worktreePath: '/test/worktree',
+        elapsedSeconds: 0,
+        checklist: { loaded: 0, mandatoryOutstanding: 0 },
+        completedActionsKnown: 0,
+        checkpoint: { accepted: true },
+        nextHarnessAction: 'continue',
+        requiredToolEvidence,
+      };
+      const text = flowStatusText(details);
 
-      // Every entry must have canonicalEvidence populated
-      for (const rte of requiredToolEvidence) {
-        expect(rte.canonicalEvidence).toBeDefined();
-        expect(rte.canonicalEvidence.semanticArtifactPresent).toBe(true);
+      // The text must contain the required-tool evidence block
+      expect(text).toContain('Required tool evidence:');
+
+      // Extract just the requiredToolEvidence block from the text output
+      const evidenceStartIdx = text.indexOf('Required tool evidence:');
+      const evidenceBlock = text.slice(evidenceStartIdx);
+
+      // The block must be at most REQUIRED_TOOL_EVIDENCE_TEXT_CAP chars (the production cap).
+      // The sentinel '\n  [evidence truncated]' is appended after slicing to cap.
+      expect(evidenceBlock.length).toBeLessThanOrEqual(REQUIRED_TOOL_EVIDENCE_TEXT_CAP + '\n  [evidence truncated]'.length);
+
+      // With 20 tools the block must be truncated (exceeds the cap)
+      expect(evidenceBlock).toContain('[evidence truncated]');
+
+      // Every tool's perTool entry must have canonicalEvidence populated (pre-cap assertion)
+      for (const pt of gate.perTool) {
+        expect(pt.canonicalEvidence).toBeDefined();
+        expect(pt.canonicalEvidence.semanticArtifactPresent).toBe(true);
         // No raw fields inlined
-        expect((rte.canonicalEvidence as Record<string, unknown>)['semanticArtifactPath']).toBeUndefined();
+        expect((pt.canonicalEvidence as Record<string, unknown>)['semanticArtifactPath']).toBeUndefined();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -612,5 +657,393 @@ describe('(f) mixed PASSED + missing evidence', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (g) REAL harness_status surface — flowStatusText with requiredToolEvidence
+//     populated from canonicalEvidence, including REQUIRED_TOOL_EVIDENCE_TEXT_CAP
+//     truncation path.
+//
+// MUTATION VERIFICATION:
+//   Setting `requiredToolEvidence = undefined` in the FlowStatusDetails object
+//   (simulating the mutation in extension.ts where the assignment is dropped)
+//   must turn these tests red — verifying the tests actually exercise the
+//   real production code path rather than a redundant inline reimplementation.
+// ---------------------------------------------------------------------------
+
+describe('(g) REAL harness_status surface — flowStatusText + requiredToolEvidence', () => {
+  it('flowStatusText emits "Required tool evidence:" block with canonicalEvidence fields', async () => {
+    const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-20-g1-')));
+    try {
+      const artifactPath = path.join(tmpDir, 'artifact.json');
+      fs.writeFileSync(artifactPath, JSON.stringify({ result: 'ok' }), 'utf8');
+
+      const handle = makeHandle('my_tool_g', artifactPath, tmpDir);
+      verifier.register('my_tool_g', (): VerifyResult => ({ verdict: VerifyVerdict.PASS, reasons: [] }));
+      registered.push('my_tool_g');
+
+      const event = makeEvent(DomainEventName.PROJECT_TOOL_SUCCEEDED, {
+        tool: 'my_tool_g', status: ToolResultStatus.PASSED, outputFile: artifactPath,
+        evidenceHandle: handle,
+      });
+
+      const gate = await runVerifierGate(BASE_CTX, ['my_tool_g'], new SingleEventStore(event));
+
+      // Build requiredToolEvidence the same way flowStatusDetails does.
+      const requiredToolEvidence = gate.perTool.map(pt => ({
+        tool: pt.tool,
+        ...(pt.verdict !== undefined ? { verdict: pt.verdict } : {}),
+        canonicalEvidence: pt.canonicalEvidence,
+      }));
+
+      // Construct the FlowStatusDetails the way flowStatusDetails would.
+      const details: FlowStatusDetails = {
+        mode: 'teammate',
+        beadId: 'bd-zog2-20',
+        stateId: 'Implementing',
+        actionId: 'code',
+        projectRoot: '/test/root',
+        configPath: '/test/harness.yaml',
+        worktreePath: '/test/worktree',
+        elapsedSeconds: 42,
+        checklist: { loaded: 1, mandatoryOutstanding: 0 },
+        completedActionsKnown: 1,
+        checkpoint: { accepted: true },
+        nextHarnessAction: 'continue',
+        requiredToolEvidence,   // ← populated from canonicalEvidence
+      };
+
+      const text = flowStatusText(details);
+
+      // MUTATION-TEST anchor: these assertions FAIL if requiredToolEvidence is undefined.
+      expect(text).toContain('Required tool evidence:');
+      expect(text).toContain('my_tool_g:');
+      // invocationId must appear in the text output
+      expect(text).toContain('inv-my_tool_g-zog2-20');
+      // runStatus from handle
+      expect(text).toContain('runStatus=PASSED');
+      // semanticArtifactPresent:true
+      expect(text).toContain('semanticArtifact=present');
+
+      // Without requiredToolEvidence, the block must be absent.
+      const detailsNoEvidence: FlowStatusDetails = { ...details, requiredToolEvidence: undefined };
+      const textNoEvidence = flowStatusText(detailsNoEvidence);
+      expect(textNoEvidence).not.toContain('Required tool evidence:');
+      expect(textNoEvidence).not.toContain('inv-my_tool_g-zog2-20');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('flowStatusText truncates the evidence block at REQUIRED_TOOL_EVIDENCE_TEXT_CAP', () => {
+    // Build a FlowStatusDetails with many long invocation IDs to force truncation.
+    const longInvId = 'a'.repeat(100);
+    const requiredToolEvidence = Array.from({ length: 15 }, (_, i) => ({
+      tool: `tool_${i}`,
+      verdict: 'PASS' as string,
+      canonicalEvidence: {
+        invocationId: `${longInvId}-${i}`,
+        runStatus: 'PASSED' as const,
+        semanticArtifactPresent: true as const,
+        sourceStateId: 'Implementing',
+        sourceActionId: 'code',
+        summaryPresent: false as const,
+        summaryValid: false as const,
+      },
+    }));
+
+    const details: FlowStatusDetails = {
+      mode: 'teammate',
+      beadId: 'bd-trunc',
+      stateId: 'Implementing',
+      actionId: 'code',
+      projectRoot: '/test',
+      configPath: '/test/harness.yaml',
+      worktreePath: '/test',
+      elapsedSeconds: 0,
+      checklist: { loaded: 0, mandatoryOutstanding: 0 },
+      completedActionsKnown: 0,
+      checkpoint: { accepted: true },
+      nextHarnessAction: 'continue',
+      requiredToolEvidence,
+    };
+
+    const text = flowStatusText(details);
+
+    // MUTATION-TEST anchor: truncation ONLY happens when the real cap is applied.
+    expect(text).toContain('Required tool evidence:');
+    expect(text).toContain('[evidence truncated]');
+
+    // Extract just the evidence block to verify the cap.
+    const evidenceStartIdx = text.indexOf('Required tool evidence:');
+    const evidenceBlock = text.slice(evidenceStartIdx);
+    // The evidence block (from header to end) must not exceed cap + sentinel overhead.
+    expect(evidenceBlock.length).toBeLessThanOrEqual(
+      REQUIRED_TOOL_EVIDENCE_TEXT_CAP + '\n  [evidence truncated]'.length
+    );
+
+    // Without requiredToolEvidence the truncation sentinel must not appear.
+    const detailsNoEvidence: FlowStatusDetails = { ...details, requiredToolEvidence: undefined };
+    const textNoEvidence = flowStatusText(detailsNoEvidence);
+    expect(textNoEvidence).not.toContain('[evidence truncated]');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (h) REAL pre_signal_audit path — evaluateGateReadiness with required tools
+//     that carry canonical handles, asserting requiredTools[].evidence is
+//     populated from canonicalEvidence.
+//
+// MUTATION VERIFICATION:
+//   Dropping the `evidence` attachment in WorkerRunController.ts
+//   (commenting out `...(evidence !== undefined ? { evidence } : {})`) must
+//   turn these tests red — verifying the test exercises the real attachment path.
+// ---------------------------------------------------------------------------
+
+describe('(h) REAL pre_signal_audit path — evaluateGateReadiness requiredTools[].evidence', () => {
+  it('each requiredTools[] entry carries canonical evidence snapshot from the gate', async () => {
+    const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-20-h1-')));
+    try {
+      const artifactPath = path.join(tmpDir, 'artifact.json');
+      fs.writeFileSync(artifactPath, JSON.stringify({ result: 'ok' }), 'utf8');
+
+      const handle = makeHandle('audit_tool', artifactPath, tmpDir, {
+        invocationId: 'inv-audit-tool-zog2-20-h',
+        admittedExecutionBoundary: 'bead:bd-zog2-20-h/state:Implementing/action:code',
+      });
+      verifier.register('audit_tool', (): VerifyResult => ({ verdict: VerifyVerdict.PASS, reasons: [] }));
+      registered.push('audit_tool');
+
+      const toolEvent = makeEvent(DomainEventName.PROJECT_TOOL_SUCCEEDED, {
+        tool: 'audit_tool', status: ToolResultStatus.PASSED, outputFile: artifactPath,
+        evidenceHandle: handle,
+      });
+
+      // Minimal mocked services for evaluateGateReadiness.
+      // The key is latestToolResultEvent — runVerifierGate reads this.
+      const INIT_TIMESTAMP = '2024-01-01T10:00:00.000Z';
+      const services = {
+        flowManager: { nextState: vi.fn().mockReturnValue('completed') },
+        eventStore: {
+          latestProjectToolFailureLimitEvent: vi.fn().mockResolvedValue(undefined),
+          projectBead: vi.fn().mockResolvedValue({ checklists: {} }),
+          projectBeadStateChart: vi.fn().mockResolvedValue({
+            beadId: 'bd-zog2-20-h',
+            handovers: {},
+            completedActionIds: [],
+            checkedItems: {},
+            addedChecklistItems: [],
+            checkpoints: [],
+            reviewArtifacts: [],
+            transitions: [],
+          }),
+          eventsForBead: vi.fn().mockResolvedValue([
+            {
+              id: 'evt-init-h',
+              type: DomainEventName.STATE_RUN_INITIALIZED,
+              timestamp: INIT_TIMESTAMP,
+              sessionId: 's1',
+              data: {
+                beadId: 'bd-zog2-20-h',
+                stateId: 'Implementing',
+                actionId: 'code',
+                promptProvenanceResolutionFailed: true,
+              },
+            },
+          ]),
+          // latestToolResultEvent is what runVerifierGate calls for each tool.
+          latestToolResultEvent: vi.fn().mockResolvedValue(toolEvent),
+        },
+        requiredToolResolver: {
+          resolve: vi.fn().mockResolvedValue({ toolNames: ['audit_tool'] }),
+        },
+        planWriteSet: {
+          validatePlanContract: vi.fn().mockResolvedValue({ passed: true }),
+          resolve: vi.fn().mockResolvedValue({ allowedWriteSet: [] }),
+        },
+        transactionalStateGuard: {
+          validateSuccessReadOnly: vi.fn().mockResolvedValue({ passed: true }),
+        },
+        configLoader: {
+          load: vi.fn().mockResolvedValue({}),
+          getConfigPath: vi.fn().mockReturnValue('/fake/harness.yaml'),
+        },
+        artifactPaths: {
+          resolve: vi.fn().mockResolvedValue({ artifactPaths: {} }),
+        },
+        projectRoot: tmpDir,
+      } as any;
+
+      const action: TeammateAction = {
+        id: 'code',
+        type: ActionType.PROMPT,
+      };
+      const state: SDLCState = {
+        id: 'Implementing',
+        identity: { role: 'Implementer', expertise: 'Code', constraints: [] },
+        actions: [action],
+        transitions: { SUCCESS: 'completed', FAILURE: 'Implementing' },
+        requiredTools: ['audit_tool'],
+      } as unknown as SDLCState;
+      const activeRun: ActiveRun = {
+        beadId: 'bd-zog2-20-h',
+        stateId: 'Implementing',
+        state,
+        action,
+        requiredItems: [],
+        startedAt: Date.now(),
+        worklogManager: { appendEntry: vi.fn() } as any,
+        checkpointAccepted: true,
+        parentSequenceCompleted: false,
+        completedActionIds: [],
+        handoverSummary: undefined,
+      };
+
+      const config = {
+        settings: {
+          startState: 'Implementing',
+          harnessRestartEvent: 'HARNESS_RESTART',
+          contextRestartEvent: 'CONTEXT_RESTART',
+        },
+        statechart: {
+          terminalStates: ['completed'],
+          advanceOutcomes: ['SUCCESS'],
+          failedOutcomes: ['FAILURE'],
+          blockedOutcomes: ['BLOCKED'],
+          customOutcomes: [],
+        },
+        states: {},
+      } as any;
+
+      const obs = { getToolResult: vi.fn().mockReturnValue(undefined) } as any;
+
+      const gate = await evaluateGateReadiness(
+        activeRun, 'SUCCESS', services, { activeRun }, obs, config, true
+      );
+
+      // MUTATION-TEST anchor: if `evidence` is dropped in auditRequiredToolsArtifactPresence,
+      // requiredTools[0].evidence will be undefined and these assertions will fail.
+      expect(gate.requiredTools).toHaveLength(1);
+      const entry = gate.requiredTools[0];
+      expect(entry.name).toBe('audit_tool');
+      expect(entry.state).toBe('passed');
+      expect(entry.evidence).toBeDefined();
+
+      // The evidence must carry the canonical snapshot fields.
+      const ce = entry.evidence!;
+      expect(ce.invocationId).toBe('inv-audit-tool-zog2-20-h');
+      expect(ce.runStatus).toBe('PASSED');
+      expect(ce.semanticArtifactPresent).toBe(true);
+      expect(ce.sourceStateId).toBe('Implementing');
+      expect(ce.sourceActionId).toBe('code');
+
+      // No raw handle fields must be inlined in evidence.
+      expect((ce as Record<string, unknown>)['semanticArtifactPath']).toBeUndefined();
+      expect((ce as Record<string, unknown>)['admittedHarnessFingerprint']).toBeUndefined();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('never_invoked entry also has evidence with diagnostic (not just passed entries)', async () => {
+    // MUTATION-TEST anchor: the evidence attachment is spread-conditional in WRC —
+    // if the condition is removed, never_invoked entries would also lose evidence.
+    const services = {
+      flowManager: { nextState: vi.fn().mockReturnValue('completed') },
+      eventStore: {
+        latestProjectToolFailureLimitEvent: vi.fn().mockResolvedValue(undefined),
+        projectBead: vi.fn().mockResolvedValue({ checklists: {} }),
+        projectBeadStateChart: vi.fn().mockResolvedValue({
+          beadId: 'bd-zog2-20-h2',
+          handovers: {},
+          completedActionIds: [],
+          checkedItems: {},
+          addedChecklistItems: [],
+          checkpoints: [],
+          reviewArtifacts: [],
+          transitions: [],
+        }),
+        eventsForBead: vi.fn().mockResolvedValue([
+          {
+            id: 'evt-init-h2',
+            type: DomainEventName.STATE_RUN_INITIALIZED,
+            timestamp: '2024-01-01T10:00:00.000Z',
+            sessionId: 's1',
+            data: {
+              beadId: 'bd-zog2-20-h2',
+              stateId: 'Implementing',
+              actionId: 'code',
+              promptProvenanceResolutionFailed: true,
+            },
+          },
+        ]),
+        // never_invoked: no event for this tool
+        latestToolResultEvent: vi.fn().mockResolvedValue(undefined),
+      },
+      requiredToolResolver: {
+        resolve: vi.fn().mockResolvedValue({ toolNames: ['absent_tool'] }),
+      },
+      planWriteSet: {
+        validatePlanContract: vi.fn().mockResolvedValue({ passed: true }),
+        resolve: vi.fn().mockResolvedValue({ allowedWriteSet: [] }),
+      },
+      transactionalStateGuard: {
+        validateSuccessReadOnly: vi.fn().mockResolvedValue({ passed: true }),
+      },
+      configLoader: {
+        load: vi.fn().mockResolvedValue({}),
+        getConfigPath: vi.fn().mockReturnValue('/fake/harness.yaml'),
+      },
+      artifactPaths: {
+        resolve: vi.fn().mockResolvedValue({ artifactPaths: {} }),
+      },
+      projectRoot: '/fake/root',
+    } as any;
+
+    const action: TeammateAction = { id: 'code', type: ActionType.PROMPT };
+    const state: SDLCState = {
+      id: 'Implementing',
+      identity: { role: 'Implementer', expertise: 'Code', constraints: [] },
+      actions: [action],
+      transitions: { SUCCESS: 'completed', FAILURE: 'Implementing' },
+      requiredTools: ['absent_tool'],
+    } as unknown as SDLCState;
+    const activeRun: ActiveRun = {
+      beadId: 'bd-zog2-20-h2',
+      stateId: 'Implementing',
+      state,
+      action,
+      requiredItems: [],
+      startedAt: Date.now(),
+      worklogManager: { appendEntry: vi.fn() } as any,
+      checkpointAccepted: true,
+      parentSequenceCompleted: false,
+      completedActionIds: [],
+      handoverSummary: undefined,
+    };
+
+    const config = {
+      settings: { startState: 'Implementing', harnessRestartEvent: 'HARNESS_RESTART', contextRestartEvent: 'CONTEXT_RESTART' },
+      statechart: { terminalStates: ['completed'], advanceOutcomes: ['SUCCESS'], failedOutcomes: ['FAILURE'], blockedOutcomes: ['BLOCKED'], customOutcomes: [] },
+      states: {},
+    } as any;
+
+    const obs = { getToolResult: vi.fn().mockReturnValue(undefined) } as any;
+
+    const gate = await evaluateGateReadiness(
+      activeRun, 'SUCCESS', services, { activeRun }, obs, config, true
+    );
+
+    expect(gate.ready).toBe(false);
+    expect(gate.requiredTools).toHaveLength(1);
+    const entry = gate.requiredTools[0];
+    expect(entry.name).toBe('absent_tool');
+    expect(entry.state).toBe('never_invoked');
+
+    // MUTATION-TEST anchor: dropping the evidence spread in WRC must make this fail.
+    expect(entry.evidence).toBeDefined();
+    expect(entry.evidence!.semanticArtifactPresent).toBe(false);
+    expect(typeof entry.evidence!.diagnostic).toBe('string');
   });
 });
