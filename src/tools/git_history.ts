@@ -41,6 +41,7 @@ import {
   type ToolEvidenceHandle,
 } from '../core/ToolEvidenceHandle.js';
 import { nodeRuntimeEnvironment, type RuntimeEnvironment } from '../core/RuntimeEnvironment.js';
+import { EnvVars } from '../constants/infra.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -525,7 +526,9 @@ function resolveExecutionIdentity(env: RuntimeEnvironment): {
   const stateId = env.env('PI_STATE_ID') || 'unknown';
   const actionId = env.env('PI_ACTION_ID') || 'unknown';
   const admittedExecutionBoundary = `bead:${beadId}/state:${stateId}/action:${actionId}`;
-  const admittedHarnessFingerprint = env.env('PI_HARNESS_FINGERPRINT') || 'unknown';
+  // pi-experiment-1elr.6: HARNESS_FINGERPRINT is now canonical in EnvVars.
+  // 'unknown' is the fallback ONLY for the genuine pre-admission / no-coordinator case.
+  const admittedHarnessFingerprint = env.env(EnvVars.HARNESS_FINGERPRINT) || 'unknown';
   const outDirEnv = env.env('PI_TOOL_OUTPUT_DIR');
   const toolOutputRoot = outDirEnv ? path.resolve(outDirEnv) : '';
   return { invocationId, admittedExecutionBoundary, admittedHarnessFingerprint, toolOutputRoot };

@@ -133,6 +133,13 @@ export interface StartupLintArgs {
    * When omitted, the default implementations are used (real checks).
    */
   checks?: Partial<StartupLintCheckFunctions>;
+  /**
+   * pi-experiment-1elr.6: admitted harness fingerprint computed before or during lint.
+   * When provided, it is included on the HARNESS_STARTUP_LINT_SUCCEEDED event payload
+   * so downstream consumers (HARNESS_STARTED, STATE_RUN_INITIALIZED, tool evidence
+   * handles) can reference the same single admitted value.
+   */
+  admittedHarnessFingerprint?: string | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +188,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     hostSdkFingerprint,
     interactiveOperatorMode,
     checks,
+    admittedHarnessFingerprint,
   } = args;
 
   const reportPath = startupLintReportPath(projectRoot);
@@ -329,6 +337,10 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     await eventStore.record(DomainEventName.HARNESS_STARTUP_LINT_SUCCEEDED, {
       reportPath,
       checkCount: syncChecks.length + 1, // +1 for probe admission
+      // pi-experiment-1elr.6: carry the admission fingerprint on the lint-succeeded
+      // event so consumers can reference the same value as HARNESS_STARTED and
+      // STATE_RUN_INITIALIZED carry.
+      ...(admittedHarnessFingerprint !== undefined ? { admittedHarnessFingerprint } : {}),
     }).catch(() => {});
   } else {
     await eventStore.record(DomainEventName.HARNESS_STARTUP_LINT_FAILED, {

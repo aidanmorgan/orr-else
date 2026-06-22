@@ -403,8 +403,11 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
   // pi-experiment-1elr.10: added lifecycleState, supervisorHealthStage, runMode
   // as typed optional fields (present in worker-mode HARNESS_STARTED via
   // buildLifecycleEventFields; absent in coordinator-mode /orr-else path).
+  // pi-experiment-1elr.6: admittedHarnessFingerprint added as optional field —
+  //   present on both coordinator and worker HARNESS_STARTED when admission
+  //   fingerprint has been computed.
   [DomainEventName.HARNESS_STARTED]: {
-    version: 2,
+    version: 3,
     replayImpact: 'AUDIT',
     optionalFields: [
       'beadId', 'requestedBeadId', 'mode', 'version',
@@ -412,16 +415,20 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
       // Present in worker-mode SESSION_START HARNESS_STARTED via buildLifecycleEventFields.
       // Values are PiLifecycleState / SupervisorHealthStage / RunMode enum members.
       'lifecycleState', 'supervisorHealthStage', 'runMode',
+      // pi-experiment-1elr.6: admission fingerprint carried on HARNESS_STARTED.
+      'admittedHarnessFingerprint',
     ]
   },
 
   // pi-experiment-1elr.1: startup lint ordering events.
   // HARNESS_STARTUP_LINT_SUCCEEDED: emitted once when all startup admission
   //   checks pass. Carries: { reportPath, checkCount }. replayImpact: AUDIT.
+  // pi-experiment-1elr.6: admittedHarnessFingerprint added as optional field —
+  //   carries the coordinator-computed admission fingerprint for replay verification.
   [DomainEventName.HARNESS_STARTUP_LINT_SUCCEEDED]: {
-    version: 1,
+    version: 2,
     replayImpact: 'AUDIT',
-    optionalFields: ['checkCount']
+    optionalFields: ['checkCount', 'admittedHarnessFingerprint']
   },
   // HARNESS_STARTUP_LINT_FAILED: emitted (best-effort) when startup lint
   //   aggregation detects one or more blockers. Carries: { reportPath,

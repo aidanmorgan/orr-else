@@ -104,6 +104,7 @@ import { HANDOFF_BOUNDARY_IDS } from './core/HandoffSchemas.js';
 import { PI_HOST_BOUNDARY_IDS } from './core/PiHostInventory.js';
 import { TRUST_BOUNDARY_IDS, computeTrustFingerprint } from './core/ProjectTrustInventory.js';
 import { EXECUTION_BOUNDARY_IDS, computeExecutionBoundaryFingerprint } from './core/PiExecutionBoundaryInventory.js';
+import { computeAdmittedHarnessFingerprint, computeStatechartHash, buildSchemaVersionStrings } from './core/AdmittedFingerprint.js';
 import { resolvePromptProvenance, detectStaleProvenanceEntries, computeCurrentStateConfigHash, type PromptProvenanceEntry } from './core/PromptProvenanceService.js';
 // resolvePiSkillPathsForState moved to ./extension/WorkerContextResolver.ts
 // digestStableBlock / StableBootstrapInputs moved to ./extension/WorkerContextResolver.ts
@@ -2862,7 +2863,9 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
   // pi-experiment-1elr.1: the startup-started event is recorded AFTER lint + all hard
   // substrates succeed (see below). Capture the payload fields now so the record
   // call can be made at the correct ordering point without repeating the lookups.
-  const harnessStartedPayload = {
+  // pi-experiment-1elr.6: harnessStartedPayload is let so we can add
+  // admittedHarnessFingerprint after the catalog and lint data are available.
+  let harnessStartedPayload: Record<string, unknown> = {
     beadId: options.beadId,
     maxSlots: options.maxSlots,
     autoContinue: options.autoContinue,
@@ -2940,6 +2943,44 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
   // registrations and core reads ONLY the per-runtime set — never the globals.
   services.registrySet?.drainFromGlobals?.();
 
+  // ── pi-experiment-1elr.6: compute admission-time fingerprint ────────────────
+  // Computed here — after catalog, schemaRegistry, verifierRegistry, trust, and
+  // boundary data are all available — so it folds the full startup surface.
+  // Threaded into runStartupLint (carried on HARNESS_STARTUP_LINT_SUCCEEDED) and
+  // into harnessStartedPayload (carried on HARNESS_STARTED) and into
+  // session.admittedHarnessFingerprint (carried on STATE_RUN_INITIALIZED etc.
+  // via the coordinator's TeammateFactory spawn env injection below).
+  const coordinatorAdmittedFingerprint: string = computeAdmittedHarnessFingerprint({
+    buildProvenance: buildProvenance ?? undefined,
+    statechartHash: computeStatechartHash(
+      startupConfig.states as Record<string, unknown> | undefined
+    ),
+    toolSurfaceFingerprint: startupCatalogForLint?.computeSurfaceFingerprint(),
+    manifestFingerprint: startupCatalogForLint?.computeManifestFingerprint(),
+    verifierNames: services.registrySet.verifier.names(),
+    schemaVersions: buildSchemaVersionStrings(schemaRegistry.entries()),
+    trustFingerprint: (() => {
+      try {
+        const activeToolNames = (typeof (pi as any).getActiveTools === 'function')
+          ? ((pi as any).getActiveTools() as string[])
+          : [];
+        return computeTrustFingerprint({ projectRoot: services.projectRoot, hostSdkFingerprint, activeToolNames });
+      } catch { return undefined; }
+    })(),
+    boundaryFingerprint: (() => {
+      try { return computeExecutionBoundaryFingerprint(services.projectRoot); } catch { return undefined; }
+    })(),
+  });
+  // Carry on the coordinator-side HARNESS_STARTED payload.
+  harnessStartedPayload = { ...harnessStartedPayload, admittedHarnessFingerprint: coordinatorAdmittedFingerprint };
+  // Store on session so TeammateFactory spawn (below) can inject it into worker env.
+  // This is the coordinator's admitted fingerprint — workers inherit it so their
+  // tool evidence handles carry the same value instead of 'unknown'.
+  session.admittedHarnessFingerprint = coordinatorAdmittedFingerprint;
+  // pi-experiment-1elr.6: set process.env so teammates.ts spawn path reads it via
+  // process.env[EnvVars.HARNESS_FINGERPRINT] and injects it into worker spawn env.
+  process.env[EnvVars.HARNESS_FINGERPRINT] = coordinatorAdmittedFingerprint;
+
   // ── pi-experiment-1elr.1: aggregated startup lint ─────────────────────────
   // Run all startup admission checks (catalog/schema-registry/tool-schema/
   // prompt-surface lints, required-tool verifier validation, readiness-probe
@@ -2967,6 +3008,7 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
     eventStore: services.eventStore,
     hostSdkFingerprint,
     interactiveOperatorMode: ctx.hasUI,
+    admittedHarnessFingerprint: coordinatorAdmittedFingerprint,
   });
   if (!lintReport.ok) {
     const firstBlocker = lintReport.blockers[0]?.message ?? 'startup lint failed';

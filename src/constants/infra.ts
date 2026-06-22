@@ -244,7 +244,11 @@ export const EnvVars = {
   // conformance tests. When set, conformance tests read this path instead of
   // the default cerdiwen location. If the path does not exist, cerdiwen-specific
   // conformance tests are skipped (opt-in/skip-if-absent pattern).
-  CONFORMANCE_CONFIG: 'ORR_ELSE_CONFORMANCE_CONFIG'
+  CONFORMANCE_CONFIG: 'ORR_ELSE_CONFORMANCE_CONFIG',
+  // pi-experiment-1elr.6: admitted harness fingerprint injected into worker spawn
+  // env and read by builtin_handles.ts / git_history.ts to carry the real
+  // coordinator-computed fingerprint instead of 'unknown'.
+  HARNESS_FINGERPRINT: 'PI_HARNESS_FINGERPRINT'
 } as const;
 
 export const ProcessFlag = {

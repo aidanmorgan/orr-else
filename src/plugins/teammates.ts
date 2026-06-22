@@ -717,7 +717,15 @@ export class TeammateFactory {
         // Opt the worker into Anthropic's 1-hour prompt-cache TTL. Inter-role
         // handoffs routinely exceed the 5-minute default; 1h writes are 2×
         // base input but pay back from the first cache read (~0.1× base).
-        [EnvVars.ENABLE_PROMPT_CACHING_1H, ProcessFlag.TRUE]
+        [EnvVars.ENABLE_PROMPT_CACHING_1H, ProcessFlag.TRUE],
+        // pi-experiment-1elr.6: LOAD-BEARING cerdiwen fix — inject the coordinator's
+        // admitted harness fingerprint (PI_HARNESS_FINGERPRINT) so workers and their
+        // child processes (cerdiwen project tools: codemap.ts, run_quality_checks.ts)
+        // carry the real fingerprint instead of 'unknown' on tool evidence handles.
+        // EnvVars.HARNESS_FINGERPRINT === 'PI_HARNESS_FINGERPRINT'.
+        // Source: process.env[EnvVars.HARNESS_FINGERPRINT] set by startOrrElse after
+        // computeAdmittedHarnessFingerprint() runs at coordinator startup.
+        [EnvVars.HARNESS_FINGERPRINT, process.env[EnvVars.HARNESS_FINGERPRINT] || ''] // PI_HARNESS_FINGERPRINT
       ].map(([key, value]) => `${key}=${shellQuoteValue(value)}`);
 
       // pi-experiment-6q0y.44: session flag resolution.
