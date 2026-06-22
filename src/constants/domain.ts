@@ -693,6 +693,25 @@ export enum DomainEventName {
    *                           This is the GATING event: projectFanoutTransition only
    *                           admits a join transition when this record is present.
    */
+  /**
+   * pi-experiment-dsm2.7: evidence-bundle commit protocol diagnostic.
+   *
+   * Emitted when commitEvidenceBundle() determines the evidence bundle is
+   * incomplete, hash/byte/schema-mismatched, stale-fingerprint, or
+   * boundary-mismatched before a progress-visible event is recorded.
+   *
+   * The progress-visible event is NOT recorded; only this diagnostic is written.
+   * Projection/replay ignores the incomplete bundle (no advance/terminal).
+   *
+   * Carries: { bundleId, eventType, reason, lastDurableStep,
+   *   executionBoundaryRef, artifactPath?, manifestId?, schemaId?,
+   *   beadId?, stateId?, actionId? }.
+   *
+   * NO raw bodies — only identity fields, deterministic reason, and refs.
+   * DIAGNOSTIC ONLY — replayImpact: INFORMATIONAL. NOT in REPLAY_CRITICAL_EVENT_TYPES.
+   */
+  EVIDENCE_BUNDLE_QUARANTINED = 'EVIDENCE_BUNDLE_QUARANTINED',
+
   FANOUT_STARTED = 'FANOUT_STARTED',
   FANOUT_BRANCH_SPAWNED = 'FANOUT_BRANCH_SPAWNED',
   FANOUT_BRANCH_COMPLETED = 'FANOUT_BRANCH_COMPLETED',

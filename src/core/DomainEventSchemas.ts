@@ -584,6 +584,19 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
     optionalFields: ['command', 'sanitizedStderr']
   },
 
+  // pi-experiment-dsm2.7: evidence-bundle commit protocol diagnostic.
+  // Emitted when commitEvidenceBundle() determines the evidence bundle is
+  // incomplete, hash/byte/schema-mismatched, stale-fingerprint, or
+  // boundary-mismatched. The progress-visible event is NOT recorded.
+  // Carries identity-only payload (no raw bodies, AC1 anti-prose principle).
+  // DIAGNOSTIC ONLY — no state mutation. NOT in REPLAY_CRITICAL_EVENT_TYPES.
+  // replayImpact: INFORMATIONAL (replay ignores it for projection).
+  [DomainEventName.EVIDENCE_BUNDLE_QUARANTINED]: {
+    version: 1,
+    replayImpact: 'INFORMATIONAL',
+    optionalFields: ['artifactPath', 'manifestId', 'schemaId', 'beadId', 'stateId', 'actionId']
+  },
+
   // pi-experiment-6q0y.35: Compaction summary pointer event.
   // REPLAY-CRITICAL: listed in REPLAY_CRITICAL_EVENT_TYPES; the pointer must
   //   survive compaction so history reconstruction can locate the summary artifact.
@@ -970,6 +983,17 @@ export const DOMAIN_EVENT_SCHEMAS: Readonly<Record<string, readonly string[]>> =
   // Optional: command (failed command string), sanitizedStderr (redacted stderr ≤500 chars).
   [DomainEventName.V2_SUBSTRATE_PREFLIGHT_FAILED]: [
     'substrate', 'projectRoot', 'diagnostic'
+  ],
+
+  // pi-experiment-dsm2.7: evidence-bundle commit protocol diagnostic.
+  // Required: bundleId (deterministic bundle identity), eventType (the progress-visible
+  //   event type that was suppressed), reason (EvidenceBundleQuarantineReason),
+  //   lastDurableStep (last step that completed before the failure),
+  //   executionBoundaryRef (bead/state/action context).
+  // Optional: artifactPath, manifestId, schemaId — identity refs (no raw bodies).
+  //   beadId, stateId, actionId — context identity when available.
+  [DomainEventName.EVIDENCE_BUNDLE_QUARANTINED]: [
+    'bundleId', 'eventType', 'reason', 'lastDurableStep', 'executionBoundaryRef'
   ],
 
   // pi-experiment-6q0y.35: Compaction summary pointer event.
