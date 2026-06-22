@@ -373,7 +373,7 @@ describe('AC3 (new, negative — yhec): non-canonical evidence cannot pass gitHi
     });
   });
 
-  it('NEGATIVE: a near-valid handle with semanticArtifactPath outside toolOutputRoot is caught by gate (EVIDENCE_HANDLE_INVALID), not gitHistoryVerify', async () => {
+  it('NEGATIVE: a near-valid handle with semanticArtifactPath outside toolOutputRoot is caught by gate (TOOL_EVIDENCE_INVALID), not gitHistoryVerify', async () => {
     // pi-experiment-yhec: the VerifierGate validates semanticArtifactPath containment BEFORE calling verify().
     // If the gate somehow passes a handle with out-of-root path (shouldn't happen), gitHistoryVerify
     // doesn't know — it just checks if the path exists. This test documents the gate-level protection.
@@ -395,7 +395,7 @@ describe('AC3 (new, negative — yhec): non-canonical evidence cannot pass gitHi
         admittedExecutionBoundary: 'bead:b1/state:s1/action:a1',
         semanticArtifactPath: outsideFile, // OUTSIDE toolOutputRoot
       }, { expectedToolName: GIT_HISTORY_TOOL_NAME });
-      // Handle validation fails → gate would reject with EVIDENCE_HANDLE_INVALID.
+      // Handle validation fails → gate would reject with TOOL_EVIDENCE_INVALID.
       expect(result.valid).toBe(false);
       expect(result.errors.join(' ')).toContain('toolOutputRoot');
     });

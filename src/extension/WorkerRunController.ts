@@ -297,6 +297,12 @@ export interface GateReadiness {
 /** Session subset needed by evaluateGateReadiness */
 export interface GateReadinessSession extends TerminalFailureSession {
   activeRun: ActiveRun | null;
+  /**
+   * The harness fingerprint established at run-init time. Passed to the worker
+   * advisory gate so stale-fingerprint handles are rejected the same way the
+   * coordinator binding gate rejects them.
+   */
+  admittedHarnessFingerprint?: string;
 }
 
 function requiredToolsForRun(run: ActiveRun): import('../core/domain/StateModels.js').RequiredTool[] | undefined {
@@ -339,7 +345,8 @@ interface RequiredToolAdvisoryAudit {
 async function auditRequiredToolsArtifactPresence(
   activeRun: ActiveRun,
   toolNames: string[],
-  services: RuntimeServices
+  services: RuntimeServices,
+  currentHarnessFingerprint?: string
 ): Promise<RequiredToolAdvisoryAudit> {
   const entries: RequiredToolAuditEntry[] = [];
   const toolAuditFailures: string[] = [];
@@ -385,7 +392,9 @@ async function auditRequiredToolsArtifactPresence(
     actionId: asActionId(actionId),
     writeSet,
     artifacts,
-    projectRoot: services.projectRoot
+    projectRoot: services.projectRoot,
+    ...(currentHarnessFingerprint !== undefined ? { currentHarnessFingerprint } : {}),
+    enforceExecutionBoundary: true,
   };
 
   const gate = await runVerifierGate(ctx, toolNames, services.eventStore);
@@ -552,7 +561,8 @@ export async function evaluateGateReadiness(
     const toolAudit = await auditRequiredToolsArtifactPresence(
       activeRun,
       requiredToolResolution.toolNames,
-      services
+      services,
+      session.admittedHarnessFingerprint
     );
     requiredToolEntries = toolAudit.entries;
     toolAuditFailures.push(...toolAudit.toolAuditFailures);

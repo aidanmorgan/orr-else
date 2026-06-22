@@ -483,7 +483,7 @@ tools:
   // is correctly admitted by executeConfiguredProjectTool. The project-tool file must
   // exist at .pi/project-tools/<toolName>.ts and the owningFile must end with <toolName>.ts.
   // Removing the 6q0y.13 project-tool owningFile branch in validateRtkSummary would cause
-  // the canonical validation to reject this handle (EVIDENCE_HANDLE_INVALID).
+  // the canonical validation to reject this handle (TOOL_EVIDENCE_INVALID).
 
   it('6q0y.13: tsProjectTool with project-tool owningFile (not src/tools/) is admitted by executeConfiguredProjectTool', async () => {
     const toolName = 'quality_checker';

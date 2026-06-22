@@ -157,7 +157,7 @@ describe('zog2.8 (yhec) — NEGATIVE: presence-only tool without semanticArtifac
     // This is the load-bearing negative test: if the implicit presence-only escape
     // hatch were re-introduced, this test would FAIL because the gate would return pass:true.
     // pi-experiment-yhec: a PASSED handle with no semanticArtifactPath fails canonical
-    // validation → EVIDENCE_HANDLE_INVALID (the old TOOL_MISSING_ARTIFACT).
+    // validation → TOOL_EVIDENCE_INVALID (the old TOOL_MISSING_ARTIFACT).
     const store = new FakeToolResultStore();
     // Tool ran PASSED but handle has NO semanticArtifactPath.
     store.setFlatNoOutputFile('bd-1', 'Implementing', 'code', 'coding_standards');
@@ -266,7 +266,7 @@ describe('zog2.8 — ACCEPTANCE: presence-only tool with minimal semantic artifa
 describe('zog2.8 (yhec) — old event rejection: missing semanticArtifactPath cannot satisfy gate', () => {
   it('PASSED handle with absent semanticArtifactPath blocks (fail closed — missing artifact is not evidence)', async () => {
     // A handle where semanticArtifactPath is absent.
-    // pi-experiment-yhec: fails canonical validation → EVIDENCE_HANDLE_INVALID.
+    // pi-experiment-yhec: fails canonical validation → TOOL_EVIDENCE_INVALID.
     const store = new FakeToolResultStore();
     store.setFlatNoOutputFile('bd-1', 'Implementing', 'code', 'semgrep');
     // semgrep is PRESENCE_ONLY (no verify()) — but missing artifact path is not admissible.

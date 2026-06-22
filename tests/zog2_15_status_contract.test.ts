@@ -105,7 +105,7 @@ class FakeStatusStore implements VerifierGateEventStore {
   /**
    * Record a PASSED event WITHOUT a canonical evidenceHandle (simulates an
    * outputFile-only or malformed event for negative testing).
-   * pi-experiment-yhec: such events are blocked with EVIDENCE_HANDLE_INVALID.
+   * pi-experiment-yhec: such events are blocked with TOOL_EVIDENCE_INVALID.
    */
   setFlatNoHandle(
     beadId: string,
@@ -126,7 +126,7 @@ class FakeStatusStore implements VerifierGateEventStore {
 
   /**
    * Record a PASSED event with NO status field AND no handle (malformed event).
-   * pi-experiment-yhec: blocked with EVIDENCE_HANDLE_INVALID.
+   * pi-experiment-yhec: blocked with TOOL_EVIDENCE_INVALID.
    */
   setFlatNoStatus(
     beadId: string,
@@ -286,8 +286,8 @@ describe('zog2.15 AC3 + AC5: UNAVAILABLE status always blocks gate', () => {
 
 // ── AC4 + AC5: unknown/malformed/missing handles fail closed ──────────────────
 // pi-experiment-yhec: events without a valid canonical ToolEvidenceHandle are
-// blocked with EVIDENCE_HANDLE_INVALID. Non-canonical statuses ('SOME_FUTURE_STATUS')
-// and missing status fields result in EVIDENCE_HANDLE_INVALID because the handle
+// blocked with TOOL_EVIDENCE_INVALID. Non-canonical statuses ('SOME_FUTURE_STATUS')
+// and missing status fields result in TOOL_EVIDENCE_INVALID because the handle
 // validator rejects them before the gate reads runStatus.
 
 describe('zog2.15 AC4 + AC5 (yhec): events without valid canonical handles fail closed with TOOL_EVIDENCE_INVALID', () => {
@@ -417,7 +417,7 @@ describe('zog2.15 AC4: perTool diagnostics populated for all block paths', () =>
   });
 
   it('perTool carries reasons for missing-handle block (no canonical evidenceHandle on event)', async () => {
-    // pi-experiment-yhec: events without canonical handles → EVIDENCE_HANDLE_INVALID.
+    // pi-experiment-yhec: events without canonical handles → TOOL_EVIDENCE_INVALID.
     const store = new FakeStatusStore();
     store.setFlatNoHandle('bd-zog2-15', 'Implementing', 'code', 'future_tool', 'FUTURE_STATUS');
 

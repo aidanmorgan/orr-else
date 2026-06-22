@@ -22,8 +22,8 @@
  * 5. Gate fail-closed cases:
  *    - missing verifier registration for expectsVerify:true tool → Error names the tool.
  *    - required tool with no event → TOOL_NOT_INVOKED.
- *    - event with no evidenceHandle (outputFile-only) → EVIDENCE_HANDLE_INVALID.
- *    - malformed handle (wrong toolName) → EVIDENCE_HANDLE_INVALID.
+ *    - event with no evidenceHandle (outputFile-only) → TOOL_EVIDENCE_INVALID.
+ *    - malformed handle (wrong toolName) → TOOL_EVIDENCE_INVALID.
  * 6. Registration cleanup: beforeEach/afterEach neutralize callbacks to NOT_APPLICABLE.
  */
 

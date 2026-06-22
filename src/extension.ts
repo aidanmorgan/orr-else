@@ -1299,7 +1299,9 @@ async function applyV2EvidenceDrivenTransition(
         projectRoot: services.projectRoot,
         config,
         registry: services.registrySet.verifier,
-        logger: services.logger
+        logger: services.logger,
+        currentHarnessFingerprint: session.admittedHarnessFingerprint,
+        enforceExecutionBoundary: true,
       },
       {
         beadId,
@@ -1790,7 +1792,9 @@ async function handleTeammateEvent(pi: ExtensionAPI, ctx: ExtensionContext, even
             projectRoot: services.projectRoot,
             config,
             registry: services.registrySet.verifier,
-            logger: services.logger
+            logger: services.logger,
+            currentHarnessFingerprint: session.admittedHarnessFingerprint,
+            enforceExecutionBoundary: true,
           },
           {
             beadId,
@@ -1982,7 +1986,9 @@ async function handleTeammateEvent(pi: ExtensionAPI, ctx: ExtensionContext, even
             projectRoot: services.projectRoot,
             config,
             registry: services.registrySet.verifier,
-            logger: services.logger
+            logger: services.logger,
+            currentHarnessFingerprint: session.admittedHarnessFingerprint,
+            enforceExecutionBoundary: true,
           },
           {
             beadId,

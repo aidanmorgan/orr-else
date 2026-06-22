@@ -102,20 +102,6 @@ export enum VerifierGateBlockKind {
    */
   TOOL_MISSING_ARTIFACT = 'TOOL_MISSING_ARTIFACT',
   /**
-   * The required tool's latest event does NOT carry a valid canonical
-   * ToolEvidenceHandle (pi-experiment-yhec, no-backcompat). Rejected cases:
-   *   - no evidenceHandle field on the event (outputFile-only event, command
-   *     envelope, child ToolResultBase record, legacy shape)
-   *   - evidenceHandle present but fails validateToolEvidenceHandle (malformed
-   *     fields, semanticArtifactPath outside toolOutputRoot, forbidden
-   *     rawOutput/modelFacingRawOutput fields, unknown schema version, …)
-   *   - evidenceHandle present and valid but semanticArtifactPath not readable
-   *     on disk (hash mismatch / path not found)
-   * The gate FAILS CLOSED on every such case — outputFile-only events are
-   * never admissible evidence.
-   */
-  EVIDENCE_HANDLE_INVALID = 'EVIDENCE_HANDLE_INVALID',
-  /**
    * The tool's semantic artifact or handle failed integrity validation.
    * Covers all forms of evidence tampering, drift, or invalid provenance:
    *   - semanticArtifactPath does not exist on disk (missing file)
@@ -201,7 +187,9 @@ export interface VerifierGateContext {
    * When true, the gate enforces that each handle's admittedExecutionBoundary
    * matches the current gate context (`bead:${beadId}/state:${stateId}/action:${actionId}`).
    * Defaults to false for backward compatibility with test fixtures that do not
-   * set this field. The production coordinator sets this to true.
+   * set this field. The production coordinator and worker gate always set this to
+   * true (via CoordinatorVerifierGateDeps.enforceExecutionBoundary) so that
+   * cross-context handle reuse is rejected in production.
    * When the currentHarnessFingerprint is provided, boundary enforcement is
    * automatically implied (both checks come together).
    */
@@ -637,7 +625,7 @@ export async function runVerifierGate(
       // Cast to VerifyEvidenceHandle — ToolEvidenceHandle is a structural superset.
       evidenceHandles[tool] = validation.handle as VerifyEvidenceHandle;
     }
-    // Invalid handles are excluded; the per-tool loop below will block with EVIDENCE_HANDLE_INVALID.
+    // Invalid handles are excluded; the per-tool loop below will block with TOOL_EVIDENCE_INVALID.
   }
 
   const verifyContext: VerifyContext = {

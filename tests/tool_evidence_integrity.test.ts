@@ -16,8 +16,8 @@
  *   - Schema version mismatch
  *
  * MUTATION-PROVABLE: This test file contains a "sentinel" test that verifies
- * TOOL_EVIDENCE_INVALID is actually emitted by the gate (not EVIDENCE_HANDLE_INVALID
- * or a pass). Removing the `validateHandleIntegrity` call from VerifierGate.ts
+ * TOOL_EVIDENCE_INVALID is actually emitted by the gate (not a pass).
+ * Removing the `validateHandleIntegrity` call from VerifierGate.ts
  * would cause at minimum the hash-mismatch / boundary / fingerprint / raw-archive
  * tests to return `pass:true` instead of `pass:false`, failing this suite.
  */
@@ -39,6 +39,13 @@ import {
   VerifierGateBlockKind,
   type VerifierGateEventStore,
 } from '../src/core/VerifierGate.js';
+import {
+  evaluateCoordinatorGate,
+  type CoordinatorVerifierGateDeps,
+  type CoordinatorGateEventStore,
+  type CoordinatorGateArtifactPaths,
+  type CoordinatorGateRequiredToolResolver,
+} from '../src/core/CoordinatorVerifierGate.js';
 import {
   TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
   type ToolEvidenceHandle,
@@ -582,6 +589,181 @@ describe('zog2.11 integrity: mutation-provable sentinel', () => {
 
       // The gate must NOT have consulted verify() — it must block before that.
       // This proves the integrity check fires BEFORE the verify() callback.
+      expect(verifyWasCalled).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 14. END-TO-END via evaluateCoordinatorGate (production seam)
+//
+// These tests exercise the REAL coordinator path (not runVerifierGate directly)
+// to prove that currentHarnessFingerprint and enforceExecutionBoundary are
+// threaded through CoordinatorVerifierGateDeps → VerifierGateContext →
+// validateHandleIntegrity. Removing the wiring from evaluateCoordinatorGate
+// would cause these tests to return ran:true, pass:true instead of
+// ran:true, pass:false — mutation-provable through the production seam.
+// ---------------------------------------------------------------------------
+
+/** Minimal CoordinatorGateEventStore double. */
+class CoordSingleEventStore implements CoordinatorGateEventStore {
+  private readonly event: DomainEvent;
+  constructor(event: DomainEvent) { this.event = event; }
+  async latestToolResultEvent(): Promise<DomainEvent | undefined> { return this.event; }
+  async record(): Promise<void> { /* no-op */ }
+}
+
+/** Minimal ArtifactPaths double (returns empty). */
+const emptyArtifactPaths: CoordinatorGateArtifactPaths = {
+  resolve: async () => ({ artifactPaths: {} }),
+};
+
+/** Minimal RequiredToolResolver double (returns tool names as-is). */
+function makeResolver(toolNames: string[]): CoordinatorGateRequiredToolResolver {
+  return {
+    resolve: async () => ({ toolNames }),
+  };
+}
+
+/** Minimal HarnessConfig double (no states, no tools — resolver provides the tool list). */
+const minimalConfig = { states: {}, tools: [] } as unknown as Parameters<typeof evaluateCoordinatorGate>[0]['config'];
+
+function makeCoordEvent(tool: string, handle: ToolEvidenceHandle): DomainEvent {
+  return {
+    id: `coord-evt-${tool}`,
+    type: DomainEventName.PROJECT_TOOL_SUCCEEDED,
+    timestamp: new Date().toISOString(),
+    sessionId: 'coord-test',
+    data: {
+      beadId: 'bd-coord-test', stateId: 'Implementation', actionId: 'exec',
+      tool,
+      status: ToolResultStatus.PASSED,
+      evidenceHandle: handle,
+    },
+  };
+}
+
+describe('zog2.11 end-to-end via evaluateCoordinatorGate: stale fingerprint blocked', () => {
+  it('MUTATION-PROVABLE: stale admittedHarnessFingerprint is blocked through evaluateCoordinatorGate', async () => {
+    // This test proves that currentHarnessFingerprint wiring in evaluateCoordinatorGate
+    // actually reaches validateHandleIntegrity. Removing the wiring (not passing
+    // currentHarnessFingerprint to VerifierGateContext) would make this return pass:true.
+    const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-11-coord-fp-')));
+    const artifactPath = path.join(tmpDir, 'result.json');
+    fs.writeFileSync(artifactPath, '{"ok":true}');
+
+    const CURRENT_FP = 'sha256:current-coordinator-fingerprint';
+    const STALE_FP = 'sha256:stale-old-fingerprint';
+
+    const handle: ToolEvidenceHandle = {
+      schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+      toolName: 'coord_fp_tool',
+      invocationId: 'inv-coord-fp',
+      runStatus: 'PASSED',
+      semanticArtifactPath: artifactPath,
+      toolOutputRoot: tmpDir,
+      summaryMode: 'none',
+      noSummaryReason: 'coordinator fingerprint test',
+      admittedHarnessFingerprint: STALE_FP,   // stale — does not match current
+      admittedExecutionBoundary: 'bead:bd-coord-test/state:Implementation/action:exec',
+    };
+
+    try {
+      let verifyWasCalled = false;
+      verifier.register('coord_fp_tool', () => {
+        verifyWasCalled = true;
+        return { verdict: VerifyVerdict.PASS, reasons: ['should not reach'] };
+      });
+      registered.push('coord_fp_tool');
+
+      const deps: CoordinatorVerifierGateDeps = {
+        eventStore: new CoordSingleEventStore(makeCoordEvent('coord_fp_tool', handle)),
+        artifactPaths: emptyArtifactPaths,
+        requiredToolResolver: makeResolver(['coord_fp_tool']),
+        projectRoot: tmpDir,
+        config: minimalConfig,
+        currentHarnessFingerprint: CURRENT_FP,   // injected via deps
+        enforceExecutionBoundary: true,
+      };
+
+      const outcome = await evaluateCoordinatorGate(deps, {
+        beadId: 'bd-coord-test',
+        stateId: 'Implementation',
+        actionId: 'exec',
+        requiredTools: undefined, // resolver provides names directly
+      });
+
+      // Gate must have run and blocked on stale fingerprint.
+      expect(outcome.ran).toBe(true);
+      expect(outcome.pass).toBe(false);
+      expect(outcome.failures).toHaveLength(1);
+      expect(outcome.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
+      expect(outcome.failures[0].reasons.join(' ')).toMatch(/fingerprint|stale|mismatch/i);
+
+      // verify() must NOT have been called — blocked before it.
+      expect(verifyWasCalled).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('zog2.11 end-to-end via evaluateCoordinatorGate: wrong boundary blocked', () => {
+  it('MUTATION-PROVABLE: wrong admittedExecutionBoundary is blocked through evaluateCoordinatorGate', async () => {
+    // This test proves that enforceExecutionBoundary wiring in evaluateCoordinatorGate
+    // actually reaches validateHandleIntegrity. Removing the wiring (not passing
+    // enforceExecutionBoundary:true to VerifierGateContext) would make this return pass:true.
+    const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zog2-11-coord-bnd-')));
+    const artifactPath = path.join(tmpDir, 'result.json');
+    fs.writeFileSync(artifactPath, '{"ok":true}');
+
+    const handle: ToolEvidenceHandle = {
+      schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+      toolName: 'coord_bnd_tool',
+      invocationId: 'inv-coord-bnd',
+      runStatus: 'PASSED',
+      semanticArtifactPath: artifactPath,
+      toolOutputRoot: tmpDir,
+      summaryMode: 'none',
+      noSummaryReason: 'coordinator boundary test',
+      admittedHarnessFingerprint: 'sha256:fp',
+      admittedExecutionBoundary: 'bead:WRONG-BEAD/state:WrongState/action:wrongAction',  // wrong
+    };
+
+    try {
+      let verifyWasCalled = false;
+      verifier.register('coord_bnd_tool', () => {
+        verifyWasCalled = true;
+        return { verdict: VerifyVerdict.PASS, reasons: ['should not reach'] };
+      });
+      registered.push('coord_bnd_tool');
+
+      const deps: CoordinatorVerifierGateDeps = {
+        eventStore: new CoordSingleEventStore(makeCoordEvent('coord_bnd_tool', handle)),
+        artifactPaths: emptyArtifactPaths,
+        requiredToolResolver: makeResolver(['coord_bnd_tool']),
+        projectRoot: tmpDir,
+        config: minimalConfig,
+        enforceExecutionBoundary: true,   // injected via deps
+      };
+
+      const outcome = await evaluateCoordinatorGate(deps, {
+        beadId: 'bd-coord-test',
+        stateId: 'Implementation',
+        actionId: 'exec',
+        requiredTools: undefined,
+      });
+
+      // Gate must have run and blocked on wrong boundary.
+      expect(outcome.ran).toBe(true);
+      expect(outcome.pass).toBe(false);
+      expect(outcome.failures).toHaveLength(1);
+      expect(outcome.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
+      expect(outcome.failures[0].reasons.join(' ')).toMatch(/boundary|context|cross-context/i);
+
+      // verify() must NOT have been called — blocked before it.
       expect(verifyWasCalled).toBe(false);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
