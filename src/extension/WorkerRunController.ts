@@ -31,7 +31,8 @@ import { resolveActionHandoverRequired } from './CoordinatorController.js';
 import {
   runVerifierGate,
   VerifierGateBlockKind,
-  type VerifierGateContext
+  type VerifierGateContext,
+  type CanonicalToolEvidence
 } from '../core/VerifierGate.js';
 import type { ActiveRun } from './SessionTypes.js';
 import { RequiredToolAuditState } from '../core/vocabulary.js';
@@ -236,6 +237,13 @@ export interface RequiredToolAuditEntry {
   state: RequiredToolAuditState;
   /** Set when state is 'unavailable'. Describes the infra blocker and remediation. */
   reason?: string;
+  /**
+   * Bounded canonical evidence snapshot sourced from the validated ToolEvidenceHandle
+   * (zog2.20). Never includes raw handle body, artifact content, sha256, or
+   * path-only / telemetry fields. Absent only when the gate did not run for this entry
+   * (e.g. MCP bridge override sets the state post-gate).
+   */
+  evidence?: CanonicalToolEvidence;
 }
 
 export interface TerminalFailureLimitAudit {
@@ -401,13 +409,21 @@ async function auditRequiredToolsArtifactPresence(
 
   // Index failures by tool for the per-tool state mapping below.
   const failureByTool = new Map(gate.failures.map(failure => [failure.tool, failure] as const));
+  // Index perTool by tool name to attach canonicalEvidence to each audit entry.
+  const perToolByName = new Map(gate.perTool.map(pt => [pt.tool, pt] as const));
 
   for (const toolName of toolNames) {
     const failure = failureByTool.get(toolName);
+    const perToolEntry = perToolByName.get(toolName);
+    const evidence = perToolEntry?.canonicalEvidence;
+
     if (!failure) {
       // No failure for this tool ⇒ it ran (presence satisfied) and its verify()
       // returned PASS / NOT_APPLICABLE (or there was no callback).
-      entries.push({ name: toolName, state: RequiredToolAuditState.PASSED });
+      entries.push({
+        name: toolName, state: RequiredToolAuditState.PASSED,
+        ...(evidence !== undefined ? { evidence } : {})
+      });
       continue;
     }
 
@@ -415,7 +431,10 @@ async function auditRequiredToolsArtifactPresence(
 
     if (failure.kind === VerifierGateBlockKind.TOOL_NOT_INVOKED) {
       // Artifact ABSENT — the tool did not run this attempt.
-      entries.push({ name: toolName, state: RequiredToolAuditState.NEVER_INVOKED });
+      entries.push({
+        name: toolName, state: RequiredToolAuditState.NEVER_INVOKED,
+        ...(evidence !== undefined ? { evidence } : {})
+      });
       toolAuditFailures.push(`Tool \`${toolName}\` was NEVER invoked.`);
       blockingEvidence.push(`Required tool \`${toolName}\` was never invoked: ${reasonText}`);
       continue;
@@ -425,7 +444,10 @@ async function auditRequiredToolsArtifactPresence(
     // registered verify() returned FAIL. Surface the tool name + reason(s) and,
     // when present, the verify() verdict.
     const verdictLabel = failure.verdict ? ` (verdict=${failure.verdict})` : '';
-    entries.push({ name: toolName, state: RequiredToolAuditState.FAILED });
+    entries.push({
+      name: toolName, state: RequiredToolAuditState.FAILED,
+      ...(evidence !== undefined ? { evidence } : {})
+    });
     toolAuditFailures.push(`Tool \`${toolName}\` did not pass${verdictLabel}: ${reasonText}`);
     blockingEvidence.push(`Required tool \`${toolName}\` did not pass${verdictLabel}: ${reasonText}`);
   }

@@ -45,6 +45,11 @@ import { resolveProviderName } from './core/ConfigLoader.js';
 import { SignalingServer, type SignalAck } from './core/SignalingServer.js';
 import { loadCoordinatorWorkerExtensions } from './core/CoordinatorExtensionLoader.js';
 import { evaluateCoordinatorGate, validateRequiredToolVerifiers } from './core/CoordinatorVerifierGate.js';
+import {
+  runVerifierGate,
+  type CanonicalToolEvidence,
+  type VerifierGateContext,
+} from './core/VerifierGate.js';
 import type { Bead, BeadId} from './types/index.js';
 import { asBeadId, asStateId, asWorkerId, asActionId } from './types/index.js';
 import type {
@@ -2503,6 +2508,22 @@ interface SignalingHealthSummary {
 // verify() callback (0yt5.22) — not by harness-side recognition of a validator tool
 // result.  The pre_signal_audit readiness surface replacement is owned by bead 0yt5.33.
 
+/**
+ * Bounded evidence summary for one required tool in the harness_status teammate surface (zog2.20).
+ * Sourced exclusively from CanonicalToolEvidence (runVerifierGate); never from logs/tmux/otel/paths.
+ */
+interface RequiredToolEvidenceSummary {
+  /** Tool name. */
+  tool: string;
+  /** Verifier verdict when a callback ran (absent for did-not-run blocks). */
+  verdict?: string;
+  /** Bounded canonical evidence snapshot from the validated ToolEvidenceHandle. */
+  canonicalEvidence: CanonicalToolEvidence;
+}
+
+/** Char cap for the requiredToolEvidence block in flowStatusText (prompt-size bound, zog2.20). */
+const REQUIRED_TOOL_EVIDENCE_TEXT_CAP = 1200;
+
 interface FlowStatusDetails {
   mode: 'teammate' | 'coordinator' | 'inactive';
   beadId?: string;
@@ -2542,6 +2563,13 @@ interface FlowStatusDetails {
     message?: string;
     remediation?: string;
   };
+  /**
+   * Per-required-tool canonical evidence summary (teammate mode only, zog2.20).
+   * Sourced from runVerifierGate read-only over the active run's required tools.
+   * Never includes raw handle body, artifact content, sha256, or path-only fields.
+   * Absent when no required tools are configured or no active run is present.
+   */
+  requiredToolEvidence?: RequiredToolEvidenceSummary[];
 }
 
 async function configuredProjectToolStatus(services: RuntimeServices): Promise<ProjectToolStatusSummary | undefined> {
@@ -2592,6 +2620,52 @@ async function flowStatusDetails(services: RuntimeServices, session: ExtensionSe
       : typeof mandatoryOutstanding === 'number' && mandatoryOutstanding > 0
         ? `complete ${mandatoryOutstanding} mandatory checklist item(s) with ${BuiltInToolName.TICK_ITEMS}`
         : `continue the phase objective; when evidence is complete, use ${BuiltInToolName.SIGNAL_COMPLETION} with the configured outcome`;
+
+    // ── Required-tool canonical evidence (zog2.20, READ-ONLY) ─────────────────
+    // Run runVerifierGate read-only over the active run's required tools and map
+    // each perTool entry's canonicalEvidence into RequiredToolEvidenceSummary[].
+    // Sourced exclusively from canonical ToolEvidenceHandle records — never from
+    // logs, tmux transcripts, otel spans, or outputFile path-only fields.
+    let requiredToolEvidence: RequiredToolEvidenceSummary[] | undefined;
+    try {
+      const config = await services.configLoader.load();
+      const rawRequiredTools = [
+        ...(activeRun.state.requiredTools || []),
+        ...(activeRun.action.requiredTools || []),
+      ];
+      if (rawRequiredTools.length > 0) {
+        const requiredToolResolution = await services.requiredToolResolver.resolve(
+          rawRequiredTools,
+          {
+            beadId: activeRun.beadId,
+            stateId: activeRun.stateId,
+            worktreePath: activeRun.worktreePath,
+            projectRoot: services.projectRoot,
+            config,
+          }
+        );
+        if (requiredToolResolution.toolNames.length > 0) {
+          const gateCtx: VerifierGateContext = {
+            beadId: asBeadId(activeRun.beadId),
+            stateId: asStateId(activeRun.stateId),
+            actionId: asActionId(activeRun.action.id),
+            writeSet: [],
+            artifacts: {},
+            projectRoot: services.projectRoot,
+            enforceExecutionBoundary: true,
+          };
+          const gate = await runVerifierGate(gateCtx, requiredToolResolution.toolNames, services.eventStore);
+          requiredToolEvidence = gate.perTool.map(pt => ({
+            tool: pt.tool,
+            ...(pt.verdict !== undefined ? { verdict: pt.verdict } : {}),
+            canonicalEvidence: pt.canonicalEvidence,
+          }));
+        }
+      }
+    } catch {
+      // best-effort: never block harness_status on evidence projection errors
+    }
+
     return {
       mode: 'teammate',
       beadId: activeRun.beadId,
@@ -2610,7 +2684,8 @@ async function flowStatusDetails(services: RuntimeServices, session: ExtensionSe
         accepted: activeRun.checkpointAccepted
       },
       configuredProjectTools: projectToolStatus,
-      nextHarnessAction
+      nextHarnessAction,
+      ...(requiredToolEvidence !== undefined ? { requiredToolEvidence } : {}),
     };
   }
 
@@ -2649,6 +2724,30 @@ function flowStatusText(details: FlowStatusDetails): string {
   const projectToolStatus = projectToolStatusText(details.configuredProjectTools);
 
   if (details.mode === 'teammate') {
+    // Build a bounded required-tool evidence block (zog2.20).
+    // Cap total chars to REQUIRED_TOOL_EVIDENCE_TEXT_CAP so this block never
+    // dominates the prompt. Never includes raw handle body, artifact content,
+    // sha256, or path-only / telemetry fields.
+    let requiredToolEvidenceText: string | undefined;
+    if (details.requiredToolEvidence && details.requiredToolEvidence.length > 0) {
+      const lines: string[] = ['Required tool evidence:'];
+      for (const rte of details.requiredToolEvidence) {
+        const ce = rte.canonicalEvidence;
+        const verdict = rte.verdict ? ` verdict=${rte.verdict}` : '';
+        const invoc = ce.invocationId ? ` invocationId=${ce.invocationId}` : '';
+        const status = ce.runStatus ? ` runStatus=${ce.runStatus}` : '';
+        const artifact = ` semanticArtifact=${ce.semanticArtifactPresent ? 'present' : 'absent'}`;
+        const action = ce.sourceActionId ? ` sourceAction=${ce.sourceActionId}` : '';
+        const summary = ` summary=${ce.summaryPresent ? (ce.summaryValid ? 'valid' : 'invalid') : 'absent'}`;
+        const diag = ce.diagnostic ? ` diagnostic=${ce.diagnostic.slice(0, 80)}` : '';
+        lines.push(`  ${rte.tool}:${verdict}${invoc}${status}${artifact}${action}${summary}${diag}`);
+      }
+      const raw = lines.join('\n');
+      requiredToolEvidenceText = raw.length <= REQUIRED_TOOL_EVIDENCE_TEXT_CAP
+        ? raw
+        : raw.slice(0, REQUIRED_TOOL_EVIDENCE_TEXT_CAP) + '\n  [evidence truncated]';
+    }
+
     return [
       'Orr Else teammate active.',
       `Bead: ${details.beadId}`,
@@ -2663,7 +2762,8 @@ function flowStatusText(details: FlowStatusDetails): string {
       `Completed actions known: ${details.completedActionsKnown ?? 0}`,
       `Checkpoint accepted: ${details.checkpoint?.accepted ? 'yes' : 'no'}`,
       `Next harness action: ${details.nextHarnessAction}`,
-      projectToolStatus
+      projectToolStatus,
+      requiredToolEvidenceText
     ].filter(Boolean).join('\n');
   }
 

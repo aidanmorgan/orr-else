@@ -1158,3 +1158,175 @@ describe('zog2.21 cerdiwen e2e: compaction-survival + replay-reconstruction proo
     expect(compactionSummary.eventsDropped).toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// SUITE 10 (zog2.20): canonical evidence projection from real cerdiwen handles
+//
+// Proves that runVerifierGate.perTool[].canonicalEvidence is populated for each
+// cerdiwen VERIFIER_BACKED_SEMANTIC_ARTIFACT tool (run_quality_checks, sonarqube,
+// requirements_schema, plan_contract) with invocationId/runStatus/
+// semanticArtifactPresent/sourceBoundary/summaryPresent + verdict, AND that an
+// outputFile-only cerdiwen-shaped event yields the bounded missing-evidence
+// diagnostic and is NOT marked satisfied.
+// ---------------------------------------------------------------------------
+
+describe('zog2.20 cerdiwen: canonical evidence projection from real handles', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cerdiwen-zog2-20-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('perTool canonicalEvidence is populated for every cerdiwen tool with a valid handle', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const {
+      requirementsSchemaVerify,
+      planContractVerify,
+      runQualityChecksVerify,
+      sonarqubeVerify,
+    } = await loadCerdiwenVerifiers();
+
+    registerVerify('requirements_schema', requirementsSchemaVerify);
+    registerVerify('plan_contract', planContractVerify);
+    registerVerify('run_quality_checks', runQualityChecksVerify);
+    registerVerify('sonarqube', sonarqubeVerify);
+
+    // Write valid artifacts for all four tools
+    const reqAnalysisFile = writeArtifact(tmpDir, 'requirements-analysis.json', VALID_REQUIREMENTS_ANALYSIS);
+    const planContractFile = writeArtifact(tmpDir, 'plan-contract.json', VALID_PLAN_CONTRACT);
+    const rqcReportFile = writeArtifact(tmpDir, 'rqc/quality-check-results.json', makeQualityChecksReport(0));
+    const sqReportFile = writeArtifact(tmpDir, 'sq/sonarqube-quality_gate_status-ok.json', makeSonarqubeGateOutput('OK'));
+    const rsOutputFile = writeArtifact(tmpDir, 'rs/report.json', '{"ok":true}');
+    const pcOutputFile = writeArtifact(tmpDir, 'pc/report.json', '{"ok":true}');
+
+    const rsHandle = makeHandle('requirements_schema', rsOutputFile, tmpDir);
+    const pcHandle = makeHandle('plan_contract', pcOutputFile, tmpDir);
+    const rqcHandle = makeHandle('run_quality_checks', rqcReportFile, tmpDir);
+    const sqHandle = makeHandle('sonarqube', sqReportFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'requirements_schema', rsHandle);
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'plan_contract', pcHandle);
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'run_quality_checks', rqcHandle);
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'sonarqube', sqHandle);
+
+    const ctx = baseCtxWithArtifacts({
+      requirementsAnalysis: reqAnalysisFile,
+      planContract: planContractFile,
+    });
+
+    const result = await runVerifierGate(
+      ctx,
+      ['requirements_schema', 'plan_contract', 'run_quality_checks', 'sonarqube'],
+      store,
+    );
+
+    expect(result.pass).toBe(true);
+    expect(result.perTool).toHaveLength(4);
+
+    for (const pt of result.perTool) {
+      // Every perTool entry must have canonicalEvidence
+      expect(pt.canonicalEvidence).toBeDefined();
+
+      const ce = pt.canonicalEvidence;
+      // invocationId is populated from the handle (matches makeHandle pattern)
+      expect(ce.invocationId).toMatch(/^inv-/);
+      // runStatus is PASSED for all valid handles
+      expect(ce.runStatus).toBe('PASSED');
+      // semanticArtifactPresent is true (all handles have semanticArtifactPath)
+      expect(ce.semanticArtifactPresent).toBe(true);
+      // sourceStateId and sourceActionId parsed from admittedExecutionBoundary
+      expect(ce.sourceStateId).toBe(BASE_STATE);
+      expect(ce.sourceActionId).toBe(BASE_ACTION);
+      // No diagnostic for valid handles
+      expect(ce.diagnostic).toBeUndefined();
+      // summaryPresent: false (makeHandle uses summaryMode:'none')
+      expect(ce.summaryPresent).toBe(false);
+
+      // CRITICAL: canonicalEvidence must NOT expose raw handle fields
+      expect((ce as Record<string, unknown>)['semanticArtifactPath']).toBeUndefined();
+      expect((ce as Record<string, unknown>)['admittedHarnessFingerprint']).toBeUndefined();
+      expect((ce as Record<string, unknown>)['toolOutputRoot']).toBeUndefined();
+    }
+
+    // Verify verdict is present on each perTool entry
+    const rqcEntry = result.perTool.find(p => p.tool === 'run_quality_checks')!;
+    expect(rqcEntry.verdict).toBeDefined();
+    expect(rqcEntry.canonicalEvidence.semanticArtifactPresent).toBe(true);
+
+    const sqEntry = result.perTool.find(p => p.tool === 'sonarqube')!;
+    expect(sqEntry.verdict).toBeDefined();
+    expect(sqEntry.canonicalEvidence.semanticArtifactPresent).toBe(true);
+  });
+
+  it('outputFile-only cerdiwen-shaped event yields bounded missing-evidence diagnostic and is NOT satisfied', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { runQualityChecksVerify } = await loadCerdiwenVerifiers();
+    registerVerify('run_quality_checks', runQualityChecksVerify);
+
+    const store = new FakeToolResultStore();
+    // Legacy outputFile-only shape — no evidenceHandle
+    store.setPassedOutputFileOnly(
+      BASE_BEAD, BASE_STATE, BASE_ACTION,
+      'run_quality_checks',
+      '/some/legacy/path/quality-check-results.json',
+    );
+
+    const ctx = baseCtxWithArtifacts({});
+    const result = await runVerifierGate(ctx, ['run_quality_checks'], store);
+
+    // Gate must fail closed — the outputFile-only event carries no canonical handle
+    expect(result.pass).toBe(false);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
+
+    // canonicalEvidence must carry the missing-evidence diagnostic
+    expect(result.perTool).toHaveLength(1);
+    const pt = result.perTool[0];
+    expect(pt.canonicalEvidence).toBeDefined();
+    expect(pt.canonicalEvidence.semanticArtifactPresent).toBe(false);
+    expect(pt.canonicalEvidence.summaryPresent).toBe(false);
+    // Diagnostic is a non-empty bounded string
+    expect(typeof pt.canonicalEvidence.diagnostic).toBe('string');
+    expect((pt.canonicalEvidence.diagnostic ?? '').length).toBeGreaterThan(10);
+    // invocationId is empty for missing-handle cases
+    expect(pt.canonicalEvidence.invocationId).toBe('');
+  });
+
+  it('FAIL verify() for run_quality_checks -> canonicalEvidence still reports invocationId and semanticArtifactPresent:true', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const { runQualityChecksVerify } = await loadCerdiwenVerifiers();
+    registerVerify('run_quality_checks', runQualityChecksVerify);
+
+    // Write a report with blocking issues — should cause FAIL verdict
+    const reportFile = writeArtifact(
+      tmpDir, 'rqc/quality-check-results.json',
+      makeQualityChecksReport(3), // 3 blocking issues
+    );
+    const handle = makeHandle('run_quality_checks', reportFile, tmpDir);
+
+    const store = new FakeToolResultStore();
+    store.setPassedWithHandle(BASE_BEAD, BASE_STATE, BASE_ACTION, 'run_quality_checks', handle);
+
+    const ctx = baseCtxWithArtifacts({});
+    const result = await runVerifierGate(ctx, ['run_quality_checks'], store);
+
+    expect(result.pass).toBe(false);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.VERIFY_FAIL);
+
+    const pt = result.perTool[0];
+    expect(pt.verdict).toBe(VerifyVerdict.FAIL);
+    // Even for FAIL, canonicalEvidence is populated from the handle
+    expect(pt.canonicalEvidence.invocationId).toBe(`inv-run_quality_checks-zog2`);
+    expect(pt.canonicalEvidence.runStatus).toBe('PASSED');
+    expect(pt.canonicalEvidence.semanticArtifactPresent).toBe(true);
+    expect(pt.canonicalEvidence.diagnostic).toBeUndefined();
+  });
+});
