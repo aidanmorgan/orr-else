@@ -641,6 +641,13 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
     optionalFields: []
   },
 
+  // pi-experiment-1elr.12: execution boundary admitted at startup.
+  [DomainEventName.PI_EXECUTION_BOUNDARY_ADMITTED]: {
+    version: 1,
+    replayImpact: 'AUDIT',
+    optionalFields: []
+  },
+
   // ── Fan-out executor events (pi-experiment-6q0y.39) ──────────────────────
   //
   // All 8 fan-out events are REPLAY-CRITICAL (listed in REPLAY_CRITICAL_EVENT_TYPES).

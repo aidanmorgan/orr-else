@@ -87,6 +87,16 @@ export interface StartupLintCheckFunctions {
    * Fails closed unless violations are admitted by trust-approval-policy.json.
    */
   checkProjectTrustConforming: VoidCheck;
+  /**
+   * 1elr.12: verify execution boundary conformance — every Pi execution surface
+   * (pi_process, builtin_tool, extension_tool, user_bash, mcp_server,
+   * command_project_tool, subagent) declares a non-unsupported boundary, and every
+   * risk class maps deterministically to allow/deny/pre_approved.
+   * Fails closed when .pi/execution-policy.json is absent or invalid.
+   * In non-interactive sessions, pre_approved risk classes without an approval entry
+   * are hard blockers.
+   */
+  checkExecutionBoundaryConforming: VoidCheck;
 }
 
 // ---------------------------------------------------------------------------
@@ -112,6 +122,12 @@ export interface StartupLintArgs {
   eventStore: EventStore;
   /** Host SDK fingerprint for trust conformance check (1elr.11). */
   hostSdkFingerprint?: HostSdkFingerprint | undefined;
+  /**
+   * Whether this session is running in interactive operator mode (1elr.12).
+   * When false (the default), pre_approved risk classes without an exact-key approval
+   * are hard blockers in assertExecutionBoundaryConforming.
+   */
+  interactiveOperatorMode?: boolean;
   /**
    * Override the individual check functions for testing.
    * When omitted, the default implementations are used (real checks).
@@ -163,6 +179,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     projectRoot,
     eventStore,
     hostSdkFingerprint,
+    interactiveOperatorMode,
     checks,
   } = args;
 
@@ -186,6 +203,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
   const { resolvePiToolCallSchemaId } = await import('./PiToolCallSchemas.js');
   const { assertBoundaryInventoryConforming } = await import('./BoundaryConformanceInventory.js');
   const { assertProjectTrustConforming } = await import('./ProjectTrustInventory.js');
+  const { assertExecutionBoundaryConforming } = await import('./PiExecutionBoundaryInventory.js');
 
   const resolvedChecks: StartupLintCheckFunctions = {
     checkCatalogValid: checks?.checkCatalogValid ?? (() => {
@@ -255,6 +273,11 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     checkProjectTrustConforming: checks?.checkProjectTrustConforming ?? (() => {
       assertProjectTrustConforming(projectRoot, hostSdkFingerprint);
     }),
+    checkExecutionBoundaryConforming: checks?.checkExecutionBoundaryConforming ?? (() => {
+      assertExecutionBoundaryConforming(projectRoot, {
+        interactiveOperatorMode: interactiveOperatorMode ?? false,
+      });
+    }),
   };
 
   // ── Run checks — collect all blockers ──────────────────────────────────────
@@ -268,6 +291,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     { ruleCode: 'GATE_SATISFYING_NATIVE_TOOL_CONTRACTS', source: 'checkGateSatisfyingNativeToolContracts', fn: resolvedChecks.checkGateSatisfyingNativeToolContracts },
     { ruleCode: 'BOUNDARY_INVENTORY_CONFORMING', source: 'assertBoundaryInventoryConforming', fn: resolvedChecks.checkBoundaryInventoryConforming },
     { ruleCode: 'PROJECT_TRUST_CONFORMING', source: 'assertProjectTrustConforming', fn: resolvedChecks.checkProjectTrustConforming },
+    { ruleCode: 'EXECUTION_BOUNDARY_CONFORMING', source: 'assertExecutionBoundaryConforming', fn: resolvedChecks.checkExecutionBoundaryConforming },
   ];
 
   for (const { ruleCode, source, fn } of syncChecks) {

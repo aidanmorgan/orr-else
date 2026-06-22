@@ -103,6 +103,7 @@ import './plugins/projectTools/ProjectToolRegistrar.js';
 import { HANDOFF_BOUNDARY_IDS } from './core/HandoffSchemas.js';
 import { PI_HOST_BOUNDARY_IDS } from './core/PiHostInventory.js';
 import { TRUST_BOUNDARY_IDS, computeTrustFingerprint } from './core/ProjectTrustInventory.js';
+import { EXECUTION_BOUNDARY_IDS, computeExecutionBoundaryFingerprint } from './core/PiExecutionBoundaryInventory.js';
 import { resolvePromptProvenance, detectStaleProvenanceEntries, computeCurrentStateConfigHash, type PromptProvenanceEntry } from './core/PromptProvenanceService.js';
 // resolvePiSkillPathsForState moved to ./extension/WorkerContextResolver.ts
 // digestStableBlock / StableBootstrapInputs moved to ./extension/WorkerContextResolver.ts
@@ -2929,6 +2930,7 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
     ...HANDOFF_BOUNDARY_IDS,
     ...PI_HOST_BOUNDARY_IDS,
     ...TRUST_BOUNDARY_IDS,
+    ...EXECUTION_BOUNDARY_IDS,
   ]);
   const lintReport = await runStartupLint({
     startupConfig,
@@ -2940,6 +2942,7 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
     projectRoot: services.projectRoot,
     eventStore: services.eventStore,
     hostSdkFingerprint,
+    interactiveOperatorMode: ctx.hasUI,
   });
   if (!lintReport.ok) {
     const firstBlocker = lintReport.blockers[0]?.message ?? 'startup lint failed';
@@ -3655,6 +3658,18 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
       // Record the trust fingerprint for audit/drift detection (best-effort).
       services.eventStore.record(DomainEventName.PROJECT_TRUST_FINGERPRINT_RECORDED, {
         trustFingerprint: trustFp,
+      }).catch(() => {});
+    }
+
+    // pi-experiment-1elr.12: fold execution boundary fingerprint into admittedHarnessFingerprint.
+    // Any change to the execution policy (.pi/execution-policy.json surface/risk declarations)
+    // alters the admitted fingerprint so boundary-policy drift is detectable across runs.
+    if (session.admittedHarnessFingerprint !== undefined) {
+      const boundaryFp = computeExecutionBoundaryFingerprint(services.projectRoot);
+      session.admittedHarnessFingerprint = `${session.admittedHarnessFingerprint}|${boundaryFp}`;
+      // Record the boundary fingerprint for audit (best-effort).
+      services.eventStore.record(DomainEventName.PI_EXECUTION_BOUNDARY_ADMITTED, {
+        boundaryFingerprint: boundaryFp,
       }).catch(() => {});
     }
 
