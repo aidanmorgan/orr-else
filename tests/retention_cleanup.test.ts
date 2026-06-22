@@ -10,7 +10,9 @@ import { BeadStateProjection } from '../src/core/BeadStateProjection.js';
 import { EventStore } from '../src/core/EventStore.js';
 import { ConfigLoader } from '../src/core/ConfigLoader.js';
 import { Logger } from '../src/core/Logger.js';
+import { TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION } from '../src/core/ToolEvidenceHandle.js';
 import type { DomainEvent } from '../src/core/EventStoreTypes.js';
+import type { ToolEvidenceHandle } from '../src/core/ToolEvidenceHandle.js';
 import type { Clock } from '../src/core/Clock.js';
 import type { RetentionConfig } from '../src/core/domain/StateModels.js';
 
@@ -1928,13 +1930,32 @@ describe('RetentionCleanup — live-bead raw-archive reclaim + gate-before-recla
 });
 
 // ---------------------------------------------------------------------------
-// c5bv: evidence-bearing tool-result events survive compaction
+// c5bv: evidence-bearing tool-result events survive compaction (zog2.21 update)
 //
-// TOOL_INVOCATION_SUCCEEDED / TOOL_INVOCATION_FAILED events that carry a
-// toolResult.outputFile are consumed by latestToolResultEvent() as proof that a
-// required tool ran. They must survive compaction even for non-live beads.
-// Events WITHOUT toolResult.outputFile remain compactable (pure telemetry).
+// zog2.21: compaction protection is based on the CANONICAL evidenceHandle, NOT
+// outputFile path-layout. A tool-result event is "handle-bearing" iff it carries
+// a structurally valid ToolEvidenceHandle at data.evidenceHandle. Events with
+// outputFile but no valid canonical handle are treated as pure telemetry
+// (compactable). The tests below are updated to reflect this new authority.
 // ---------------------------------------------------------------------------
+
+/**
+ * Build a minimal canonical ToolEvidenceHandle for use in compaction tests.
+ * All required fields are present; no disk I/O (no sha256/bytes attestation).
+ */
+function makeMinimalHandle(tool: string, toolOutputRoot: string): ToolEvidenceHandle {
+  return {
+    schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+    toolName: tool,
+    invocationId: `inv-c5bv-${tool}`,
+    runStatus: 'PASSED',
+    toolOutputRoot,
+    summaryMode: 'none',
+    noSummaryReason: 'c5bv compaction test fixture',
+    admittedHarnessFingerprint: 'sha256:c5bv-test-fingerprint',
+    admittedExecutionBoundary: 'bead:bd-c5bv/state:Planning/action:formulate-plan',
+  };
+}
 
 describe('RetentionCleanup — c5bv: evidence-bearing tool-result events survive compaction', () => {
   let tmpRoot: string;
@@ -1947,24 +1968,26 @@ describe('RetentionCleanup — c5bv: evidence-bearing tool-result events survive
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
-  // AC1: evidence-bearing TOOL_INVOCATION_SUCCEEDED survives compaction
-  it('AC1: TOOL_INVOCATION_SUCCEEDED with toolResult.outputFile survives compaction for a non-live bead', async () => {
+  // AC1: handle-bearing TOOL_INVOCATION_SUCCEEDED survives compaction (zog2.21)
+  it('AC1: TOOL_INVOCATION_SUCCEEDED with canonical evidenceHandle survives compaction for a non-live bead', async () => {
     const beadId = 'bd-c5bv-ac1-succeeded';
     const oldMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
 
     const outputFile = `.pi/tool-output/${beadId}/Planning/formulate-plan/bash/inv-1/output/result.json`;
+    const handle = makeMinimalHandle('bash', tmpRoot);
 
     const events: DomainEvent[] = [
-      // Evidence-bearing TOOL_INVOCATION_SUCCEEDED — must survive.
+      // Handle-bearing TOOL_INVOCATION_SUCCEEDED — must survive (zog2.21: evidenceHandle is authority).
       makeEvent(DomainEventName.TOOL_INVOCATION_SUCCEEDED, beadId, oldMs, {
         tool: 'bash',
+        evidenceHandle: handle,
         toolResult: {
           status: 'PASSED',
           outputFile,
           outputFileBytes: 128
         }
       }),
-      // Non-evidence telemetry (no toolResult.outputFile) — must be dropped.
+      // Non-evidence telemetry (no evidenceHandle) — must be dropped.
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, beadId, oldMs + 1000, {}),
     ];
 
@@ -1986,23 +2009,25 @@ describe('RetentionCleanup — c5bv: evidence-bearing tool-result events survive
     );
     const result = await cleanup.run();
 
-    // Only the heartbeat should be dropped; the evidence event must survive.
+    // Only the heartbeat should be dropped; the handle-bearing evidence event must survive.
     expect(result.eventsCompacted).toBe(1);
     const remaining = readEventsJsonl(eventsFile);
     expect(remaining.some(e => e.type === DomainEventName.TOOL_INVOCATION_SUCCEEDED)).toBe(true);
     expect(remaining.some(e => e.type === DomainEventName.HEARTBEAT_RECORDED)).toBe(false);
   });
 
-  // AC1 variant: evidence-bearing TOOL_INVOCATION_FAILED survives compaction
-  it('AC1: TOOL_INVOCATION_FAILED with toolResult.outputFile survives compaction for a non-live bead', async () => {
+  // AC1 variant: handle-bearing TOOL_INVOCATION_FAILED survives compaction (zog2.21)
+  it('AC1: TOOL_INVOCATION_FAILED with canonical evidenceHandle survives compaction for a non-live bead', async () => {
     const beadId = 'bd-c5bv-ac1-failed';
     const oldMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
 
     const outputFile = `.pi/tool-output/${beadId}/Planning/formulate-plan/semgrep/inv-1/output/result.json`;
+    const handle = makeMinimalHandle('semgrep', tmpRoot);
 
     const events: DomainEvent[] = [
       makeEvent(DomainEventName.TOOL_INVOCATION_FAILED, beadId, oldMs, {
         tool: 'semgrep',
+        evidenceHandle: handle,
         toolResult: {
           status: 'FAILED',
           outputFile,
@@ -2036,16 +2061,16 @@ describe('RetentionCleanup — c5bv: evidence-bearing tool-result events survive
     expect(remaining.some(e => e.type === DomainEventName.TOKEN_USAGE_RECORDED)).toBe(false);
   });
 
-  // AC3: TOOL_INVOCATION events WITHOUT toolResult.outputFile remain compactable
-  it('AC3: TOOL_INVOCATION_SUCCEEDED WITHOUT toolResult.outputFile is compacted (pure telemetry)', async () => {
-    const beadId = 'bd-c5bv-ac3-no-outputfile';
+  // AC3 (zog2.21): TOOL_INVOCATION events WITHOUT canonical evidenceHandle remain compactable
+  it('AC3: TOOL_INVOCATION_SUCCEEDED WITHOUT canonical evidenceHandle is compacted (pure telemetry)', async () => {
+    const beadId = 'bd-c5bv-ac3-no-handle';
     const oldMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
 
     const events: DomainEvent[] = [
-      // No toolResult.outputFile — not evidence, must be compacted.
+      // No evidenceHandle (only toolResult.outputFile) — not handle-bearing, must be compacted (zog2.21).
       makeEvent(DomainEventName.TOOL_INVOCATION_SUCCEEDED, beadId, oldMs, {
         tool: 'bash',
-        toolResult: { status: 'PASSED' } // outputFile intentionally absent
+        toolResult: { status: 'PASSED', outputFile: '/some/path/output.json' } // no evidenceHandle
       }),
       // Also no toolResult at all.
       makeEvent(DomainEventName.TOOL_INVOCATION_STARTED, beadId, oldMs + 200, { tool: 'bash' }),
@@ -2071,14 +2096,14 @@ describe('RetentionCleanup — c5bv: evidence-bearing tool-result events survive
     );
     const result = await cleanup.run();
 
-    // All three events (no outputFile → compactable) must be dropped.
+    // All three events (no canonical evidenceHandle → compactable) must be dropped.
     expect(result.eventsCompacted).toBe(3);
     const remaining = readEventsJsonl(eventsFile);
     expect(remaining).toHaveLength(0);
   });
 
-  // AC2 + AC4: latestToolResultEvent still resolves after compaction
-  it('AC2+AC4: latestToolResultEvent resolves the evidence event after compaction of non-evidence telemetry', async () => {
+  // AC2 + AC4: latestToolResultEvent still resolves after compaction (zog2.21 — handle is authority)
+  it('AC2+AC4: latestToolResultEvent resolves the handle-bearing evidence event after compaction of non-evidence telemetry', async () => {
     const beadId = 'bd-c5bv-ac2';
     const eventsDir = path.join(tmpRoot, '.pi', 'events');
     const primaryBasename = path.basename(tmpRoot).replace(/[^A-Za-z0-9._-]/g, '-').replace(/^-+|-+$/g, '') || 'project';
@@ -2109,6 +2134,8 @@ states:
     const tool = 'bash';
     const oldMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
     const outputFile = `.pi/tool-output/${beadId}/${stateId}/${actionId}/${tool}/inv-1/output/result.json`;
+    // zog2.21: evidenceHandle is the compaction survival authority.
+    const handle = makeMinimalHandle(tool, tmpRoot);
 
     const rawEvents: DomainEvent[] = [
       // Replay-critical lifecycle events.
@@ -2118,12 +2145,13 @@ states:
         lease: { owner: 'worker-1', expiresAt: new Date(oldMs + ONE_HOUR_MS).toISOString() }
       }),
       makeEvent(DomainEventName.STATE_RUN_INITIALIZED, beadId, oldMs + 1000, { stateId, actionId }),
-      // Evidence-bearing TOOL_INVOCATION event — must survive compaction.
+      // Handle-bearing TOOL_INVOCATION event — must survive compaction (zog2.21).
       // Explicit identity required (u7cl): stateId/actionId at top level.
       makeEvent(DomainEventName.TOOL_INVOCATION_SUCCEEDED, beadId, oldMs + 2000, {
         stateId,
         actionId,
         tool,
+        evidenceHandle: handle,
         toolResult: { status: 'PASSED', outputFile, outputFileBytes: 128 }
       }),
       // Old non-evidence telemetry — must be compacted away.
@@ -2148,7 +2176,7 @@ states:
     );
     const result = await cleanup.run();
 
-    // Heartbeat + token_usage were compacted; evidence event + lifecycle events survived.
+    // Heartbeat + token_usage were compacted; handle-bearing evidence event + lifecycle events survived.
     expect(result.eventsCompacted).toBe(2);
 
     // Instantiate a fresh EventStore and verify latestToolResultEvent resolves.
@@ -2159,20 +2187,20 @@ states:
     const toolResultEvent = await freshEventStore.latestToolResultEvent(beadId, stateId, actionId, tool);
     expect(toolResultEvent).toBeDefined();
     expect(toolResultEvent?.type).toBe(DomainEventName.TOOL_INVOCATION_SUCCEEDED);
+    // Confirm the handle is still on the event after compaction.
     const trd = toolResultEvent?.data as Record<string, unknown>;
-    expect((trd?.toolResult as Record<string, unknown>)?.outputFile).toBe(outputFile);
+    expect(trd?.evidenceHandle).toBeDefined();
 
     configLoader.reset();
   });
 });
 
 // ---------------------------------------------------------------------------
-// c5bv review fix: PROJECT_TOOL_SUCCEEDED with flat top-level outputFile must
-// also survive compaction (the FLAT shape left open by the original SAFETY 1.5
-// guard which only covered the NESTED TOOL_INVOCATION_* shape).
+// c5bv review fix: PROJECT_TOOL_SUCCEEDED with canonical evidenceHandle must
+// survive compaction (zog2.21 update — handle is authority, not outputFile).
 // ---------------------------------------------------------------------------
 
-describe('RetentionCleanup — c5bv review fix: PROJECT_TOOL_SUCCEEDED flat outputFile survives compaction', () => {
+describe('RetentionCleanup — c5bv review fix: PROJECT_TOOL_SUCCEEDED with canonical handle survives compaction', () => {
   let tmpRoot: string;
 
   beforeEach(() => {
@@ -2184,21 +2212,23 @@ describe('RetentionCleanup — c5bv review fix: PROJECT_TOOL_SUCCEEDED flat outp
     Logger.close();
   });
 
-  // AC1-flat: evidence-bearing PROJECT_TOOL_SUCCEEDED (top-level outputFile) survives compaction
-  it('PROJECT_TOOL_SUCCEEDED with top-level data.outputFile survives compaction for a non-live bead', async () => {
+  // AC1-flat: handle-bearing PROJECT_TOOL_SUCCEEDED survives compaction (zog2.21)
+  it('PROJECT_TOOL_SUCCEEDED with canonical evidenceHandle survives compaction for a non-live bead', async () => {
     const beadId = 'bd-c5bv-flat-ac1';
     const oldMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
 
     const outputFile = `.pi/tool-output/${beadId}/Planning/formulate-plan/bash/inv-1/output/result.json`;
+    const handle = makeMinimalHandle('bash', tmpRoot);
 
     const events: DomainEvent[] = [
-      // Evidence-bearing PROJECT_TOOL_SUCCEEDED with FLAT top-level outputFile — must survive.
+      // Handle-bearing PROJECT_TOOL_SUCCEEDED — must survive (zog2.21: evidenceHandle is authority).
       makeEvent(DomainEventName.PROJECT_TOOL_SUCCEEDED, beadId, oldMs, {
         stateId: 'Planning',
         actionId: 'formulate-plan',
         tool: 'bash',
         status: 'PASSED',
-        outputFile,  // top-level data.outputFile (FLAT shape)
+        outputFile,
+        evidenceHandle: handle,  // canonical handle — the survival authority
       }),
       // Non-evidence telemetry — must be dropped.
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, beadId, oldMs + 1000, {}),
@@ -2222,26 +2252,28 @@ describe('RetentionCleanup — c5bv review fix: PROJECT_TOOL_SUCCEEDED flat outp
     );
     const result = await cleanup.run();
 
-    // Only the heartbeat should be dropped; the PROJECT_TOOL_SUCCEEDED evidence must survive.
+    // Only the heartbeat should be dropped; the handle-bearing PROJECT_TOOL_SUCCEEDED must survive.
     expect(result.eventsCompacted).toBe(1);
     const remaining = readEventsJsonl(eventsFile);
     expect(remaining.some(e => e.type === DomainEventName.PROJECT_TOOL_SUCCEEDED)).toBe(true);
     expect(remaining.some(e => e.type === DomainEventName.HEARTBEAT_RECORDED)).toBe(false);
   });
 
-  // AC2-flat: PROJECT_TOOL_SUCCEEDED WITHOUT outputFile is compactable (pure telemetry)
-  it('PROJECT_TOOL_SUCCEEDED WITHOUT top-level outputFile is compacted (pure telemetry)', async () => {
-    const beadId = 'bd-c5bv-flat-ac2-no-outputfile';
+  // AC2-flat: PROJECT_TOOL_SUCCEEDED WITHOUT canonical handle is compactable (pure telemetry, zog2.21)
+  it('PROJECT_TOOL_SUCCEEDED WITHOUT canonical evidenceHandle is compacted (pure telemetry)', async () => {
+    const beadId = 'bd-c5bv-flat-ac2-no-handle';
     const oldMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
 
+    const outputFile = `.pi/tool-output/${beadId}/Planning/formulate-plan/bash/inv-1/output/result.json`;
+
     const events: DomainEvent[] = [
-      // No outputFile — not evidence, must be compacted.
+      // Has outputFile but NO canonical evidenceHandle — not handle-bearing, must be compacted (zog2.21).
       makeEvent(DomainEventName.PROJECT_TOOL_SUCCEEDED, beadId, oldMs, {
         stateId: 'Planning',
         actionId: 'formulate-plan',
         tool: 'bash',
         status: 'PASSED',
-        // outputFile intentionally absent
+        outputFile,  // outputFile present but no evidenceHandle — not survival authority
       }),
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, beadId, oldMs + 500, {}),
     ];
@@ -2264,14 +2296,14 @@ describe('RetentionCleanup — c5bv review fix: PROJECT_TOOL_SUCCEEDED flat outp
     );
     const result = await cleanup.run();
 
-    // Both events (no outputFile → compactable) must be dropped.
+    // Both events (no canonical handle → compactable) must be dropped.
     expect(result.eventsCompacted).toBe(2);
     const remaining = readEventsJsonl(eventsFile);
     expect(remaining).toHaveLength(0);
   });
 
-  // AC3-flat: latestToolResultEvent resolves a PROJECT_TOOL_SUCCEEDED after compaction (end-to-end)
-  it('latestToolResultEvent resolves PROJECT_TOOL_SUCCEEDED (flat shape) after compaction via replay from shrunk primary log', async () => {
+  // AC3-flat: latestToolResultEvent resolves a handle-bearing PROJECT_TOOL_SUCCEEDED after compaction
+  it('latestToolResultEvent resolves handle-bearing PROJECT_TOOL_SUCCEEDED after compaction via replay from shrunk primary log', async () => {
     const beadId = 'bd-c5bv-flat-ac3';
     const eventsDir = path.join(tmpRoot, '.pi', 'events');
     const primaryBasename = path.basename(tmpRoot).replace(/[^A-Za-z0-9._-]/g, '-').replace(/^-+|-+$/g, '') || 'project';
@@ -2302,6 +2334,8 @@ states:
     const tool = 'bash';
     const oldMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
     const outputFile = `.pi/tool-output/${beadId}/${stateId}/${actionId}/${tool}/inv-1/output/result.json`;
+    // zog2.21: evidenceHandle is the compaction survival authority.
+    const handle = makeMinimalHandle(tool, tmpRoot);
 
     const rawEvents: DomainEvent[] = [
       // Replay-critical lifecycle events.
@@ -2311,13 +2345,14 @@ states:
         lease: { owner: 'worker-1', expiresAt: new Date(oldMs + ONE_HOUR_MS).toISOString() }
       }),
       makeEvent(DomainEventName.STATE_RUN_INITIALIZED, beadId, oldMs + 1000, { stateId, actionId }),
-      // Evidence-bearing PROJECT_TOOL_SUCCEEDED (FLAT shape, top-level outputFile) — must survive compaction.
+      // Handle-bearing PROJECT_TOOL_SUCCEEDED (flat shape) — must survive compaction (zog2.21).
       makeEvent(DomainEventName.PROJECT_TOOL_SUCCEEDED, beadId, oldMs + 2000, {
         stateId,
         actionId,
         tool,
         status: 'PASSED',
-        outputFile,  // top-level data.outputFile
+        outputFile,
+        evidenceHandle: handle,  // canonical handle — the survival authority
       }),
       // Old non-evidence telemetry — must be compacted away.
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, beadId, oldMs + 3000, {}),
@@ -2341,7 +2376,7 @@ states:
     );
     const result = await cleanup.run();
 
-    // Heartbeat + token_usage were compacted; PROJECT_TOOL_SUCCEEDED + lifecycle events survived.
+    // Heartbeat + token_usage were compacted; handle-bearing PROJECT_TOOL_SUCCEEDED + lifecycle events survived.
     expect(result.eventsCompacted).toBe(2);
 
     // Re-instantiate a fresh EventStore — true replay from the shrunk primary log.
@@ -2353,8 +2388,8 @@ states:
     expect(toolResultEvent).toBeDefined();
     expect(toolResultEvent?.type).toBe(DomainEventName.PROJECT_TOOL_SUCCEEDED);
     const trd = toolResultEvent?.data as Record<string, unknown>;
-    // Flat shape: outputFile is at the top level of data, not nested under toolResult.
-    expect(trd?.outputFile).toBe(outputFile);
+    // Confirm the canonical handle is preserved after compaction.
+    expect(trd?.evidenceHandle).toBeDefined();
 
     configLoader.reset();
   });

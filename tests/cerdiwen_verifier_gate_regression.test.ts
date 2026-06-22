@@ -31,6 +31,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as crypto from 'node:crypto';
 import { parse as parseYaml } from 'yaml';
 
 import {
@@ -51,6 +52,13 @@ import {
   TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
   type ToolEvidenceHandle,
 } from '../src/core/ToolEvidenceHandle.js';
+import {
+  runEventStoreCompaction,
+  type CompactionReplayVerifier,
+} from '../src/core/retention/EventLogCompactor.js';
+import {
+  reconstructReplayEvidence,
+} from '../src/core/retention/ReplayEvidenceReconstruction.js';
 import { DomainEventName, ToolResultStatus } from '../src/constants/domain.js';
 import type { DomainEvent } from '../src/core/EventStoreTypes.js';
 
@@ -908,5 +916,245 @@ describe('cerdiwen harness.yaml grounding', () => {
         `Expected ${gate} to have expectsVerify:true in cerdiwen harness.yaml`,
       ).toBe(true);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SUITE 9 (zog2.21): cerdiwen e2e — compaction-survival + replay-reconstruction
+//
+// Proves that a PROJECT_TOOL_SUCCEEDED event shaped exactly like cerdiwen's
+// canonical producers emit (data.evidenceHandle from run_quality_checks)
+// SURVIVES compaction when older than the window, AND reconstructs SATISFIED
+// required-tool state via replay. This confirms cerdiwen consumes the new
+// replay/retention seam correctly end-to-end (zog2.21 acceptance criterion 5).
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// SUITE 9 (zog2.21): cerdiwen e2e — compaction-survival + replay-reconstruction
+// via the PRODUCTION path (runEventStoreCompaction + reconstructReplayEvidence
+// wired as CompactionReplayVerifier).
+//
+// The replay reconstruction step exercises the PRODUCTION caller path:
+//   runEventStoreCompaction → compactJsonlFile → replayVerifier
+//                                                  (reconstructReplayEvidence)
+//
+// This is the wiring the adversarial review required (finding #2): breaking
+// reconstructReplayEvidence (e.g. always returning SATISFIED) causes
+// replayQuarantineCount to be 0 instead of the expected value, and the
+// assertion goes red through the production caller — not just a direct-call test.
+// ---------------------------------------------------------------------------
+
+describe('zog2.21 cerdiwen e2e: compaction-survival + replay-reconstruction proof (PRODUCTION PATH)', () => {
+  let tmpDir: string;
+
+  const ONE_HOUR_MS = 60 * 60 * 1000;
+  const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+  const NOW_MS = Date.parse('2026-03-15T12:00:00.000Z');
+
+  beforeEach(() => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cerdiwen-zog2-21-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  /**
+   * Build the CompactionReplayVerifier that mirrors RetentionService's production wiring:
+   * reconstructReplayEvidence called with per-event beadId/stateId/actionId,
+   * enforceExecutionBoundary: false (compaction context has no single-event boundary).
+   */
+  function makeProductionVerifier(): CompactionReplayVerifier {
+    return (event, tool) =>
+      reconstructReplayEvidence(event, tool, {
+        beadId: typeof (event.data as Record<string, unknown>)?.['beadId'] === 'string'
+          ? (event.data as Record<string, unknown>)['beadId'] as string
+          : 'unknown',
+        stateId: typeof (event.data as Record<string, unknown>)?.['stateId'] === 'string'
+          ? (event.data as Record<string, unknown>)['stateId'] as string
+          : 'unknown',
+        actionId: typeof (event.data as Record<string, unknown>)?.['actionId'] === 'string'
+          ? (event.data as Record<string, unknown>)['actionId'] as string
+          : 'unknown',
+        enforceExecutionBoundary: false,
+      });
+  }
+
+  it('cerdiwen-shaped handle-bearing PROJECT_TOOL_SUCCEEDED survives compaction AND reconstructs SATISFIED (production path, replayQuarantineCount === 0)', async () => {
+    // Build a quality-check-results.json artifact as cerdiwen's run_quality_checks tool would emit.
+    const reportContent = JSON.stringify({
+      verdict: 'PASS',
+      total_errors: 0,
+      blocking_count: 0,
+      context_count: 0,
+    }, null, 2);
+    const reportPath = path.join(tmpDir, 'run_quality_checks', 'quality-check-results.json');
+    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+    fs.writeFileSync(reportPath, reportContent, 'utf8');
+
+    const reportBytes = Buffer.byteLength(reportContent, 'utf8');
+    const reportSha256 = 'sha256:' + crypto.createHash('sha256').update(reportContent, 'utf8').digest('hex');
+
+    // Build a canonical ToolEvidenceHandle shaped like cerdiwen's run_quality_checks tool emits.
+    const cerdiwenHandle: ToolEvidenceHandle = {
+      schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+      toolName: 'run_quality_checks',
+      invocationId: 'inv-cerdiwen-rqc-regression',
+      runStatus: 'PASSED',
+      semanticArtifactPath: reportPath,
+      semanticArtifactBytes: reportBytes,
+      semanticArtifactSha256: reportSha256,
+      toolOutputRoot: tmpDir,
+      summaryMode: 'none',
+      noSummaryReason: 'cerdiwen regression fixture — no RTK summary',
+      admittedHarnessFingerprint: 'sha256:cerdiwen-regression-fingerprint',
+      admittedExecutionBoundary: 'bead:bd-zog2/state:Implementation/action:exec',
+    };
+
+    // Build a PROJECT_TOOL_SUCCEEDED event exactly as cerdiwen's harness records it.
+    const oldTimestamp = new Date(NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS).toISOString();
+    const cerdiwenEvent: DomainEvent = {
+      id: 'evt-cerdiwen-rqc-e2e',
+      type: DomainEventName.PROJECT_TOOL_SUCCEEDED,
+      timestamp: oldTimestamp,
+      sessionId: 'cerdiwen-regression',
+      data: {
+        beadId: 'bd-zog2',
+        stateId: 'Implementation',
+        actionId: 'exec',
+        tool: 'run_quality_checks',
+        status: ToolResultStatus.PASSED,
+        outputFile: reportPath, // present for legacy compat
+        evidenceHandle: cerdiwenHandle, // canonical handle — zog2.21 survival authority
+      },
+    };
+
+    // Write a JSONL file with the cerdiwen event + old telemetry that should be dropped.
+    const heartbeatEvent: DomainEvent = {
+      id: 'evt-heartbeat',
+      type: DomainEventName.HEARTBEAT_RECORDED,
+      timestamp: oldTimestamp,
+      sessionId: 'cerdiwen-regression',
+      data: { beadId: 'bd-zog2' },
+    };
+
+    // Use tmpDir as the events dir: write events.jsonl there.
+    const filePath = path.join(tmpDir, 'events.jsonl');
+    fs.writeFileSync(
+      filePath,
+      [cerdiwenEvent, heartbeatEvent].map(e => JSON.stringify(e)).join('\n') + '\n',
+      'utf8',
+    );
+
+    // Run through the PRODUCTION entry point: runEventStoreCompaction with
+    // reconstructReplayEvidence wired as the replayVerifier (mirrors RetentionService).
+    // Breaking reconstructReplayEvidence (e.g. always returning SATISFIED) would leave
+    // replayQuarantineCount === 0 even for tampered events — but for VALID events here,
+    // SATISFIED is the correct result, so replayQuarantineCount must be 0.
+    const compactionSummary = await runEventStoreCompaction(
+      tmpDir,
+      NOW_MS,
+      ONE_HOUR_MS,
+      new Set(), // bead not live
+      () => { /* no-op warn */ },
+      makeProductionVerifier(),
+    );
+
+    // Handle-bearing event survives; heartbeat is dropped.
+    expect(compactionSummary.eventsKept).toBe(1);
+    expect(compactionSummary.eventsDropped).toBe(1);
+    expect(compactionSummary.handleBearingEventsRetained).toBe(1);
+    // LOAD-BEARING (review finding #2): valid artifact → replayQuarantineCount must be 0.
+    // If reconstructReplayEvidence is broken (always QUARANTINE), this goes to 1 and fails.
+    expect(compactionSummary.replayQuarantineCount).toBe(0);
+
+    // Confirm the correct event survived.
+    const surviving = fs.readFileSync(filePath, 'utf8').trim().split('\n').filter(Boolean);
+    expect(surviving).toHaveLength(1);
+    const survivingEvent = JSON.parse(surviving[0]) as DomainEvent;
+    expect(survivingEvent.type).toBe(DomainEventName.PROJECT_TOOL_SUCCEEDED);
+    expect((survivingEvent.data as Record<string, unknown>)?.['evidenceHandle']).toBeDefined();
+    // Confirm the handle's semanticArtifactPath round-tripped through compaction.
+    const survivingHandle = (survivingEvent.data as Record<string, unknown>)?.['evidenceHandle'] as Record<string, unknown>;
+    expect(survivingHandle?.['semanticArtifactPath']).toBe(reportPath);
+  });
+
+  it('LOAD-BEARING: tampered cerdiwen artifact detected via production path — replayQuarantineCount === 1', async () => {
+    // Build a handle with valid attestation for ORIGINAL content but write TAMPERED
+    // content on disk. The production verifier (reconstructReplayEvidence) must detect
+    // the sha256 mismatch via the runEventStoreCompaction → replayVerifier path.
+    // Breaking reconstructReplayEvidence (always SATISFIED) causes replayQuarantineCount
+    // to be 0 instead of 1, and this assertion goes red.
+    const originalContent = JSON.stringify({
+      verdict: 'PASS',
+      total_errors: 0,
+      blocking_count: 0,
+      context_count: 0,
+    }, null, 2);
+    const tamperedContent = JSON.stringify({
+      verdict: 'FAIL',
+      total_errors: 3,
+      blocking_count: 3,
+      context_count: 0,
+    }, null, 2);
+    const reportPath = path.join(tmpDir, 'run_quality_checks', 'quality-check-results.json');
+    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+    // Write TAMPERED content (hash will mismatch the handle's attestation).
+    fs.writeFileSync(reportPath, tamperedContent, 'utf8');
+
+    const originalBytes = Buffer.byteLength(originalContent, 'utf8');
+    const originalSha256 = 'sha256:' + crypto.createHash('sha256').update(originalContent, 'utf8').digest('hex');
+
+    const tamperedHandle: ToolEvidenceHandle = {
+      schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+      toolName: 'run_quality_checks',
+      invocationId: 'inv-cerdiwen-tampered',
+      runStatus: 'PASSED',
+      semanticArtifactPath: reportPath,
+      semanticArtifactBytes: originalBytes, // attested to ORIGINAL
+      semanticArtifactSha256: originalSha256, // attested to ORIGINAL hash
+      toolOutputRoot: tmpDir,
+      summaryMode: 'none',
+      noSummaryReason: 'cerdiwen tampered fixture',
+      admittedHarnessFingerprint: 'sha256:cerdiwen-regression-fingerprint',
+      admittedExecutionBoundary: 'bead:bd-zog2/state:Implementation/action:exec',
+    };
+
+    const oldTimestamp = new Date(NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS).toISOString();
+    const tamperedEvent: DomainEvent = {
+      id: 'evt-cerdiwen-tampered',
+      type: DomainEventName.PROJECT_TOOL_SUCCEEDED,
+      timestamp: oldTimestamp,
+      sessionId: 'cerdiwen-regression',
+      data: {
+        beadId: 'bd-zog2',
+        stateId: 'Implementation',
+        actionId: 'exec',
+        tool: 'run_quality_checks',
+        status: ToolResultStatus.PASSED,
+        evidenceHandle: tamperedHandle,
+      },
+    };
+
+    const filePath = path.join(tmpDir, 'events.jsonl');
+    fs.writeFileSync(filePath, JSON.stringify(tamperedEvent) + '\n', 'utf8');
+
+    // PRODUCTION PATH: runEventStoreCompaction with reconstructReplayEvidence wired.
+    const compactionSummary = await runEventStoreCompaction(
+      tmpDir,
+      NOW_MS,
+      ONE_HOUR_MS,
+      new Set(),
+      () => { /* no-op warn */ },
+      makeProductionVerifier(),
+    );
+
+    // The tampered-artifact event is RETAINED (compaction never drops handle-bearing events)
+    // but the production verifier detects the sha256 mismatch → replayQuarantineCount must be 1.
+    expect(compactionSummary.handleBearingEventsRetained).toBe(1);
+    // LOAD-BEARING: breaking reconstructReplayEvidence (always returning SATISFIED) causes
+    // replayQuarantineCount to remain 0, failing this assertion through the production path.
+    expect(compactionSummary.replayQuarantineCount).toBe(1);
+    expect(compactionSummary.eventsDropped).toBe(0);
   });
 });

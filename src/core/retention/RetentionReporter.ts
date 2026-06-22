@@ -59,6 +59,8 @@ export async function reportRetentionResult(
     totalBytesReclaimed,
     totalErrors,
     eventsCompacted: compactionSummary.eventsDropped,
+    // zog2.21: counts only (no path list) — handle-bearing events unconditionally retained.
+    handleBearingEventsRetained: compactionSummary.handleBearingEventsRetained,
     areaNames: areas.map((a: RetentionAreaSummary) => a.area),
     areaSummaries: areas.map((a: RetentionAreaSummary) => ({
       area: a.area,
@@ -109,7 +111,8 @@ export function logCompactionResult(compactionSummary: CompactionRunSummary, log
       eventsKept: compactionSummary.eventsKept,
       eventsDropped: compactionSummary.eventsDropped,
       bytesReclaimed: compactionSummary.bytesReclaimed,
-      errors: compactionSummary.errors
+      errors: compactionSummary.errors,
+      handleBearingEventsRetained: compactionSummary.handleBearingEventsRetained,
     });
   }
 }

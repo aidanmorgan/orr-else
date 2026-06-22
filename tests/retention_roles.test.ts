@@ -36,6 +36,8 @@ import {
   compactJsonlFile,
   runEventStoreCompaction
 } from '../src/core/retention/EventLogCompactor.js';
+import { TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION } from '../src/core/ToolEvidenceHandle.js';
+import type { ToolEvidenceHandle } from '../src/core/ToolEvidenceHandle.js';
 
 // ── Reporter imports ───────────────────────────────────────────────────────
 import { reportRetentionResult } from '../src/core/retention/RetentionReporter.js';
@@ -119,6 +121,24 @@ function makeService(
 
 function writeEventsJsonl(filePath: string, events: DomainEvent[]): void {
   fs.writeFileSync(filePath, events.map(e => JSON.stringify(e)).join('\n') + '\n');
+}
+
+/**
+ * zog2.21: build a minimal canonical ToolEvidenceHandle for compaction tests.
+ * The handle has all required fields but no integrity attestation (no sha256/bytes).
+ */
+function makeMinimalHandle(tool: string, toolOutputRoot: string): ToolEvidenceHandle {
+  return {
+    schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+    toolName: tool,
+    invocationId: `inv-${tool}-roles`,
+    runStatus: 'PASSED',
+    toolOutputRoot,
+    summaryMode: 'none',
+    noSummaryReason: 'retention_roles test fixture',
+    admittedHarnessFingerprint: 'sha256:roles-test-fingerprint',
+    admittedExecutionBoundary: 'bead:bd-test/state:Planning/action:plan',
+  };
 }
 
 function readEventsJsonl(filePath: string): DomainEvent[] {
@@ -399,14 +419,16 @@ describe('EventLogCompactor — JSONL compaction', () => {
     expect(warnCalls.some(m => m.includes('unavailable'))).toBe(true);
   });
 
-  it('TOOL_INVOCATION_SUCCEEDED with outputFile is preserved (evidence handle)', async () => {
+  // zog2.21: survival authority is the canonical evidenceHandle, not outputFile.
+  it('TOOL_INVOCATION_SUCCEEDED with canonical evidenceHandle is preserved (zog2.21)', async () => {
     const beadId = 'bd-compactor-evidence';
     const oldMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
-    const outputFile = `.pi/tool-output/${beadId}/Planning/plan/bash/inv-1/output/result.json`;
+    const handle = makeMinimalHandle('bash', tmpDir);
     const events = [
       makeEvent(DomainEventName.TOOL_INVOCATION_SUCCEEDED, beadId, oldMs, {
         tool: 'bash',
-        toolResult: { status: 'PASSED', outputFile }
+        evidenceHandle: handle,
+        toolResult: { status: 'PASSED' }
       }),
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, beadId, oldMs + 500, {})
     ];
@@ -415,17 +437,20 @@ describe('EventLogCompactor — JSONL compaction', () => {
 
     const result = await compactJsonlFile(filePath, NOW_MS, ONE_HOUR_MS, new Set());
     expect(result.eventsDropped).toBe(1); // only heartbeat
+    expect(result.handleBearingEventsRetained).toBe(1);
     const remaining = readEventsJsonl(filePath);
     expect(remaining.some(e => e.type === DomainEventName.TOOL_INVOCATION_SUCCEEDED)).toBe(true);
   });
 
-  it('PROJECT_TOOL_SUCCEEDED with top-level outputFile is preserved (flat shape)', async () => {
+  // zog2.21: survival authority is the canonical evidenceHandle, not outputFile.
+  it('PROJECT_TOOL_SUCCEEDED with canonical evidenceHandle is preserved (zog2.21 flat shape)', async () => {
     const beadId = 'bd-compactor-flat';
     const oldMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
-    const outputFile = `.pi/tool-output/${beadId}/Planning/plan/bash/inv-1/output/result.json`;
+    const handle = makeMinimalHandle('bash', tmpDir);
     const events = [
       makeEvent(DomainEventName.PROJECT_TOOL_SUCCEEDED, beadId, oldMs, {
-        stateId: 'Planning', actionId: 'plan', tool: 'bash', status: 'PASSED', outputFile
+        stateId: 'Planning', actionId: 'plan', tool: 'bash', status: 'PASSED',
+        evidenceHandle: handle,  // canonical handle — survival authority (zog2.21)
       }),
       makeEvent(DomainEventName.TOKEN_USAGE_RECORDED, beadId, oldMs + 500, {})
     ];
@@ -434,6 +459,7 @@ describe('EventLogCompactor — JSONL compaction', () => {
 
     const result = await compactJsonlFile(filePath, NOW_MS, ONE_HOUR_MS, new Set());
     expect(result.eventsDropped).toBe(1); // only token usage
+    expect(result.handleBearingEventsRetained).toBe(1);
     const remaining = readEventsJsonl(filePath);
     expect(remaining.some(e => e.type === DomainEventName.PROJECT_TOOL_SUCCEEDED)).toBe(true);
   });
@@ -462,7 +488,8 @@ describe('RetentionReporter — event recording', () => {
       eventsDropped: 0,
       bytesReclaimed: 0,
       errors: 0,
-      compactedFileBasenames: new Set<string>()
+      compactedFileBasenames: new Set<string>(),
+      handleBearingEventsRetained: 0,
     };
 
     await reportRetentionResult(result, compactionSummary, 50 * 1024 * 1024, 50000, 10000, recorder);
@@ -495,7 +522,8 @@ describe('RetentionReporter — event recording', () => {
       eventsDropped: 0,
       bytesReclaimed: 0,
       errors: 0,
-      compactedFileBasenames: new Set<string>()
+      compactedFileBasenames: new Set<string>(),
+      handleBearingEventsRetained: 0,
     };
 
     // Threshold is 100 bytes — 500 bytes exceeds it.
@@ -526,7 +554,8 @@ describe('RetentionReporter — event recording', () => {
       eventsDropped: 0,
       bytesReclaimed: 0,
       errors: 0,
-      compactedFileBasenames: new Set<string>()
+      compactedFileBasenames: new Set<string>(),
+      handleBearingEventsRetained: 0,
     };
 
     await reportRetentionResult(result, compactionSummary, 50 * 1024 * 1024, 50000, 10000, recorder);
@@ -553,7 +582,8 @@ describe('RetentionReporter — event recording', () => {
       eventsDropped: 0,
       bytesReclaimed: 0,
       errors: 0,
-      compactedFileBasenames: new Set<string>()
+      compactedFileBasenames: new Set<string>(),
+      handleBearingEventsRetained: 0,
     };
 
     // Even with bytes below threshold, backpressure triggers health event.
@@ -684,18 +714,20 @@ describe('Load-bearing wiring proof: policy governs production retention behavio
     expect(fs.existsSync(currentFile)).toBe(true);
   });
 
-  it('proof: compactor policy (evidence-bearing events) governs what survives compaction', async () => {
-    // This proves that the compaction policy (isExemptCurrentTransition / evidence guards)
-    // is load-bearing: an evidence-bearing TOOL_INVOCATION_SUCCEEDED must survive,
+  // zog2.21: handle-bearing events survive; outputFile-only events are compactable.
+  it('proof: compactor policy (handle-bearing events) governs what survives compaction', async () => {
+    // This proves that the compaction policy (handle-bearing guard, zog2.21)
+    // is load-bearing: a handle-bearing TOOL_INVOCATION_SUCCEEDED must survive,
     // while a non-evidence heartbeat must not.
     const beadId = 'compactor-wiring-proof';
     const oldMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
-    const outputFile = `.pi/tool-output/${beadId}/Planning/plan/bash/inv-1/output/result.json`;
+    const handle = makeMinimalHandle('bash', tmpRoot);
 
     const events = [
       makeEvent(DomainEventName.TOOL_INVOCATION_SUCCEEDED, beadId, oldMs, {
         tool: 'bash',
-        toolResult: { status: 'PASSED', outputFile }
+        evidenceHandle: handle,
+        toolResult: { status: 'PASSED' }
       }),
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, beadId, oldMs + 500, {})
     ];
@@ -714,7 +746,7 @@ describe('Load-bearing wiring proof: policy governs production retention behavio
     );
     const result = await cleanup.run();
 
-    // The evidence-bearing event must survive; the heartbeat must not.
+    // The handle-bearing event must survive; the heartbeat must not (zog2.21).
     expect(result.eventsCompacted).toBe(1);
     const remaining = readEventsJsonl(eventsFile);
     expect(remaining.some(e => e.type === DomainEventName.TOOL_INVOCATION_SUCCEEDED)).toBe(true);

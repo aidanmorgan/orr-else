@@ -3558,6 +3558,16 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
       }).catch(() => {});
     }
 
+    // pi-experiment-zog2.21: propagate the finalized admittedHarnessFingerprint into
+    // process.env so command-tool subprocesses inherit it via PI_HARNESS_FINGERPRINT.
+    // The Pi build pipeline normally injects this at worker startup; setting it here
+    // ensures the in-process subprocess env is always consistent with the gate's
+    // currentHarnessFingerprint, preventing TOOL_EVIDENCE_INVALID mismatches in tests
+    // and in production when the build pipeline does not pre-inject the value.
+    if (session.admittedHarnessFingerprint !== undefined) {
+      process.env['PI_HARNESS_FINGERPRINT'] = session.admittedHarnessFingerprint;
+    }
+
     // pi-experiment-6q0y.47: Emit pipeline manifest — compact, deterministic
     // descriptor of enabled stages + policy IDs for the loaded config (AC6).
     // Fire-and-forget: startup continues regardless of record() outcome.

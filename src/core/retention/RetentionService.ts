@@ -23,8 +23,10 @@ import {
 import {
   runEventStoreCompaction,
   invalidateBeadIndexAfterCompaction,
-  type CompactionRunSummary
+  type CompactionRunSummary,
+  type CompactionReplayVerifier,
 } from './EventLogCompactor.js';
+import { reconstructReplayEvidence } from './ReplayEvidenceReconstruction.js';
 import {
   reportRetentionResult,
   logCompactionResult,
@@ -155,17 +157,44 @@ export class RetentionService {
       eventsDropped: 0,
       bytesReclaimed: 0,
       errors: 0,
-      compactedFileBasenames: new Set<string>()
+      compactedFileBasenames: new Set<string>(),
+      handleBearingEventsRetained: 0,
+      replayQuarantineCount: 0,
     };
 
     if (this.config.compactionEnabled) {
       const eventsDir = resolveProjectFrom(this.projectRoot, OperationalArtifactPath.PI_EVENTS_DIR);
+
+      // zog2.21: wire reconstructReplayEvidence as the production replay verifier.
+      // Each handle-bearing event retained by compaction is verified against its
+      // canonical ToolEvidenceHandle. QUARANTINE results are counted in
+      // compactionSummary.replayQuarantineCount and warned; the event is NOT dropped
+      // (compaction never discards handle-bearing events — the verifier is diagnostic).
+      // Boundary enforcement is disabled for the compaction context because the
+      // compactor has no per-event beadId/stateId/actionId context available; full
+      // integrity (sha256/bytes/artifact-presence) is checked when the artifact path
+      // and attestation are present in the handle.
+      const replayVerifier: CompactionReplayVerifier = (event, tool) =>
+        reconstructReplayEvidence(event, tool, {
+          beadId: typeof (event.data as Record<string, unknown>)?.['beadId'] === 'string'
+            ? (event.data as Record<string, unknown>)['beadId'] as string
+            : 'unknown',
+          stateId: typeof (event.data as Record<string, unknown>)?.['stateId'] === 'string'
+            ? (event.data as Record<string, unknown>)['stateId'] as string
+            : 'unknown',
+          actionId: typeof (event.data as Record<string, unknown>)?.['actionId'] === 'string'
+            ? (event.data as Record<string, unknown>)['actionId'] as string
+            : 'unknown',
+          enforceExecutionBoundary: false,
+        });
+
       compactionSummary = await runEventStoreCompaction(
         eventsDir,
         nowMs,
         this.config.compactionWindowMs,
         resolvedLiveBeadIds,
-        (msg, meta) => this.logger.warn(Component.RETENTION, msg, meta)
+        (msg, meta) => this.logger.warn(Component.RETENTION, msg, meta),
+        replayVerifier,
       );
 
       // MUST-FIX 2: After compaction rewrites primary JSONL files, the by-bead
