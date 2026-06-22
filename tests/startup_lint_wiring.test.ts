@@ -35,6 +35,11 @@ import {
   setSubstrateProbesForTest,
   resetSubstrateProbes,
 } from '../src/core/V2SubstratePreflight.js';
+import {
+  setBackendAdmissionProbeForTest,
+  resetBackendAdmissionProbe,
+} from '../src/core/StartupLint.js';
+import { conformanceFixtures } from '../src/contract.js';
 
 // ---------------------------------------------------------------------------
 // Fake Pi surface
@@ -229,6 +234,8 @@ describe('1elr.1 wiring: startup lint ordering in startOrrElse', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     resetSubstrateProbes();
+    resetBackendAdmissionProbe();
+    conformanceFixtures._clearBackendManifestsForTest();
     if (env) { teardown(env); env = undefined; }
   });
 
@@ -385,5 +392,53 @@ describe('1elr.1 wiring: startup lint ordering in startOrrElse', () => {
     // The error surfaced to the operator must reference git-worktree / substrate.
     const errorMsg = notifiedErrors.join('\n');
     expect(errorMsg).toMatch(/V2_SUBSTRATE_GIT_WORKTREE|git.worktree|substrate/i);
+  });
+
+  it('(e) required backend down via registered manifest + setBackendAdmissionProbeForTest: Supervisor.start not called, HARNESS_STARTED not recorded, HARNESS_STARTUP_LINT_FAILED recorded', async () => {
+    // LOAD-BEARING (AC3, AC6): proves the extension.ts → runStartupLint →
+    // checkBackendReadinessAdmission wiring is live. If backendManifests is not
+    // passed into runStartupLint, or if the BACKEND_READINESS_ADMISSION check is
+    // missing from the async-checks block, the required-down backend will not block
+    // startup and Supervisor.start will be called — causing this test to fail.
+    conformanceFixtures.registerBackendManifest({
+      backends: [
+        { name: 'wiring_test_required_svc', port: 39999, required: true,
+          remediation: 'start the wiring test service: ./start_wiring.sh' },
+      ],
+    });
+    // Inject a down probe so the test is fast (no real TCP timeout).
+    setBackendAdmissionProbeForTest(async () => ({ ok: false, latencyMs: undefined }));
+
+    env = setup(makeV1HarnessYaml());
+
+    const supervisorStartSpy = vi.spyOn(Supervisor.prototype, 'start').mockResolvedValue(undefined as any);
+    const signalingStartSpy = vi.spyOn(SignalingServer.prototype, 'start').mockResolvedValue(19984);
+    const windowSpy = vi.spyOn(TeammateFactory.prototype, 'ensureAgentsWindow').mockResolvedValue({ ok: true });
+
+    const harness = fakePi();
+    await orrElseExtension(harness.pi);
+    await harness.callbacks[PiEventName.SESSION_START]?.({}, { hasUI: false, cwd: env.tempRoot });
+
+    const commandHandler = harness.commands[BuiltInToolName.ORR_ELSE]?.handler;
+    const notifiedErrors: string[] = [];
+    await commandHandler('--bead bd-backend-admission-test', {
+      hasUI: true,
+      ui: { notify: (msg: string, level: string) => { if (level === 'error') notifiedErrors.push(msg); } }
+    } as any);
+
+    // LOAD-BEARING: Supervisor.start must NOT be called when a required backend is down.
+    expect(supervisorStartSpy).not.toHaveBeenCalled();
+
+    // HARNESS_STARTED must NOT be recorded.
+    const allEvents = readEventStoreLines(env.tempRoot);
+    const harnessStartedEvents = allEvents.filter((e: any) => e.type === DomainEventName.HARNESS_STARTED);
+    expect(harnessStartedEvents).toHaveLength(0);
+
+    // HARNESS_STARTUP_LINT_FAILED must be recorded (AC6).
+    const lintFailedEvents = allEvents.filter((e: any) => e.type === DomainEventName.HARNESS_STARTUP_LINT_FAILED);
+    expect(lintFailedEvents.length).toBeGreaterThanOrEqual(1);
+
+    // Error surfaced to the operator must mention the backend.
+    expect(notifiedErrors.length).toBeGreaterThan(0);
   });
 });

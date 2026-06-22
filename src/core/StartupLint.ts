@@ -30,6 +30,7 @@ import type { HostSdkFingerprint } from './PackageConformance.js';
 import type { ExtensionImporter } from './CoordinatorExtensionLoader.js';
 import type { SubstrateProbe } from './V2SubstratePreflight.js';
 import type { FileSystemPort } from './WorkerResourceResolver.js';
+import type { BackendManifest, TcpProbe } from './BackendReadiness.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -109,6 +110,12 @@ export interface StartupLintCheckFunctions {
    * Optional tools (optional:true) downgrade to warnings; required assets block.
    */
   checkProjectAssetReadiness: () => Promise<void>;
+  /**
+   * pi-experiment-6q0y.34: probe registered backend manifests at startup admission.
+   * Throws listing each down required service (with taxonomy rowId backend_readiness.startup
+   * and remediation) when any required backend is unreachable. Optional-down does not throw.
+   */
+  checkBackendReadinessAdmission: () => Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -179,6 +186,17 @@ export interface StartupLintArgs {
    * v2 substrate sub-checks. When omitted real execa calls are used.
    */
   substrateProbes?: { tmux?: SubstrateProbe; git?: SubstrateProbe } | undefined;
+  /**
+   * pi-experiment-6q0y.34: registered backend manifests to probe at startup admission.
+   * Supplied by extension.ts from services.registrySet.conformanceFixtures.backendManifests().
+   * Defaults to empty — no admission probing when no manifests are registered.
+   */
+  backendManifests?: readonly BackendManifest[];
+  /**
+   * pi-experiment-6q0y.34: injectable TCP probe for BACKEND_READINESS_ADMISSION check.
+   * When omitted the real TCP probe is used. Tests inject a fake probe.
+   */
+  backendAdmissionProbe?: TcpProbe | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -191,6 +209,90 @@ export interface StartupLintArgs {
  */
 export function startupLintReportPath(projectRoot: string): string {
   return path.join(projectRoot, '.pi', 'startup-lint-report.json');
+}
+
+// ---------------------------------------------------------------------------
+// Test seam for backend admission probe
+// ---------------------------------------------------------------------------
+
+/** Module-level probe override — set by setBackendAdmissionProbeForTest in hermetic tests. */
+let _backendAdmissionProbeForTest: TcpProbe | undefined;
+
+/**
+ * Override the TCP probe used by checkBackendReadinessAdmission for hermetic tests.
+ * Pass undefined (or call resetBackendAdmissionProbe) to restore the real probe.
+ * pi-experiment-6q0y.34
+ */
+export function setBackendAdmissionProbeForTest(probe: TcpProbe | undefined): void {
+  _backendAdmissionProbeForTest = probe;
+}
+
+/** Reset the backend admission probe override (call in afterEach). */
+export function resetBackendAdmissionProbe(): void {
+  _backendAdmissionProbeForTest = undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Backend readiness admission check
+// ---------------------------------------------------------------------------
+
+/**
+ * Check all registered backend manifests at startup admission.
+ *
+ * For each manifest, calls checkBackendReadinessClassified with
+ * LifecyclePhase.STARTUP so the taxonomy rowId is 'backend_readiness.startup'.
+ * Throws listing each down required service (name, rowId, failureMode, remediation).
+ * Optional-down entries are noted in the message body only and do not cause a throw.
+ *
+ * pi-experiment-6q0y.34
+ */
+export async function checkBackendReadinessAdmission(
+  manifests: readonly BackendManifest[],
+  options: { probeTimeoutMs?: number; probe?: TcpProbe } = {}
+): Promise<void> {
+  if (manifests.length === 0) return;
+
+  const { checkBackendReadinessClassified } = await import('./BackendReadiness.js');
+  const { LifecyclePhase, RetryBudget } = await import('./FailureTaxonomy.js');
+
+  const downRequired: string[] = [];
+  const downOptional: string[] = [];
+
+  // Resolve the effective probe: explicit arg > test-seam override > real TCP probe (undefined = default).
+  const effectiveProbe = options.probe ?? _backendAdmissionProbeForTest;
+
+  for (const manifest of manifests) {
+    const results = await checkBackendReadinessClassified(manifest, {
+      probeTimeoutMs: options.probeTimeoutMs ?? 5000,
+      cacheTtlMs: 0,
+      lifecyclePhase: LifecyclePhase.STARTUP,
+      retryBudget: RetryBudget.AVAILABLE,
+      probe: effectiveProbe,
+    });
+
+    for (const r of results) {
+      if (r.ok) continue;
+      if (r.required) {
+        downRequired.push(
+          `  - ${r.name}: failureMode=${r.failureMode}, rowId=${r.taxonomyRowId}, remediation: ${r.remediation}`
+        );
+      } else {
+        downOptional.push(`  - ${r.name} (optional): ${r.remediation}`);
+      }
+    }
+  }
+
+  if (downRequired.length === 0) return;
+
+  const lines = [
+    `${downRequired.length} required backend(s) are not reachable at startup:`,
+    ...downRequired,
+  ];
+  if (downOptional.length > 0) {
+    lines.push(`Optional backends also down (not blocking):`);
+    lines.push(...downOptional);
+  }
+  throw new Error(lines.join('\n'));
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +335,8 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     extensionImporter,
     fsPort,
     substrateProbes,
+    backendManifests,
+    backendAdmissionProbe,
   } = args;
 
   const reportPath = startupLintReportPath(projectRoot);
@@ -355,6 +459,11 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
         );
       }
     }),
+    checkBackendReadinessAdmission: checks?.checkBackendReadinessAdmission ?? (async () => {
+      await checkBackendReadinessAdmission(backendManifests ?? [], {
+        probe: backendAdmissionProbe,
+      });
+    }),
   };
 
   // ── Run checks — collect all blockers ──────────────────────────────────────
@@ -394,6 +503,13 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     blockers.push({ ruleCode: 'PROJECT_ASSET_READINESS', subject: 'PROJECT_ASSET_READINESS', message, source: 'assertProjectAssetReadinessConforming' });
   }
 
+  try {
+    await resolvedChecks.checkBackendReadinessAdmission();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    blockers.push({ ruleCode: 'BACKEND_READINESS_ADMISSION', subject: 'BACKEND_READINESS_ADMISSION', message, source: 'checkBackendReadinessAdmission' });
+  }
+
   // ── Build and write report ────────────────────────────────────────────────
 
   const ok = blockers.length === 0;
@@ -412,7 +528,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
   if (ok) {
     await eventStore.record(DomainEventName.HARNESS_STARTUP_LINT_SUCCEEDED, {
       reportPath,
-      checkCount: syncChecks.length + 2, // +1 for probe admission, +1 for project asset readiness
+      checkCount: syncChecks.length + 3, // +1 for probe admission, +1 for project asset readiness, +1 for backend readiness admission
       // pi-experiment-1elr.6: carry the admission fingerprint on the lint-succeeded
       // event so consumers can reference the same value as HARNESS_STARTED and
       // STATE_RUN_INITIALIZED carry.
