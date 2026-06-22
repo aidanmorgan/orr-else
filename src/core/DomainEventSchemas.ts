@@ -384,10 +384,22 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
   },
 
   // ── Context compaction counter ─────────────────────────────────────────────
+  //
+  // CONTEXT_COMPACTION_RECORDED: pi-experiment-dsm2.10 adds typed non-authoritative
+  //   compaction-end context fields as additive optionalFields. These fields carry
+  //   Pi CompactionEntry metadata (reason/result/aborted/willRetry/errorMessage) and
+  //   are NEVER used for progress projection, gate evaluation, or replay reconstruction.
+  //   nonAuthoritative: true is always stamped by buildCompactionEndContext().
+  //   replayImpact stays CRITICAL for the compactionCount counter; the new fields are
+  //   deliberately ignored by BeadStateProjection's CONTEXT_COMPACTION_RECORDED case.
   [DomainEventName.CONTEXT_COMPACTION_RECORDED]: {
-    version: 1,
+    version: 2,
     replayImpact: 'CRITICAL',
-    optionalFields: ['stateId', 'actionId', 'count']
+    optionalFields: [
+      'stateId', 'actionId', 'count',
+      // dsm2.10: typed non-authoritative compaction-end context (additive)
+      'reason', 'result', 'aborted', 'willRetry', 'errorMessage', 'nonAuthoritative'
+    ]
   },
 
   // ── Cache-hit observability (pi-experiment-6q0y.9) ────────────────────────

@@ -20,6 +20,7 @@ import {
 } from './CompactionSummary.js';
 import type { CompactionFallbackConfig } from './domain/StateModels.js';
 import { resolveCompactionPointer } from './RestartHandoffValidation.js';
+import { buildCompactionEndContext } from './CompactionAuthorityPolicy.js';
 
 /**
  * Port for resolving the names of configured project tools to activate in a
@@ -160,15 +161,31 @@ export class Teammate {
     // Guard: emit at most one CONTEXT_COMPACTION_WARNING per worker lifecycle.
     let warningSent = false;
 
-    this.pi.on(PiEventName.SESSION_COMPACT, () => {
+    this.pi.on(PiEventName.SESSION_COMPACT, (piEvent) => {
       if (!active) return;
 
       compactionCount++;
       this.logger.info(Component.TEAMMATE, 'Session auto-compacted by Pi', { beadId, compactionCount });
+
+      // pi-experiment-dsm2.10: build typed non-authoritative context from the
+      // Pi CompactionEntry. These fields are context only — never used for gate
+      // evaluation, progress projection, or replay reconstruction.
+      // Guard: piEvent may be undefined in test mocks that fire handlers without arguments.
+      const piEventRecord = (piEvent !== undefined && piEvent !== null)
+        ? (piEvent as unknown as Record<string, unknown>)
+        : {};
+      const compactionEntry = piEventRecord['compactionEntry'];
+      const nonAuthContext = buildCompactionEndContext(
+        (typeof compactionEntry === 'object' && compactionEntry !== null)
+          ? (compactionEntry as Record<string, unknown>)
+          : {}
+      );
+
       void this.eventStore.record(DomainEventName.CONTEXT_COMPACTION_RECORDED, {
         beadId,
         stateId,
-        compactionCount
+        compactionCount,
+        ...nonAuthContext
       }).catch(error => {
         this.logger.warn(Component.TEAMMATE, 'Failed to record compaction event', { beadId, error: String(error) });
       });
