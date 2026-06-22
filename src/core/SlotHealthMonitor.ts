@@ -15,9 +15,10 @@ import { asBeadId } from '../types/index.js';
 import { Logger, type LoggerPort } from './Logger.js'
 import type { SignalingServer } from './SignalingServer.js';
 import { BeadStatus, DomainEventName, EventName, PluginToolName, QuarantineReason, TERMINAL_BEAD_STATUSES, TeammateEventType } from '../constants/domain.js';
-import { AgentFailureSummary, Component, SupervisorDefaults } from '../constants/infra.js';
+import { AgentFailureSummary, Component, PaneTranscriptDefaults, SupervisorDefaults } from '../constants/infra.js';
 import { detectFinalBlockedState, ScanCategory } from './PaneTranscriptScanner.js';
 import { deriveRestartId } from './RestartCorrelation.js';
+import { persistTmuxTranscriptEvidence } from './TmuxTranscriptEvidence.js';
 import type {
   routeFailure} from './FailureTaxonomy.js';
 import {
@@ -122,7 +123,11 @@ export class SlotHealthMonitor {
     ) => ReturnType<typeof routeFailure>,
     private readonly harnessRestartEvent: () => Promise<string>,
     private readonly isSchedulingPaused: () => boolean,
-    logger?: LoggerPort
+    logger?: LoggerPort,
+    /** pi-experiment-dsm2.9: project root for writing transcript evidence artifacts. */
+    private readonly projectRoot?: string,
+    /** pi-experiment-dsm2.9: accessor returning the current admitted harness fingerprint. */
+    private readonly getAdmittedHarnessFingerprint?: () => string
   ) {
     this.logger = logger ?? Logger;
   }
@@ -551,7 +556,41 @@ export class SlotHealthMonitor {
           `Last non-heartbeat event: ${latestProgressEvent?.type || 'none'} at ${latestProgressEvent?.timestamp || 'unknown'}.`,
           AgentFailureSummary.EVENT_STORE_DETAILS
         ].join(' ');
-        const evidence = `${summary}\n\nPane snapshot (reasoning redacted):\n${paneSnapshot}`;
+
+        // pi-experiment-dsm2.9: persist a bounded, non-authoritative transcript
+        // evidence artifact BEFORE recording the recovery event.
+        const fbEvidenceResult = this.projectRoot
+          ? persistTmuxTranscriptEvidence({
+              rawPaneText: paneSnapshot,
+              beadId,
+              paneId: beadId,
+              admittedHarnessFingerprint: this.getAdmittedHarnessFingerprint?.() ?? 'unknown',
+              projectRoot: this.projectRoot,
+              scanWindowStartMs: now2
+            })
+          : null;
+
+        let fbTranscriptEvidenceEventId: string | undefined;
+        if (fbEvidenceResult?.ok) {
+          const { artifactPath, sha256, byteCount, lineCount, truncated, categoryCounts, redactionStatus, scannerVersion } = fbEvidenceResult;
+          const evidenceEventResult = await this.eventStore.record(DomainEventName.TMUX_TRANSCRIPT_EVIDENCE_RECORDED, {
+            artifactPath,
+            sha256,
+            byteCount,
+            paneId: beadId,
+            scannerVersion,
+            redactionStatus,
+            admittedHarnessFingerprint: this.getAdmittedHarnessFingerprint?.() ?? 'unknown',
+            beadId,
+            stateId,
+            scanWindowMs: PaneTranscriptDefaults.EVIDENCE_SCAN_WINDOW_MS,
+            lineCount,
+            categoryCounts,
+            linkedRecoveryEventType: DomainEventName.AGENT_TURN_FAILED,
+            truncated
+          }).catch(() => undefined);
+          fbTranscriptEvidenceEventId = (evidenceEventResult as any)?.id as string | undefined;
+        }
 
         this.logger.warn(Component.SUPERVISOR, 'Final-blocked pane detected; recovering bead immediately', {
           beadId,
@@ -567,9 +606,12 @@ export class SlotHealthMonitor {
           beadId,
           stateId,
           summary,
-          paneSnapshot,
           error: summary,
-          ...fields
+          ...fields,
+          ...(fbEvidenceResult?.ok ? {
+            transcriptEvidenceArtifactPath: fbEvidenceResult.artifactPath,
+            ...(fbTranscriptEvidenceEventId ? { transcriptEvidenceEventId: fbTranscriptEvidenceEventId } : {})
+          } : fbEvidenceResult?.ok === false ? { transcriptEvidenceMissing: fbEvidenceResult.reason } : {})
         }).catch(() => {});
 
         if (taxonomyRoute.nextAction === NextAction.QUARANTINE) {
@@ -591,9 +633,13 @@ export class SlotHealthMonitor {
             targetState: stateId,
             transitionEvent: harnessRestartEvent || EventName.HARNESS_RESTART,
             summary,
-            evidence,
+            evidence: summary,
             handover: summary,
-            restartId: deriveRestartId(finalBlockedRestartKey)
+            restartId: deriveRestartId(finalBlockedRestartKey),
+            ...(fbEvidenceResult?.ok ? {
+              transcriptEvidenceArtifactPath: fbEvidenceResult.artifactPath,
+              ...(fbTranscriptEvidenceEventId ? { transcriptEvidenceEventId: fbTranscriptEvidenceEventId } : {})
+            } : fbEvidenceResult?.ok === false ? { transcriptEvidenceMissing: fbEvidenceResult.reason } : {})
           }).catch(() => {});
         }
 
@@ -632,17 +678,52 @@ export class SlotHealthMonitor {
       ].join(' ');
 
       const paneSnapshot = await this.factory.captureBeadPaneText(beadId).catch(() => '');
-      const evidence = paneSnapshot
-        ? `${summary}\n\nPane snapshot (reasoning redacted):\n${paneSnapshot}`
-        : summary;
+
+      // pi-experiment-dsm2.9: persist bounded transcript evidence artifact before
+      // recording the recovery event (best-effort; failure does not block recovery).
+      const npEvidenceResult = (paneSnapshot && this.projectRoot)
+        ? persistTmuxTranscriptEvidence({
+            rawPaneText: paneSnapshot,
+            beadId,
+            paneId: beadId,
+            admittedHarnessFingerprint: this.getAdmittedHarnessFingerprint?.() ?? 'unknown',
+            projectRoot: this.projectRoot,
+            scanWindowStartMs: now
+          })
+        : null;
+
+      let npTranscriptEvidenceEventId: string | undefined;
+      if (npEvidenceResult?.ok) {
+        const { artifactPath, sha256, byteCount, lineCount, truncated, categoryCounts, redactionStatus, scannerVersion } = npEvidenceResult;
+        const evidenceEventResult = await this.eventStore.record(DomainEventName.TMUX_TRANSCRIPT_EVIDENCE_RECORDED, {
+          artifactPath,
+          sha256,
+          byteCount,
+          paneId: beadId,
+          scannerVersion,
+          redactionStatus,
+          admittedHarnessFingerprint: this.getAdmittedHarnessFingerprint?.() ?? 'unknown',
+          beadId,
+          stateId,
+          scanWindowMs: PaneTranscriptDefaults.EVIDENCE_SCAN_WINDOW_MS,
+          lineCount,
+          categoryCounts,
+          linkedRecoveryEventType: DomainEventName.AGENT_TURN_FAILED,
+          truncated
+        }).catch(() => undefined);
+        npTranscriptEvidenceEventId = (evidenceEventResult as any)?.id as string | undefined;
+      }
 
       await this.eventStore.record(DomainEventName.AGENT_TURN_FAILED, {
         beadId,
         stateId,
         summary,
-        paneSnapshot: paneSnapshot || undefined,
         error: summary,
-        ...fields
+        ...fields,
+        ...(npEvidenceResult?.ok ? {
+          transcriptEvidenceArtifactPath: npEvidenceResult.artifactPath,
+          ...(npTranscriptEvidenceEventId ? { transcriptEvidenceEventId: npTranscriptEvidenceEventId } : {})
+        } : npEvidenceResult?.ok === false ? { transcriptEvidenceMissing: npEvidenceResult.reason } : {})
       }).catch(() => {});
 
       if (taxonomyRoute.nextAction === NextAction.QUARANTINE) {
@@ -664,9 +745,13 @@ export class SlotHealthMonitor {
           targetState: stateId,
           transitionEvent: harnessRestartEvent || EventName.HARNESS_RESTART,
           summary,
-          evidence,
+          evidence: summary,
           handover: summary,
-          restartId: deriveRestartId(noProgressRestartKey)
+          restartId: deriveRestartId(noProgressRestartKey),
+          ...(npEvidenceResult?.ok ? {
+            transcriptEvidenceArtifactPath: npEvidenceResult.artifactPath,
+            ...(npTranscriptEvidenceEventId ? { transcriptEvidenceEventId: npTranscriptEvidenceEventId } : {})
+          } : npEvidenceResult?.ok === false ? { transcriptEvidenceMissing: npEvidenceResult.reason } : {})
         }).catch(() => {});
       }
 

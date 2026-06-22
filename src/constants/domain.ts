@@ -694,6 +694,27 @@ export enum DomainEventName {
    *                           admits a join transition when this record is present.
    */
   /**
+   * pi-experiment-dsm2.9: non-authoritative tmux transcript evidence artifact record.
+   *
+   * Emitted ONCE per recovery/blocked/restart decision when a tmux transcript
+   * contributes to (but does NOT authorize) a recovery decision. The artifact
+   * is bounded (byte/line/scan-window limits from PaneTranscriptDefaults) and
+   * written to .pi/logs/tmux/evidence/<beadId>/<scanWindowStart>.log.
+   *
+   * INFORMATIONAL / NON-PROGRESS: progress projection ignores this event.
+   * Replay cannot tell an authoritative recovery event apart from this
+   * observation; this event is explicitly marked non-progress and diagnostic.
+   *
+   * Carries: { artifactPath, sha256, byteCount, paneId, scannerVersion,
+   *   redactionStatus, admittedHarnessFingerprint,
+   *   beadId?, stateId?, scanWindowMs?, lineCount?, categoryCounts?,
+   *   linkedRecoveryEventType?, linkedRecoveryEventId?, truncated? }.
+   *
+   * replayImpact: INFORMATIONAL. Not replay-critical.
+   */
+  TMUX_TRANSCRIPT_EVIDENCE_RECORDED = 'TMUX_TRANSCRIPT_EVIDENCE_RECORDED',
+
+  /**
    * pi-experiment-dsm2.7: evidence-bundle commit protocol diagnostic.
    *
    * Emitted when commitEvidenceBundle() determines the evidence bundle is

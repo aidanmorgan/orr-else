@@ -170,6 +170,15 @@ export const FINAL_BLOCKED_PANIC_FATAL_PATTERNS: readonly RegExp[] = [
  */
 export const SCAN_MAX_REPRESENTATIVE_LINES = 3;
 
+/**
+ * pi-experiment-dsm2.9: monotonic integer version of the pane-transcript
+ * scanner (pattern set + category taxonomy). Embedded in every
+ * TMUX_TRANSCRIPT_EVIDENCE_RECORDED event so evidence artifacts can be
+ * linked to the scanner version that produced their classification.
+ * Increment when CATEGORY_PATTERNS or FINAL_BLOCKED_* patterns change.
+ */
+export const PANE_TRANSCRIPT_SCANNER_VERSION = 1;
+
 // ---------------------------------------------------------------------------
 // Final-blocked detection — tail-window constants and patterns
 // ---------------------------------------------------------------------------

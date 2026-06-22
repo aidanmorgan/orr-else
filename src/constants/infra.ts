@@ -449,6 +449,13 @@ export const PaneTranscriptDefaults = {
   FILE_SUFFIX: '.log',
   /** Pointer filename written alongside the transcript files. */
   POINTER_FILENAME: 'current.path',
+  // pi-experiment-dsm2.9: explicit integer bounds for tmux transcript evidence artifacts.
+  /** Maximum bytes captured into a recovery-evidence artifact. */
+  EVIDENCE_MAX_BYTES: 65536, // 64 KiB
+  /** Maximum lines captured into a recovery-evidence artifact. */
+  EVIDENCE_MAX_LINES: 500,
+  /** Scan window duration (ms) used to classify evidence by recency. */
+  EVIDENCE_SCAN_WINDOW_MS: 300000, // 5 minutes
 } as const;
 
 /**
