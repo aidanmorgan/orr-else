@@ -101,11 +101,30 @@ export const BUILTIN_RTK_SUMMARY_REGISTRY: ReadonlyMap<string, BuiltInRtkSummary
 
   [BuiltInToolName.PRE_SIGNAL_AUDIT, (result: unknown, _params: unknown): ToolEvidenceRtkSummary => {
     const r = result !== null && typeof result === 'object' ? result as Record<string, unknown> : {};
+    // Extract compact backendReadiness from the audit result if present (pi-experiment-4ub5).
+    let backendReadinessEntry: import('./pre_signal_audit.js').PreSignalAuditBackendReadiness | undefined;
+    const cbr = r.configuredBackendReadiness;
+    if (cbr !== null && typeof cbr === 'object') {
+      const cbrObj = cbr as Record<string, unknown>;
+      const backends = Array.isArray(cbrObj.backends) ? cbrObj.backends as Array<Record<string, unknown>> : [];
+      backendReadinessEntry = {
+        allRequiredReady: cbrObj.allRequiredReady === true,
+        blockingRequiredCount: backends.filter(b => b.required === true && b.ok !== true).length,
+        entries: backends.map(b => ({
+          name: typeof b.name === 'string' ? b.name : '',
+          required: b.required === true,
+          ok: b.ok === true,
+          failureMode: typeof b.failureMode === 'string' ? b.failureMode : 'UNKNOWN',
+          taxonomyRowId: typeof b.taxonomyRowId === 'string' ? b.taxonomyRowId : '',
+        })),
+      };
+    }
     return buildPreSignalAuditRtkSummary({
       ready: r.ready === true,
       outcome: typeof r.outcome === 'string' ? r.outcome : 'SUCCESS',
       blockingCount: Array.isArray(r.blockingEvidence) ? r.blockingEvidence.length : 0,
       checkpointAccepted: typeof r.checkpointAccepted === 'boolean' ? r.checkpointAccepted : undefined,
+      ...(backendReadinessEntry !== undefined ? { backendReadiness: backendReadinessEntry } : {}),
     });
   }],
 

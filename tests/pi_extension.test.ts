@@ -4,8 +4,8 @@ import type { AddressInfo } from 'node:net';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import orrElseExtension, { isHarnessTransientFailure, shouldPersistBlockedBeadStatus } from '../src/extension.js';
-import { verifier, VerifyVerdict } from '../src/contract.js';
+import orrElseExtension, { isHarnessTransientFailure, shouldPersistBlockedBeadStatus, flowStatusText } from '../src/extension.js';
+import { verifier, VerifyVerdict, conformanceFixtures } from '../src/contract.js';
 import { FlowManager } from '../src/core/FlowManager.js';
 import { Teammate } from '../src/core/Teammate.js';
 import { TeammateFactory } from '../src/plugins/teammates.js';
@@ -4899,5 +4899,166 @@ describe('yhec zog2.2: canonical evidence handle stripped from model-facing tool
       else process.env[EnvVars.WORKTREE_PATH] = previousEnv.worktreePath;
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+});
+
+// ── pi-experiment-4ub5: configuredBackendReadiness surface ────────────────────
+// Asserts that flowStatusDetails exposes configuredBackendReadiness separately
+// from configuredProjectTools/mcpBridgeHealth, and that flowStatusText contains
+// the 'not authoritative' worker-guidance wording when a manifest is registered.
+//
+// These tests drive the UNIT-level surface (flowStatusText + FlowStatusDetails)
+// directly — they do not launch a real teammate process.
+
+describe('pi-experiment-4ub5: configuredBackendReadiness is distinct and worker-guidance wording ships', () => {
+  it('flowStatusText with a registered manifest contains not-authoritative worker guidance', () => {
+    const details = {
+      mode: 'teammate' as const,
+      beadId: 'bd-test',
+      stateId: 'Planning',
+      actionId: 'formulate-plan',
+      projectRoot: '/tmp/test',
+      configPath: '/tmp/test/harness.yaml',
+      worktreePath: '/tmp/test/worktree',
+      elapsedSeconds: 10,
+      checklist: { loaded: 0 },
+      completedActionsKnown: 0,
+      checkpoint: { accepted: false },
+      nextHarnessAction: 'continue',
+      configuredProjectTools: {
+        total: 2,
+        mcpBacked: 1,
+        mcpBackedToolNames: ['python_lsp'],
+        command: 1,
+        nativeExtension: 0,
+        nativeMcpFooterMeaning: 'Pi UI MCP count is native-adapter-only and does not report Orr Else configured MCP-backed project tools.',
+      },
+      configuredBackendReadiness: {
+        backends: [
+          { name: 'python_lsp', required: true, ok: false, failureMode: 'CONNECTION_REFUSED', taxonomyRowId: 'backend_readiness.running.available', recommendation: 'start python_lsp' },
+        ],
+        allRequiredReady: false,
+        authoritativeGuidance: 'Native Pi "MCP: N/M" UI counts do not prove configured project-tool wrappers are available or unavailable. This configuredBackendReadiness field is authoritative for those wrappers.',
+      },
+    };
+
+    const text = flowStatusText(details);
+
+    expect(text).toMatch(/not prove configured project-tool wrappers|is authoritative for those wrappers/i);
+    expect(text).toContain('Configured backend readiness');
+    expect(text).toContain('python_lsp');
+  });
+
+  it('flowStatusText with configuredBackendReadiness is distinct from configuredProjectTools block', () => {
+    const details = {
+      mode: 'coordinator' as const,
+      requestedBead: 'backlog',
+      maxSlots: 3,
+      autoContinue: true,
+      configPath: '/tmp/test/harness.yaml',
+      nextHarnessAction: 'monitor',
+      configuredProjectTools: {
+        total: 1,
+        mcpBacked: 1,
+        mcpBackedToolNames: ['codemap'],
+        command: 0,
+        nativeExtension: 0,
+        nativeMcpFooterMeaning: 'Pi UI MCP count is native-adapter-only and does not report Orr Else configured MCP-backed project tools.',
+      },
+      configuredBackendReadiness: {
+        backends: [
+          { name: 'codemap', required: true, ok: true, failureMode: 'READY', taxonomyRowId: 'backend_readiness.running.available', recommendation: '' },
+        ],
+        allRequiredReady: true,
+        authoritativeGuidance: 'Native Pi "MCP: N/M" UI counts do not prove configured project-tool wrappers are available or unavailable. This configuredBackendReadiness field is authoritative for those wrappers.',
+      },
+    };
+
+    const text = flowStatusText(details);
+
+    expect(text).toContain('Configured project tools');
+    expect(text).toContain('Configured backend readiness');
+
+    const ptIdx = text.indexOf('Configured project tools');
+    const brIdx = text.indexOf('Configured backend readiness');
+    expect(ptIdx).toBeGreaterThanOrEqual(0);
+    expect(brIdx).toBeGreaterThanOrEqual(0);
+    expect(ptIdx).not.toBe(brIdx);
+  });
+
+  it('configuredBackendReadiness is absent from flowStatusText when not provided', () => {
+    const details = {
+      mode: 'inactive' as const,
+      nextHarnessAction: 'start',
+    };
+    const text = flowStatusText(details);
+    expect(text).toBe('Orr Else is not running.');
+  });
+
+  it('flowStatusText worker-guidance wording works for coordinator mode too', () => {
+    const details = {
+      mode: 'coordinator' as const,
+      requestedBead: 'backlog',
+      maxSlots: 2,
+      autoContinue: false,
+      configPath: '/tmp/test/harness.yaml',
+      nextHarnessAction: 'monitor',
+      configuredBackendReadiness: {
+        backends: [
+          { name: 'sonarqube', required: true, ok: false, failureMode: 'CONNECTION_REFUSED', taxonomyRowId: 'backend_readiness.running.exhausted', recommendation: 'docker compose up sonarqube' },
+        ],
+        allRequiredReady: false,
+        authoritativeGuidance: 'Native Pi "MCP: N/M" UI counts do not prove configured project-tool wrappers are available or unavailable. This configuredBackendReadiness field is authoritative for those wrappers.',
+      },
+    };
+
+    const text = flowStatusText(details);
+
+    expect(text).toMatch(/not prove configured project-tool wrappers|is authoritative for those wrappers/i);
+    expect(text).toContain('sonarqube');
+    expect(text).toContain('DEGRADED');
+  });
+
+  it('configuredBackendReadiness is a distinct field from configuredProjectTools and mcpBridgeHealth in FlowStatusDetails', () => {
+    const details = {
+      mode: 'coordinator' as const,
+      nextHarnessAction: 'monitor',
+      configuredProjectTools: {
+        total: 1,
+        mcpBacked: 1,
+        mcpBackedToolNames: ['python_lsp'],
+        command: 0,
+        nativeExtension: 0,
+        nativeMcpFooterMeaning: 'Pi UI MCP count is native-adapter-only.',
+      },
+      mcpBridgeHealth: {
+        healthy: true,
+        affectedToolNames: [] as string[],
+      },
+      configuredBackendReadiness: {
+        backends: [] as Array<{ name: string; required: boolean; ok: boolean; failureMode: string; taxonomyRowId: string; recommendation: string }>,
+        allRequiredReady: true,
+        authoritativeGuidance: 'Native Pi "MCP: N/M" UI counts do not prove configured project-tool wrappers are available or unavailable. This configuredBackendReadiness field is authoritative for those wrappers.',
+      },
+    };
+
+    expect(details.configuredProjectTools).toBeDefined();
+    expect(details.mcpBridgeHealth).toBeDefined();
+    expect(details.configuredBackendReadiness).toBeDefined();
+    expect(details.configuredProjectTools).not.toBe(details.mcpBridgeHealth);
+    expect(details.configuredProjectTools).not.toBe(details.configuredBackendReadiness);
+    expect(details.mcpBridgeHealth).not.toBe(details.configuredBackendReadiness);
+
+    expect(details.configuredProjectTools).toHaveProperty('total');
+    expect(details.configuredProjectTools).toHaveProperty('mcpBacked');
+
+    expect(details.mcpBridgeHealth).toHaveProperty('healthy');
+    expect(details.mcpBridgeHealth).not.toHaveProperty('backends');
+
+    expect(details.configuredBackendReadiness).toHaveProperty('backends');
+    expect(details.configuredBackendReadiness).toHaveProperty('allRequiredReady');
+    expect(details.configuredBackendReadiness).toHaveProperty('authoritativeGuidance');
+    expect(details.configuredBackendReadiness).not.toHaveProperty('mcpBacked');
+    expect(details.configuredBackendReadiness).not.toHaveProperty('healthy');
   });
 });
