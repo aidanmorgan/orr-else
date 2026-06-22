@@ -36,6 +36,10 @@ import {
 } from '../core/VerifierGate.js';
 import type { ActiveRun } from './SessionTypes.js';
 import { RequiredToolAuditState } from '../core/vocabulary.js';
+import {
+  ProgressProjection,
+  type EvidenceContext as ProgressEvidenceContext,
+} from '../core/ProgressProjection.js';
 
 // ── Narrow dependency surface for worker-run lifecycle functions ─────────────
 //
@@ -550,8 +554,14 @@ export async function evaluateGateReadiness(
   let missingChecklistItems: string[] = [];
   let requiredToolEntries: RequiredToolAuditEntry[] = [];
   const toolAuditFailures: string[] = [];
+  // Hoist beadEvents here (shared with §5a and §7) so ProgressProjection and
+  // the review-artifact gate can share a single eventsForBead round-trip.
+  let beadEventsForGates: Awaited<ReturnType<typeof services.eventStore.eventsForBead>> | undefined;
 
   if (isAdvanceOutcome(outcome, config)) {
+    // Fetch bead events once — shared with §5a (review artifact) and §7 (provenance).
+    beadEventsForGates = await services.eventStore.eventsForBead(activeRun.beadId);
+
     const projection = await services.eventStore.projectBead(activeRun.beadId);
     missingChecklistItems = missingMandatoryChecklistItems(activeRun.requiredItems, projection.checklists as any);
     if (missingChecklistItems.length > 0) {
@@ -587,8 +597,61 @@ export async function evaluateGateReadiness(
       session.admittedHarnessFingerprint
     );
     requiredToolEntries = toolAudit.entries;
-    toolAuditFailures.push(...toolAudit.toolAuditFailures);
-    blockingEvidence.push(...toolAudit.blockingEvidence);
+
+    // 6iae: Route the required-tool + verifier-verdict blocking decision through
+    // ProgressProjection.deriveEligibilityAsync() — the single code-owned,
+    // replayable authority for advance eligibility. It consults the same durable
+    // tool-result events as the coordinator binding gate and emits structured
+    // missingEvidence diagnostics. auditRequiredToolsArtifactPresence (above) is
+    // retained solely for the per-tool CanonicalToolEvidence entries used by the
+    // pre_signal_audit UI; it does NOT drive the blocking decision here.
+    //
+    // Fetch the latest tool-result event per required tool via latestToolResultEvent
+    // (the same query the coordinator binding gate uses) and pass them as
+    // toolEvidenceEvents to ProgressProjection. This ensures ProgressProjection sees
+    // exactly the same evidence the coordinator would see, regardless of whether
+    // eventsForBead returns all event types.
+    const toolEvidenceEvents: import('../core/EventStoreTypes.js').DomainEvent[] = (
+      await Promise.all(
+        requiredToolResolution.toolNames.map(tool =>
+          services.eventStore.latestToolResultEvent(
+            asBeadId(activeRun.beadId),
+            asStateId(activeRun.stateId),
+            asActionId(activeRun.action.id),
+            asToolName(tool)
+          )
+        )
+      )
+    ).filter((e): e is import('../core/EventStoreTypes.js').DomainEvent => e !== undefined);
+
+    const projEvidenceCtx: ProgressEvidenceContext = {
+      beadId: activeRun.beadId,
+      stateId: activeRun.stateId,
+      actionId: activeRun.action.id,
+      requiredToolNames: requiredToolResolution.toolNames,
+      toolEvidenceEvents,
+      currentHarnessFingerprint: session.admittedHarnessFingerprint,
+      enforceExecutionBoundary: true,
+      // Checkpoint/checklist/handoff are checked separately below; set true here
+      // so ProgressProjection focuses on the tool-evidence dimension only.
+      checkpointAccepted: true,
+      mandatoryChecklistItemsMet: true,
+      handoffComplete: true,
+    };
+    const eligibility = await ProgressProjection.deriveEligibilityAsync(
+      activeRun.beadId,
+      beadEventsForGates,
+      projEvidenceCtx,
+      { projectRoot: services.projectRoot }
+    );
+
+    // Surface ProgressProjection's structured missingEvidence for tool/verifier dims.
+    for (const entry of eligibility.missingEvidence) {
+      if (entry.dimension === 'requiredTool' || entry.dimension === 'verifierVerdict') {
+        toolAuditFailures.push(entry.reason);
+        blockingEvidence.push(entry.reason);
+      }
+    }
   }
 
   // ── 4. advance-outcome-only: plan write-set preflight (read-only, pure) ────
@@ -648,15 +711,13 @@ export async function evaluateGateReadiness(
   // and is NOT an advance outcome records a rejecting review — it must not
   // satisfy the gate even within the current run.
   //
-  // Performance: eventsForBead is O(n) in bead event count, shared with §7.
+  // Performance: eventsForBead is O(n) in bead event count, shared with §3, §7.
+  // beadEventsForGates is fetched once in §3 (above) and reused here and in §7.
   // See §7 comment for why this is acceptable.
   let reviewArtifactSatisfied = true;
-  // Hoist beadEvents here so §5a and §7 share a single eventsForBead call.
-  let beadEventsForGates: Awaited<ReturnType<typeof services.eventStore.eventsForBead>> | undefined;
 
   if (isAdvanceOutcome(outcome, config)) {
-    beadEventsForGates = await services.eventStore.eventsForBead(activeRun.beadId);
-
+    // beadEventsForGates is guaranteed non-undefined here (fetched in §3 above).
     const shipPostReviewConfig = config.settings.reviewArtifacts?.shipPostReview;
     const reviewRequired = shipPostReviewConfig?.required === true;
     const configuredState = shipPostReviewConfig?.state;
@@ -668,7 +729,7 @@ export async function evaluateGateReadiness(
     if (gateApplies) {
       // Find the latest STATE_RUN_INITIALIZED event for the current state to
       // determine the start-of-current-run boundary.
-      const latestInitEvent = [...beadEventsForGates]
+      const latestInitEvent = [...beadEventsForGates!]
         .reverse()
         .find(e => e.type === DomainEventName.STATE_RUN_INITIALIZED && e.data?.stateId === activeRun.stateId);
       const currentRunStartTimestamp = latestInitEvent?.timestamp;

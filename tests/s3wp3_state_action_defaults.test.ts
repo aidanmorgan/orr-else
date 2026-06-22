@@ -579,9 +579,10 @@ describe('artifact-presence required-tool audit — evaluateGateReadiness (0yt5.
     expect(failEntry?.state).toBe('failed');
 
     // The MISSING artifact block names the tool + carries a reason.
+    // ProgressProjection emits TOOL_NOT_INVOKED kind in its structured missingEvidence.
     const missingBlock = gate.blockingEvidence.find(e => e.includes(MISSING_TOOL));
     expect(missingBlock).toBeDefined();
-    expect(missingBlock).toContain('never invoked');
+    expect(missingBlock).toMatch(/TOOL_NOT_INVOKED|never invoked|was not invoked/);
 
     // The present-but-FAIL block names the tool + carries a reason.
     const failBlock = gate.blockingEvidence.find(e => e.includes(FAIL_TOOL));

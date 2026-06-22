@@ -296,3 +296,56 @@ describe('architecture gate: domain must not import Logger or RuntimeServices (a
     expect(resolved).toBe('src/core/RuntimeServices.ts');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Rule 5: signal_completion / gate path must consult ProgressProjection (6iae)
+// ---------------------------------------------------------------------------
+
+describe('architecture gate: gate/signal path imports ProgressProjection (6iae)', () => {
+  /**
+   * ProgressProjection is the single code-owned authority for advance eligibility.
+   * evaluateGateReadiness (WorkerRunController.ts) is the shared predicate that
+   * both signal_completion and pre_signal_audit call to decide whether progress
+   * is accepted. It MUST import ProgressProjection so the authority is genuinely
+   * consulted on the production path. This test goes RED if the import is removed,
+   * preventing silent regression of the wiring.
+   */
+  it('src/extension/WorkerRunController.ts imports ProgressProjection from src/core/ProgressProjection.ts', () => {
+    const relPath = 'src/extension/WorkerRunController.ts';
+    const source = readSource(relPath);
+    const imports = extractImports(source);
+    const importerAbs = path.join(rootDir, relPath);
+    const resolved = imports
+      .map(spec => resolveImport(importerAbs, spec))
+      .filter((r): r is string => r !== undefined);
+    expect(
+      resolved,
+      'WorkerRunController.ts must import from src/core/ProgressProjection.ts ' +
+      '(the single authority for advance eligibility, pi-experiment-6iae). ' +
+      'If this import was removed, the ProgressProjection wiring has silently regressed.'
+    ).toContain('src/core/ProgressProjection.ts');
+  });
+
+  // Self-check: removing the ProgressProjection import from a simulated source
+  // would cause this test to fail.
+  it('self-check: simulated source WITHOUT ProgressProjection import does NOT contain the path', () => {
+    const fakeSource = `import { runVerifierGate } from '../core/VerifierGate.js';\n`;
+    const imports = extractImports(fakeSource);
+    const fakeImporterAbs = path.join(srcDir, 'extension', 'WorkerRunController.ts');
+    const resolved = imports
+      .map(spec => resolveImport(fakeImporterAbs, spec))
+      .filter((r): r is string => r !== undefined);
+    expect(resolved).not.toContain('src/core/ProgressProjection.ts');
+  });
+
+  // Self-check: a source WITH the ProgressProjection import IS detected.
+  it('self-check: simulated source WITH ProgressProjection import is detected', () => {
+    const fakeSource = `import { ProgressProjection } from '../core/ProgressProjection.js';\n`;
+    const imports = extractImports(fakeSource);
+    const fakeImporterAbs = path.join(srcDir, 'extension', 'WorkerRunController.ts');
+    const resolved = imports
+      .map(spec => resolveImport(fakeImporterAbs, spec))
+      .filter((r): r is string => r !== undefined);
+    expect(resolved).toContain('src/core/ProgressProjection.ts');
+  });
+});

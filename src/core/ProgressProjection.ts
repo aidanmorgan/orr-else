@@ -37,7 +37,7 @@ import {
 import { BeadStateProjection } from './BeadStateProjection.js';
 import { DomainEventName } from '../constants/domain.js';
 import type { DomainEvent } from './EventStoreTypes.js';
-import { asBeadId, asStateId, asActionId, asToolName } from '../types/ids.js';
+import { asBeadId, asStateId, asActionId } from '../types/ids.js';
 import type { BeadId, StateId, ActionId, ToolName } from '../types/ids.js';
 
 // ---------------------------------------------------------------------------
@@ -319,9 +319,25 @@ export class ProgressProjection {
   }
 
   /**
-   * Internal synchronous implementation — runs the gate with a synchronous
-   * registry that returns NOT_APPLICABLE (so only the handle-validation and
-   * boundary-check dimensions are exercised, not the verify() callbacks).
+   * Internal synchronous implementation.
+   *
+   * Handles the state-machine, restart/quarantine, handoff, checkpoint, and
+   * mandatory-checklist dimensions synchronously. For the required-tool dimension
+   * it performs a presence + boundary + fingerprint check directly against the
+   * caller-supplied toolEvidenceEvents WITHOUT running async verify() callbacks
+   * (those always return NOT_APPLICABLE on this path). Use deriveEligibilityAsync()
+   * when verify() callbacks must be consulted.
+   *
+   * The handle-validation logic here is the minimal subset of runVerifierGate that
+   * can execute synchronously (no I/O, no async callbacks):
+   *   - tool event presence (TOOL_NOT_INVOKED)
+   *   - evidenceHandle presence (TOOL_EVIDENCE_INVALID)
+   *   - admittedExecutionBoundary match when enforceExecutionBoundary is true
+   *   - admittedHarnessFingerprint match when currentHarnessFingerprint is supplied
+   *
+   * Tests in progress_projection.test.ts (stale-fingerprint, stale-boundary,
+   * artifact-without-event, wrong-state/action) confirm this subset stays in
+   * lock-step with the async path for these four check types.
    */
   private static deriveEligibilitySync(
     beadId: string,
@@ -379,10 +395,10 @@ export class ProgressProjection {
       });
     }
 
-    // ── 4. Required-tool satisfaction — synchronous handle-validation check ─────
-    // We validate the presence of tool evidence events and their handle integrity
-    // directly (without async verify() callbacks) to keep this path synchronous.
-    // For async verify() callbacks, use deriveEligibilityAsync().
+    // ── 4. Required-tool satisfaction — synchronous presence + boundary check ──
+    // Validates tool event presence, evidenceHandle presence, execution boundary,
+    // and harness fingerprint. Does NOT run verify() callbacks (NOT_APPLICABLE).
+    // For verify() callbacks, use deriveEligibilityAsync().
     const requiredTools = evidenceContext.requiredToolNames;
     let requiredToolSatisfaction: RequiredToolSatisfaction;
     let verifierVerdicts: VerifierVerdicts;
@@ -399,6 +415,8 @@ export class ProgressProjection {
         const tool = typeof event.data.tool === 'string' ? event.data.tool : undefined;
         if (tool) eventsByTool.set(tool, event);
       }
+
+      const expectedBoundary = `bead:${evidenceContext.beadId}/state:${stateId}/action:${actionId}`;
 
       for (const toolName of requiredTools) {
         const event = eventsByTool.get(toolName);
@@ -433,8 +451,6 @@ export class ProgressProjection {
         const admittedFingerprint = typeof handle.admittedHarnessFingerprint === 'string'
           ? handle.admittedHarnessFingerprint : undefined;
 
-        const expectedBoundary = `bead:${evidenceContext.beadId}/state:${stateId}/action:${actionId}`;
-
         if (evidenceContext.enforceExecutionBoundary && admittedBoundary !== expectedBoundary) {
           toolFailures.push(
             `Tool "${toolName}" [TOOL_EVIDENCE_INVALID]: admittedExecutionBoundary mismatch: expected "${expectedBoundary}", got "${admittedBoundary}".`
@@ -456,22 +472,6 @@ export class ProgressProjection {
           missingEvidence.push({
             dimension: 'requiredTool',
             reason: `Tool "${toolName}" [TOOL_EVIDENCE_INVALID]: admittedHarnessFingerprint mismatch.`,
-          });
-          continue;
-        }
-
-        // Boundary enforcement: if currentHarnessFingerprint is set, it implies
-        // boundary enforcement (mirrors VerifierGate behavior).
-        if (
-          evidenceContext.currentHarnessFingerprint !== undefined &&
-          admittedBoundary !== expectedBoundary
-        ) {
-          toolFailures.push(
-            `Tool "${toolName}" [TOOL_EVIDENCE_INVALID]: admittedExecutionBoundary mismatch (fingerprint implies enforcement).`
-          );
-          missingEvidence.push({
-            dimension: 'requiredTool',
-            reason: `Tool "${toolName}" [TOOL_EVIDENCE_INVALID]: admittedExecutionBoundary mismatch (fingerprint implies enforcement).`,
           });
           continue;
         }
@@ -717,58 +717,4 @@ export class ProgressProjection {
     };
   }
 
-  /**
-   * State-only fallback used when the gate store resolves asynchronously.
-   * Returns a conservative (not eligible) result with state dimensions only.
-   * This path is taken only when deriveEligibility() is called with async verifiers.
-   */
-  private static deriveStateOnlyEligibility(
-    beadId: string,
-    events: DomainEvent[],
-    evidenceContext: EvidenceContext,
-  ): EligibilityProjection {
-    const progressEvents = events.filter(isProgressRelevantEvent);
-    const stateChart = ProgressProjection.beadStateProjection.projectBeadStateChartFromEvents(
-      beadId,
-      progressEvents,
-    );
-    const hasInitialized = progressEvents.some(
-      e => e.type === DomainEventName.STATE_RUN_INITIALIZED
-    );
-    const quarantined = events.some(e => e.type === DomainEventName.BEAD_QUARANTINED);
-
-    const stateEligibility: StateEligibility = {
-      hasInitialized,
-      currentState: stateChart.currentState,
-      restartPending: stateChart.restartRequested === true,
-    };
-
-    const restartQuarantineStatus: RestartQuarantineStatus = {
-      restartPending: stateChart.restartRequested === true,
-      quarantined,
-    };
-
-    const missingEvidence: MissingEvidenceEntry[] = [];
-    if (!hasInitialized) {
-      missingEvidence.push({
-        dimension: 'stateInitialized',
-        reason: 'No STATE_RUN_INITIALIZED event found.',
-      });
-    }
-
-    return {
-      stateEligibility,
-      requiredToolSatisfaction: {
-        satisfied: evidenceContext.requiredToolNames.length === 0,
-        failures: evidenceContext.requiredToolNames.length > 0
-          ? ['Async verifier gate not awaited; use deriveEligibilityAsync()']
-          : [],
-      },
-      verifierVerdicts: { blocked: evidenceContext.requiredToolNames.length > 0, details: [] },
-      handoffComplete: evidenceContext.handoffComplete,
-      restartQuarantineStatus,
-      terminalEligible: false,
-      missingEvidence,
-    };
-  }
 }
