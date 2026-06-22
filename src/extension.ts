@@ -3128,6 +3128,8 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
     // substrate failures surface as lint blockers fail-closed.
     pi,
     coordinatorExtensionPath,
+    // pi-experiment-6q0y.34: pass registered backend manifests for startup admission probing.
+    backendManifests: services.registrySet.conformanceFixtures.backendManifests(),
   });
   if (!lintReport.ok) {
     const firstBlocker = lintReport.blockers[0]?.message ?? 'startup lint failed';

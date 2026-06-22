@@ -617,6 +617,15 @@ class ConformanceFixtureRegistry {
     this.logger = logger;
     return this;
   }
+
+  /**
+   * Remove all registered backend manifests. FOR TEST USE ONLY.
+   * Call in afterEach to prevent manifest leak between wiring tests.
+   * pi-experiment-6q0y.34
+   */
+  _clearBackendManifestsForTest(): void {
+    (this.manifests as BackendManifestFixture[]).length = 0;
+  }
 }
 
 /**
