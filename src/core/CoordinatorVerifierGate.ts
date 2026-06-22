@@ -209,6 +209,20 @@ export interface CoordinatorVerifierGateDeps {
    * supplied (no process-wide singleton fallback).
    */
   logger?: LoggerPort;
+  /**
+   * The current harness fingerprint. When provided, the gate rejects handles
+   * whose admittedHarnessFingerprint does not match (stale-fingerprint rejection
+   * with TOOL_EVIDENCE_INVALID). The production coordinator always supplies this
+   * from session.admittedHarnessFingerprint.
+   */
+  currentHarnessFingerprint?: string;
+  /**
+   * When true, the gate enforces that each handle's admittedExecutionBoundary
+   * matches the current transition context. The production coordinator always
+   * sets this to true so cross-context handle reuse is rejected.
+   * Defaults to false for backward compatibility with tests that omit it.
+   */
+  enforceExecutionBoundary?: boolean;
 }
 
 /** The coordinator gate outcome surfaced to the caller. */
@@ -314,7 +328,9 @@ export async function evaluateCoordinatorGate(
     actionId: asActionId(input.actionId),
     writeSet,
     artifacts,
-    projectRoot: deps.projectRoot
+    projectRoot: deps.projectRoot,
+    ...(deps.currentHarnessFingerprint !== undefined ? { currentHarnessFingerprint: deps.currentHarnessFingerprint } : {}),
+    ...(deps.enforceExecutionBoundary !== undefined ? { enforceExecutionBoundary: deps.enforceExecutionBoundary } : {}),
   };
 
   const result = await runVerifierGate(ctx, evaluatedTools, deps.eventStore, {

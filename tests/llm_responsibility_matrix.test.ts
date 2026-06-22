@@ -604,8 +604,8 @@ describe('pi-experiment-jvx3 AC3(b) — review-approval prose without verifier-g
             invocationId: 'inv-002',
             runStatus: 'PASSED',
             semanticArtifactPath: '/tmp/tools/review_tool/review.json',
-            semanticArtifactBytes: 256,
-            semanticArtifactSha256: 'aabbcc',
+            // No semanticArtifactSha256/semanticArtifactBytes: test doesn't create this file,
+            // and this test exercises verify() callback behavior (not artifact integrity).
             toolOutputRoot: '/tmp/tools',
             summaryMode: 'none',
             noSummaryReason: 'no summary produced',
@@ -676,8 +676,8 @@ describe('pi-experiment-jvx3 AC3(b) — review-approval prose without verifier-g
             invocationId: 'inv-003',
             runStatus: 'PASSED',
             semanticArtifactPath: '/tmp/tools/review_tool/review-ok.json',
-            semanticArtifactBytes: 512,
-            semanticArtifactSha256: 'aabbccdd',
+            // No semanticArtifactSha256/semanticArtifactBytes: test doesn't create this file,
+            // and this test exercises verify() callback behavior (not artifact integrity).
             toolOutputRoot: '/tmp/tools',
             summaryMode: 'none',
             noSummaryReason: 'no summary produced',

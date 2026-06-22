@@ -866,7 +866,7 @@ states:
       expect(ran.details.status).toBe('PASSED');
       expect(completion.details).toContain('REJECTED: Protocol Violation');
       // The reject names the tool.
-      // pi-experiment-yhec: the gate may block with EVIDENCE_HANDLE_INVALID (no canonical handle
+      // pi-experiment-yhec: the gate may block with TOOL_EVIDENCE_INVALID (no canonical handle
       // from the command tool) or VERIFY_FAIL (if the handle is present but the verify() FAILs).
       // Both correctly block the transition.
       expect(completion.details).toContain('evidence_gate');

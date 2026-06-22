@@ -2800,14 +2800,14 @@ describe('pi-experiment-55lu: outputArchive-only payload is rejected by the gate
     );
 
     // The gate MUST block — no canonical evidenceHandle on the event.
-    // pi-experiment-yhec: outputArchive-only events get EVIDENCE_HANDLE_INVALID (no handle).
+    // pi-experiment-yhec: outputArchive-only events get TOOL_EVIDENCE_INVALID (no handle).
     expect(result.pass).toBe(false);
     expect(result.failures).toHaveLength(1);
     expect(result.failures[0].tool).toBe('my_tool');
-    // pi-experiment-yhec: EVIDENCE_HANDLE_INVALID (no canonical handle) replaces old TOOL_STATUS_UNRECOGNIZED.
+    // pi-experiment-yhec: TOOL_EVIDENCE_INVALID (no canonical handle) replaces old TOOL_STATUS_UNRECOGNIZED.
     expect([
       VerifierGateBlockKind.TOOL_STATUS_UNRECOGNIZED,
-      VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID
+      VerifierGateBlockKind.TOOL_EVIDENCE_INVALID
     ]).toContain(result.failures[0].kind);
   });
 
@@ -2847,10 +2847,10 @@ describe('pi-experiment-55lu: outputArchive-only payload is rejected by the gate
 
     // Gate blocks because no canonical evidenceHandle on the event; verify() was never called.
     expect(result.pass).toBe(false);
-    // pi-experiment-yhec: EVIDENCE_HANDLE_INVALID (no canonical handle).
+    // pi-experiment-yhec: TOOL_EVIDENCE_INVALID (no canonical handle).
     expect([
       VerifierGateBlockKind.TOOL_STATUS_UNRECOGNIZED,
-      VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID
+      VerifierGateBlockKind.TOOL_EVIDENCE_INVALID
     ]).toContain(result.failures[0].kind);
     // verify() was never invoked — capturedHandles is still undefined.
     expect(capturedHandles).toBeUndefined();

@@ -157,7 +157,7 @@ describe('zog2.8 (yhec) — NEGATIVE: presence-only tool without semanticArtifac
     // This is the load-bearing negative test: if the implicit presence-only escape
     // hatch were re-introduced, this test would FAIL because the gate would return pass:true.
     // pi-experiment-yhec: a PASSED handle with no semanticArtifactPath fails canonical
-    // validation → EVIDENCE_HANDLE_INVALID (the old TOOL_MISSING_ARTIFACT).
+    // validation → TOOL_EVIDENCE_INVALID (the old TOOL_MISSING_ARTIFACT).
     const store = new FakeToolResultStore();
     // Tool ran PASSED but handle has NO semanticArtifactPath.
     store.setFlatNoOutputFile('bd-1', 'Implementing', 'code', 'coding_standards');
@@ -170,10 +170,10 @@ describe('zog2.8 (yhec) — NEGATIVE: presence-only tool without semanticArtifac
     expect(result.failures).toHaveLength(1);
     expect(result.failures[0].tool).toBe('coding_standards');
     // pi-experiment-yhec: a handle with no semanticArtifactPath for PASSED runs fails
-    // canonical validation → EVIDENCE_HANDLE_INVALID (not TOOL_MISSING_ARTIFACT).
+    // canonical validation → TOOL_EVIDENCE_INVALID (not TOOL_MISSING_ARTIFACT).
     expect([
       VerifierGateBlockKind.TOOL_MISSING_ARTIFACT,
-      VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID
+      VerifierGateBlockKind.TOOL_EVIDENCE_INVALID
     ]).toContain(result.failures[0].kind);
     expect(result.failures[0].verdict).toBeUndefined();
     expect(result.rejectMessage).toContain('coding_standards');
@@ -193,7 +193,7 @@ describe('zog2.8 (yhec) — NEGATIVE: presence-only tool without semanticArtifac
     // Only coding_standards blocks; other_tool passes.
     const blockingFailures = result.failures.filter(f =>
       f.tool === 'coding_standards' &&
-      (f.kind === VerifierGateBlockKind.TOOL_MISSING_ARTIFACT || f.kind === VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID)
+      (f.kind === VerifierGateBlockKind.TOOL_MISSING_ARTIFACT || f.kind === VerifierGateBlockKind.TOOL_EVIDENCE_INVALID)
     );
     expect(blockingFailures).toHaveLength(1);
     expect(blockingFailures[0].tool).toBe('coding_standards');
@@ -266,7 +266,7 @@ describe('zog2.8 — ACCEPTANCE: presence-only tool with minimal semantic artifa
 describe('zog2.8 (yhec) — old event rejection: missing semanticArtifactPath cannot satisfy gate', () => {
   it('PASSED handle with absent semanticArtifactPath blocks (fail closed — missing artifact is not evidence)', async () => {
     // A handle where semanticArtifactPath is absent.
-    // pi-experiment-yhec: fails canonical validation → EVIDENCE_HANDLE_INVALID.
+    // pi-experiment-yhec: fails canonical validation → TOOL_EVIDENCE_INVALID.
     const store = new FakeToolResultStore();
     store.setFlatNoOutputFile('bd-1', 'Implementing', 'code', 'semgrep');
     // semgrep is PRESENCE_ONLY (no verify()) — but missing artifact path is not admissible.
@@ -274,10 +274,10 @@ describe('zog2.8 (yhec) — old event rejection: missing semanticArtifactPath ca
     const result = await runVerifierGate(baseCtx, ['semgrep'], store);
 
     expect(result.pass).toBe(false);
-    // pi-experiment-yhec: EVIDENCE_HANDLE_INVALID (handle validation fails for missing semPath).
+    // pi-experiment-yhec: TOOL_EVIDENCE_INVALID (handle validation fails for missing semPath).
     expect([
       VerifierGateBlockKind.TOOL_MISSING_ARTIFACT,
-      VerifierGateBlockKind.EVIDENCE_HANDLE_INVALID
+      VerifierGateBlockKind.TOOL_EVIDENCE_INVALID
     ]).toContain(result.failures[0].kind);
     expect(result.failures[0].tool).toBe('semgrep');
   });
