@@ -593,20 +593,20 @@ const requiredToolSchema: SchemaRegistryEntry = {
   positiveFixtures: [
     {
       label: 'string shorthand',
-      value: 'plan_contract'
+      value: 'my_required_tool'
     },
     {
       label: 'object form — name only',
-      value: { name: 'plan_contract' }
+      value: { name: 'my_required_tool' }
     },
     {
       label: 'object form — with expectsVerify',
-      value: { name: 'plan_contract', expectsVerify: true }
+      value: { name: 'my_required_tool', expectsVerify: true }
     },
     {
       label: 'object form — with conditional when clause',
       value: {
-        name: 'plan_contract',
+        name: 'my_required_tool',
         when: { writeSetIncludesAny: ['src/'] }
       }
     }
@@ -622,7 +622,7 @@ const requiredToolSchema: SchemaRegistryEntry = {
     },
     {
       label: 'object form with unknown field (additionalProperties: false)',
-      value: { name: 'plan_contract', unknownField: 'oops' }
+      value: { name: 'my_required_tool', unknownField: 'oops' }
     },
     {
       label: 'number (not string or object)',
@@ -709,7 +709,7 @@ schemaRegistry.register(requiredToolSchema);
             startState: 'impl',
             pi: {
               mcp: { allowToolCalls: false, blockedToolPatterns: ['^ruff$'] },
-              workerExtensions: ['.pi/extensions/cerdiwen.ts'],
+              workerExtensions: ['.pi/extensions/example.ts'],
             },
             roots: { myRoot: '/some/path' },
           },
@@ -725,7 +725,7 @@ schemaRegistry.register(requiredToolSchema);
           states: {
             impl: {
               identity: { role: 'R', expertise: 'E', constraints: [] },
-              requiredTools: ['my_tool', { name: 'plan_contract', expectsVerify: true }],
+              requiredTools: ['my_tool', { name: 'my_required_tool', expectsVerify: true }],
               actions: [{ id: 'a1', type: 'prompt', prompt: 'Go!' }],
               transitions: { SUCCESS: 'done' },
             },
@@ -757,7 +757,7 @@ schemaRegistry.register(requiredToolSchema);
 })();
 
 // ---------------------------------------------------------------------------
-// harness.config.backendReadinessManifest — Cerdiwen backend readiness schema
+// harness.config.backendReadinessManifest — backend readiness schema
 //
 // Registered at module init time. The canonical JSON Schema object is defined
 // in BackendReadiness.ts (the module that owns the probe logic) to keep the
@@ -777,18 +777,18 @@ schemaRegistry.register(requiredToolSchema);
         label: 'minimal manifest with one required backend',
         value: {
           backends: [
-            { name: 'python_lsp', port: 8799, required: true, remediation: 'start lsp' }
+            { name: 'svc_a', port: 8100, required: true, remediation: 'start svc_a' }
           ]
         }
       },
       {
-        label: 'full cerdiwen manifest with host + description + optional backend',
+        label: 'full manifest with host + description + optional backend',
         value: {
           backends: [
-            { name: 'python_lsp', host: 'localhost', port: 8799, required: true, remediation: 'start lsp', description: 'LSP server' },
-            { name: 'sonarqube',  host: 'localhost', port: 9199, required: true, remediation: 'docker compose up -d sonarqube' },
-            { name: 'codemap',    host: 'localhost', port: 8798, required: true, remediation: 'start codemap' },
-            { name: 'reference_docs', host: 'localhost', port: 8000, required: false, remediation: 'start chroma' }
+            { name: 'svc_a', host: 'localhost', port: 8100, required: true, remediation: 'start svc_a', description: 'primary service' },
+            { name: 'svc_b', host: 'localhost', port: 8200, required: true, remediation: 'start svc_b' },
+            { name: 'svc_c', host: 'localhost', port: 8300, required: true, remediation: 'start svc_c' },
+            { name: 'svc_d', host: 'localhost', port: 8400, required: false, remediation: 'start svc_d' }
           ]
         }
       }
@@ -800,15 +800,15 @@ schemaRegistry.register(requiredToolSchema);
       },
       {
         label: 'backend entry missing required port',
-        value: { backends: [{ name: 'python_lsp', required: true, remediation: 'start lsp' }] }
+        value: { backends: [{ name: 'svc_a', required: true, remediation: 'start svc_a' }] }
       },
       {
         label: 'backend entry missing required remediation',
-        value: { backends: [{ name: 'python_lsp', port: 8799, required: true }] }
+        value: { backends: [{ name: 'svc_a', port: 8100, required: true }] }
       },
       {
         label: 'port out of range',
-        value: { backends: [{ name: 'python_lsp', port: 99999, required: true, remediation: 'start lsp' }] }
+        value: { backends: [{ name: 'svc_a', port: 99999, required: true, remediation: 'start svc_a' }] }
       }
     ]
   };
@@ -1269,17 +1269,17 @@ schemaRegistry.register(toolPayloadAccountingSchema);
         label: 'minimal valid semantic artifact manifest',
         value: {
           schemaVersion: ARTIFACT_MANIFEST_SCHEMA_VERSION,
-          artifactId: 'planContract',
-          producingTool: 'plan_contract',
+          artifactId: 'myArtifact',
+          producingTool: 'my_tool',
           producingAction: 'verify',
           runId: 'run-abc123',
           beadId: 'bead-001',
           stateId: 'Planning',
           actionId: 'formulate-plan',
-          semanticType: 'planContract',
-          contentSchemaId: 'cerdiwen.artifact.planContract',
+          semanticType: 'myArtifact',
+          contentSchemaId: 'example.artifact.myArtifact',
           contentSchemaVersion: '1.0.0',
-          path: '/project/.pi/artifacts/plan.json',
+          path: '/project/.pi/artifacts/my-artifact.json',
           byteCount: 4096,
           sha256: 'abc123def456abcd',
           retentionClass: 'semantic',
@@ -1300,7 +1300,7 @@ schemaRegistry.register(toolPayloadAccountingSchema);
           stateId: 'Planning',
           actionId: 'compact-action',
           semanticType: 'contextCompactionSummary',
-          contentSchemaId: 'cerdiwen.artifact.contextSummary',
+          contentSchemaId: 'example.artifact.contextSummary',
           contentSchemaVersion: '1.0.0',
           path: '/project/.pi/artifacts/context-summary.json',
           byteCount: 512,
@@ -1316,17 +1316,17 @@ schemaRegistry.register(toolPayloadAccountingSchema);
         label: 'missing required field contentSchemaId (old shape rejected — no backcompat)',
         value: {
           schemaVersion: ARTIFACT_MANIFEST_SCHEMA_VERSION,
-          artifactId: 'planContract',
-          producingTool: 'plan_contract',
+          artifactId: 'myArtifact',
+          producingTool: 'my_tool',
           producingAction: 'verify',
           runId: 'run-abc123',
           beadId: 'bead-001',
           stateId: 'Planning',
           actionId: 'formulate-plan',
-          semanticType: 'planContract',
+          semanticType: 'myArtifact',
           // contentSchemaId intentionally absent — proves old shapes without this field are rejected
           contentSchemaVersion: '1.0.0',
-          path: '/project/.pi/artifacts/plan.json',
+          path: '/project/.pi/artifacts/my-artifact.json',
           byteCount: 4096,
           sha256: 'abc123def456abcd',
           retentionClass: 'semantic',
@@ -1338,17 +1338,17 @@ schemaRegistry.register(toolPayloadAccountingSchema);
         label: 'unknown retentionClass value',
         value: {
           schemaVersion: ARTIFACT_MANIFEST_SCHEMA_VERSION,
-          artifactId: 'planContract',
-          producingTool: 'plan_contract',
+          artifactId: 'myArtifact',
+          producingTool: 'my_tool',
           producingAction: 'verify',
           runId: 'run-abc123',
           beadId: 'bead-001',
           stateId: 'Planning',
           actionId: 'formulate-plan',
-          semanticType: 'planContract',
-          contentSchemaId: 'cerdiwen.artifact.planContract',
+          semanticType: 'myArtifact',
+          contentSchemaId: 'example.artifact.myArtifact',
           contentSchemaVersion: '1.0.0',
-          path: '/project/.pi/artifacts/plan.json',
+          path: '/project/.pi/artifacts/my-artifact.json',
           byteCount: 4096,
           sha256: 'abc123def456abcd',
           retentionClass: 'permanent',
@@ -1359,17 +1359,17 @@ schemaRegistry.register(toolPayloadAccountingSchema);
       {
         label: 'OLD manifest shape — missing schemaVersion (rejected, no backcompat)',
         value: {
-          artifactId: 'planContract',
-          producingTool: 'plan_contract',
+          artifactId: 'myArtifact',
+          producingTool: 'my_tool',
           producingAction: 'verify',
           runId: 'run-abc123',
           beadId: 'bead-001',
           stateId: 'Planning',
           actionId: 'formulate-plan',
-          semanticType: 'planContract',
-          contentSchemaId: 'cerdiwen.artifact.planContract',
+          semanticType: 'myArtifact',
+          contentSchemaId: 'example.artifact.myArtifact',
           contentSchemaVersion: '1.0.0',
-          path: '/project/.pi/artifacts/plan.json',
+          path: '/project/.pi/artifacts/my-artifact.json',
           byteCount: 4096,
           sha256: 'abc123def456abcd',
           retentionClass: 'semantic',
