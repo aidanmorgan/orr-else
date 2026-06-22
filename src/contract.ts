@@ -345,6 +345,19 @@ export interface ToolClassificationFixture {
   hasVerifyCallback: boolean;
   /** Who owns the verify() callback. */
   verifyOwner: ConformanceVerifyOwner;
+  /**
+   * Whether this tool emits an RTK summary on PASSED runs.
+   *
+   *   'summary' — the tool emits summaryMode:'summary' + rtkSummary on PASSED runs
+   *               (canonical-path tools on the full evidence pipeline).
+   *   'none'    — the tool explicitly opts out of RTK summary on PASSED runs
+   *               (emits summaryMode:'none' + noSummaryReason).
+   *
+   * Required for every configured project tool. The startup lint
+   * checkToolSummaryDeclarations() flags any required tool whose fixture
+   * omits this field.
+   */
+  summaryDeclaration: 'summary' | 'none';
   /** Optional rationale note. */
   notes?: string;
 }
@@ -434,6 +447,8 @@ const VALID_VERIFY_OWNERS: readonly ConformanceVerifyOwner[] = [
   'none',
 ];
 
+const VALID_SUMMARY_DECLARATIONS: readonly string[] = ['summary', 'none'];
+
 /** Validate a ToolClassificationFixture. Throws ConformanceFixtureValidationError on failure. */
 export function validateToolClassificationFixture(f: unknown): asserts f is ToolClassificationFixture {
   if (typeof f !== 'object' || f === null) {
@@ -457,6 +472,11 @@ export function validateToolClassificationFixture(f: unknown): asserts f is Tool
   if (!VALID_VERIFY_OWNERS.includes(obj['verifyOwner'] as ConformanceVerifyOwner)) {
     throw new ConformanceFixtureValidationError(
       `ToolClassificationFixture.verifyOwner must be one of: ${VALID_VERIFY_OWNERS.join(', ')}; got: ${String(obj['verifyOwner'])}`
+    );
+  }
+  if (!VALID_SUMMARY_DECLARATIONS.includes(obj['summaryDeclaration'] as string)) {
+    throw new ConformanceFixtureValidationError(
+      `ToolClassificationFixture.summaryDeclaration must be one of: ${VALID_SUMMARY_DECLARATIONS.join(', ')}; got: ${String(obj['summaryDeclaration'])}`
     );
   }
 }
@@ -667,4 +687,37 @@ export function checkSchemaExampleCoverage(
   const missing = [...requiredSet].filter((n) => !registeredSet.has(n));
   const extra = [...registeredSet].filter((n) => !requiredSet.has(n));
   return { missing, extra };
+}
+
+/**
+ * Result of a summary declaration check: which required project tools have
+ * no summaryDeclaration in their registered fixture.
+ */
+export interface SummaryDeclarationCheckResult {
+  /** Required tool names whose registered fixture is missing summaryDeclaration. */
+  missingDeclaration: string[];
+}
+
+/**
+ * Check whether every configured project tool's registered classification fixture
+ * carries a summaryDeclaration ('summary' | 'none').
+ *
+ * Since validateToolClassificationFixture now enforces summaryDeclaration at
+ * registration, a fixture can only appear here with a valid declaration. This
+ * function flags required tool names that have NO registered fixture at all
+ * (i.e. their classification was never registered). Tools whose fixture is
+ * registered but whose summaryDeclaration is invalid are rejected at
+ * registration time, not here.
+ *
+ * @param registeredClassifications - Fixtures currently registered (from toolClassifications()).
+ * @param requiredToolNames - The consumer-supplied set of required project tool names to check.
+ * @returns { missingDeclaration } — empty means every required tool has declared its summary mode.
+ */
+export function checkToolSummaryDeclarations(
+  registeredClassifications: readonly ToolClassificationFixture[],
+  requiredToolNames: readonly string[]
+): SummaryDeclarationCheckResult {
+  const registeredMap = new Map(registeredClassifications.map((f) => [f.toolName, f]));
+  const missingDeclaration = requiredToolNames.filter((name) => !registeredMap.has(name));
+  return { missingDeclaration };
 }
