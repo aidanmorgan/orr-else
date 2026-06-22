@@ -14,6 +14,7 @@ import {
   validateSchemaExampleFixture,
   checkToolClassificationCoverage,
   checkSchemaExampleCoverage,
+  checkToolSummaryDeclarations,
   type ToolClassificationFixture,
   type BackendManifestFixture,
   type SchemaExampleFixture,
@@ -31,6 +32,7 @@ function fakeToolClassification(overrides?: Partial<ToolClassificationFixture>):
     expectsVerify: true,
     hasVerifyCallback: true,
     verifyOwner: 'consumer-extension',
+    summaryDeclaration: 'summary',
     notes: 'fake tool for qggd.1 tests',
     ...overrides,
   };
@@ -210,6 +212,25 @@ describe('validateToolClassificationFixture — throws on malformed input', () =
     expect(() => validateToolClassificationFixture(fakeToolClassification({ verifyOwner: 'consumer-extension' }))).not.toThrow();
     expect(() => validateToolClassificationFixture(fakeToolClassification({ verifyOwner: 'none' }))).not.toThrow();
   });
+
+  it('rejects missing summaryDeclaration', () => {
+    const bad = { ...fakeToolClassification() };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    delete (bad as any).summaryDeclaration;
+    expect(() => validateToolClassificationFixture(bad)).toThrow(ConformanceFixtureValidationError);
+  });
+
+  it('rejects invalid summaryDeclaration value', () => {
+    expect(() => validateToolClassificationFixture(fakeToolClassification({ summaryDeclaration: 'both' as never }))).toThrow(ConformanceFixtureValidationError);
+  });
+
+  it('accepts summaryDeclaration:"summary"', () => {
+    expect(() => validateToolClassificationFixture(fakeToolClassification({ summaryDeclaration: 'summary' }))).not.toThrow();
+  });
+
+  it('accepts summaryDeclaration:"none"', () => {
+    expect(() => validateToolClassificationFixture(fakeToolClassification({ summaryDeclaration: 'none' }))).not.toThrow();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -368,6 +389,49 @@ describe('checkSchemaExampleCoverage — generic drift check', () => {
     const result = checkSchemaExampleCoverage(registeredExamples, ['schema.p']);
     expect(result.missing).toEqual([]);
     expect(result.extra).toEqual(['schema.q']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// checkToolSummaryDeclarations — startup lint for summary declarations
+// ---------------------------------------------------------------------------
+
+describe('checkToolSummaryDeclarations — startup lint', () => {
+  const summaryTool = fakeToolClassification({ toolName: 'fake_summarized_tool', summaryDeclaration: 'summary' });
+  const noneTool = fakeToolClassification({ toolName: 'fake_none_tool', summaryDeclaration: 'none' });
+
+  it('returns empty missingDeclaration when all required tools have registered fixtures', () => {
+    const result = checkToolSummaryDeclarations([summaryTool, noneTool], ['fake_summarized_tool', 'fake_none_tool']);
+    expect(result.missingDeclaration).toEqual([]);
+  });
+
+  it('flags a required tool with no registered fixture (missing-declaration failure)', () => {
+    const result = checkToolSummaryDeclarations([summaryTool], ['fake_summarized_tool', 'fake_missing_tool']);
+    expect(result.missingDeclaration).toEqual(['fake_missing_tool']);
+  });
+
+  it('returns empty missingDeclaration for empty required set', () => {
+    const result = checkToolSummaryDeclarations([summaryTool, noneTool], []);
+    expect(result.missingDeclaration).toEqual([]);
+  });
+
+  it('flags all required tools when no fixtures are registered', () => {
+    const result = checkToolSummaryDeclarations([], ['tool_a', 'tool_b']);
+    expect(result.missingDeclaration).toEqual(['tool_a', 'tool_b']);
+  });
+
+  it('does not flag tools not in the required set (extras are ignored)', () => {
+    // Only flag REQUIRED tools with no declaration; extra registered tools are irrelevant
+    const result = checkToolSummaryDeclarations([summaryTool, noneTool], ['fake_summarized_tool']);
+    expect(result.missingDeclaration).toEqual([]);
+  });
+
+  it('one summarized tool + one none tool: both declared, no missing', () => {
+    // AC pattern: one 'summary' + one 'none' — both must be present
+    const result = checkToolSummaryDeclarations([summaryTool, noneTool], ['fake_summarized_tool', 'fake_none_tool']);
+    expect(result.missingDeclaration).toEqual([]);
+    expect(summaryTool.summaryDeclaration).toBe('summary');
+    expect(noneTool.summaryDeclaration).toBe('none');
   });
 });
 

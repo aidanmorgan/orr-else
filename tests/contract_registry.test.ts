@@ -183,6 +183,7 @@ describe('conformanceFixtures — singleton reachable via orr-else/contract subp
       expectsVerify: false,
       hasVerifyCallback: false,
       verifyOwner: 'none',
+      summaryDeclaration: 'none',
     });
     const again = await import('orr-else/contract');
     const found = again.conformanceFixtures.toolClassifications().find(f => f.toolName === UNIQUE_TOOL);
@@ -202,6 +203,7 @@ describe('ContractRegistrySet — conformanceFixtures drainFromGlobals (qggd.1)'
       expectsVerify: false,
       hasVerifyCallback: true,
       verifyOwner: 'harness',
+      summaryDeclaration: 'none',
     });
 
     const freshSet = createFreshRegistrySet();
