@@ -103,6 +103,7 @@ import { HANDOFF_BOUNDARY_IDS } from './core/HandoffSchemas.js';
 import { PI_HOST_BOUNDARY_IDS } from './core/PiHostInventory.js';
 import { TRUST_BOUNDARY_IDS, computeTrustFingerprint } from './core/ProjectTrustInventory.js';
 import { EXECUTION_BOUNDARY_IDS, computeExecutionBoundaryFingerprint } from './core/PiExecutionBoundaryInventory.js';
+import { TELEMETRY_BOUNDARY_IDS } from './core/TelemetrySchemas.js';
 import { computeAdmittedHarnessFingerprint, computeStatechartHash, buildSchemaVersionStrings } from './core/AdmittedFingerprint.js';
 import { resolvePromptProvenance, detectStaleProvenanceEntries, computeCurrentStateConfigHash, type PromptProvenanceEntry } from './core/PromptProvenanceService.js';
 // resolvePiSkillPathsForState moved to ./extension/WorkerContextResolver.ts
@@ -2995,6 +2996,7 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
     ...PI_HOST_BOUNDARY_IDS,
     ...TRUST_BOUNDARY_IDS,
     ...EXECUTION_BOUNDARY_IDS,
+    ...TELEMETRY_BOUNDARY_IDS,
   ]);
   const lintReport = await runStartupLint({
     startupConfig,
