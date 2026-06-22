@@ -1016,6 +1016,10 @@ describe('runtime budget integration — verifierFailureCount via real handleTea
   it('AC7 verifierFailureCount: maxVerifierFailures=1 triggers RUNTIME_BUDGET_EXCEEDED via real handleTeammateEvent (LOAD-BEARING)', async () => {
     const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-budget-verifier-')));
     fs.mkdirSync(path.join(projectRoot, '.pi', 'logs'), { recursive: true });
+    // Trust fixtures required by assertProjectTrustConforming (1elr.11).
+    fs.mkdirSync(path.join(projectRoot, '.pi', 'npm'), { recursive: true });
+    fs.writeFileSync(path.join(projectRoot, '.pi', 'settings.json'), JSON.stringify({ packages: [] }));
+    fs.writeFileSync(path.join(projectRoot, '.pi', 'npm', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
 
     const savedEnv = saveEnv(
       EnvVars.PROJECT_ROOT, EnvVars.API_PORT, EnvVars.API_BASE,

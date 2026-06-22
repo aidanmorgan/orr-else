@@ -26,6 +26,7 @@ import type { SchemaRegistry } from './SchemaRegistry.js';
 import type { Registry, VerifyCallback } from '../contract.js';
 import type { EventStore } from './EventStore.js';
 import { DomainEventName } from '../constants/domain.js';
+import type { HostSdkFingerprint } from './PackageConformance.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -80,6 +81,12 @@ export interface StartupLintCheckFunctions {
    * open schema is open-by-accident.
    */
   checkBoundaryInventoryConforming: VoidCheck;
+  /**
+   * 1elr.11: verify project trust conformance — settings.json present/parseable,
+   * package-lock.json present/parseable, package version drift, host SDK peer drift.
+   * Fails closed unless violations are admitted by trust-approval-policy.json.
+   */
+  checkProjectTrustConforming: VoidCheck;
 }
 
 // ---------------------------------------------------------------------------
@@ -103,6 +110,8 @@ export interface StartupLintArgs {
   projectRoot: string;
   /** EventStore for recording HARNESS_STARTUP_LINT_SUCCEEDED/FAILED. */
   eventStore: EventStore;
+  /** Host SDK fingerprint for trust conformance check (1elr.11). */
+  hostSdkFingerprint?: HostSdkFingerprint | undefined;
   /**
    * Override the individual check functions for testing.
    * When omitted, the default implementations are used (real checks).
@@ -153,6 +162,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     configPath,
     projectRoot,
     eventStore,
+    hostSdkFingerprint,
     checks,
   } = args;
 
@@ -175,6 +185,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
 
   const { resolvePiToolCallSchemaId } = await import('./PiToolCallSchemas.js');
   const { assertBoundaryInventoryConforming } = await import('./BoundaryConformanceInventory.js');
+  const { assertProjectTrustConforming } = await import('./ProjectTrustInventory.js');
 
   const resolvedChecks: StartupLintCheckFunctions = {
     checkCatalogValid: checks?.checkCatalogValid ?? (() => {
@@ -241,6 +252,9 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     checkBoundaryInventoryConforming: checks?.checkBoundaryInventoryConforming ?? (() => {
       assertBoundaryInventoryConforming(startupConfig, catalog, schemaRegistry);
     }),
+    checkProjectTrustConforming: checks?.checkProjectTrustConforming ?? (() => {
+      assertProjectTrustConforming(projectRoot, hostSdkFingerprint);
+    }),
   };
 
   // ── Run checks — collect all blockers ──────────────────────────────────────
@@ -253,6 +267,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     { ruleCode: 'REQUIRED_TOOL_VERIFIERS', source: 'validateRequiredToolVerifiers', fn: resolvedChecks.checkRequiredToolVerifiers },
     { ruleCode: 'GATE_SATISFYING_NATIVE_TOOL_CONTRACTS', source: 'checkGateSatisfyingNativeToolContracts', fn: resolvedChecks.checkGateSatisfyingNativeToolContracts },
     { ruleCode: 'BOUNDARY_INVENTORY_CONFORMING', source: 'assertBoundaryInventoryConforming', fn: resolvedChecks.checkBoundaryInventoryConforming },
+    { ruleCode: 'PROJECT_TRUST_CONFORMING', source: 'assertProjectTrustConforming', fn: resolvedChecks.checkProjectTrustConforming },
   ];
 
   for (const { ruleCode, source, fn } of syncChecks) {

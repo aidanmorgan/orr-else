@@ -97,6 +97,7 @@ import './core/ToolEvidenceHandle.js';
 import './plugins/projectTools/ProjectToolRegistrar.js';
 import { HANDOFF_BOUNDARY_IDS } from './core/HandoffSchemas.js';
 import { PI_HOST_BOUNDARY_IDS } from './core/PiHostInventory.js';
+import { TRUST_BOUNDARY_IDS, computeTrustFingerprint } from './core/ProjectTrustInventory.js';
 import { resolvePromptProvenance, detectStaleProvenanceEntries, computeCurrentStateConfigHash, type PromptProvenanceEntry } from './core/PromptProvenanceService.js';
 // resolvePiSkillPathsForState moved to ./extension/WorkerContextResolver.ts
 // digestStableBlock / StableBootstrapInputs moved to ./extension/WorkerContextResolver.ts
@@ -2827,6 +2828,7 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
     ...TOOL_SCHEMA_BOUNDARY_IDS,
     ...HANDOFF_BOUNDARY_IDS,
     ...PI_HOST_BOUNDARY_IDS,
+    ...TRUST_BOUNDARY_IDS,
   ]);
   const lintReport = await runStartupLint({
     startupConfig,
@@ -2837,6 +2839,7 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
     configPath: services.configLoader.getConfigPath(),
     projectRoot: services.projectRoot,
     eventStore: services.eventStore,
+    hostSdkFingerprint,
   });
   if (!lintReport.ok) {
     const firstBlocker = lintReport.blockers[0]?.message ?? 'startup lint failed';
@@ -3533,6 +3536,26 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
     if (session.admittedHarnessFingerprint !== undefined) {
       const manifestFp = catalog.computeManifestFingerprint();
       session.admittedHarnessFingerprint = `${session.admittedHarnessFingerprint}|manifest:${manifestFp}`;
+    }
+
+    // pi-experiment-1elr.11: fold project trust fingerprint into admittedHarnessFingerprint.
+    // Any change to the Pi trust surface (.pi/settings, lock, extensions, skills,
+    // prompts, harness.yaml, host SDK, active tools, approval policy) alters the
+    // admitted fingerprint so trust-surface drift is detectable across runs.
+    if (session.admittedHarnessFingerprint !== undefined) {
+      const activeToolNames = (typeof (pi as any).getActiveTools === 'function')
+        ? ((pi as any).getActiveTools() as string[])
+        : [];
+      const trustFp = computeTrustFingerprint({
+        projectRoot: services.projectRoot,
+        hostSdkFingerprint,
+        activeToolNames,
+      });
+      session.admittedHarnessFingerprint = `${session.admittedHarnessFingerprint}|${trustFp}`;
+      // Record the trust fingerprint for audit/drift detection (best-effort).
+      services.eventStore.record(DomainEventName.PROJECT_TRUST_FINGERPRINT_RECORDED, {
+        trustFingerprint: trustFp,
+      }).catch(() => {});
     }
 
     // pi-experiment-6q0y.47: Emit pipeline manifest — compact, deterministic

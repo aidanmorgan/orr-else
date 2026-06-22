@@ -92,6 +92,10 @@ function setup(yaml: string): TestEnv {
   // Pre-create the log directory so Logger doesn't fail with ENOENT when the
   // test process cleans up the tempRoot before the Logger flush completes.
   fs.mkdirSync(path.join(tempRoot, '.pi', 'logs'), { recursive: true });
+  // Trust fixtures required by assertProjectTrustConforming (1elr.11).
+  fs.mkdirSync(path.join(tempRoot, '.pi', 'npm'), { recursive: true });
+  fs.writeFileSync(path.join(tempRoot, '.pi', 'settings.json'), JSON.stringify({ packages: [] }));
+  fs.writeFileSync(path.join(tempRoot, '.pi', 'npm', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
 
   process.chdir(tempRoot);
   process.env[EnvVars.PROJECT_ROOT] = tempRoot;

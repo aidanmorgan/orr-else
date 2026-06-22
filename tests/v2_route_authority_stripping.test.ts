@@ -416,6 +416,10 @@ async function bootRealCoordinator(yaml: string, extraSetup?: (projectRoot: stri
   const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orr-else-x0zh-integ-')));
   fs.mkdirSync(path.join(projectRoot, '.pi', 'events'), { recursive: true });
   fs.mkdirSync(path.join(projectRoot, '.pi', 'logs'), { recursive: true });
+  // Trust fixtures required by assertProjectTrustConforming (1elr.11).
+  fs.mkdirSync(path.join(projectRoot, '.pi', 'npm'), { recursive: true });
+  fs.writeFileSync(path.join(projectRoot, '.pi', 'settings.json'), JSON.stringify({ packages: [] }));
+  fs.writeFileSync(path.join(projectRoot, '.pi', 'npm', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
   fs.writeFileSync(path.join(projectRoot, 'harness.yaml'), yaml);
   if (extraSetup) extraSetup(projectRoot);
 

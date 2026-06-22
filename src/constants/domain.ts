@@ -636,6 +636,21 @@ export enum DomainEventName {
    * replayImpact: AUDIT — observability only; not consumed by any projection.
    */
   PIPELINE_STAGE_REJECTED = 'PIPELINE_STAGE_REJECTED',
+
+  /**
+   * Emitted once at coordinator startup after the project trust surface is
+   * checked (pi-experiment-1elr.11). Carries the deterministic trust
+   * fingerprint computed from .pi/settings.json, .pi/npm/package-lock.json,
+   * .pi/extensions/, .pi/skills/, .pi/prompts/, harness.yaml, host SDK
+   * version, active tool set, and trust-approval-policy.json.
+   *
+   * Enables drift detection: a fingerprint change between runs indicates a
+   * change to the trusted project surface.
+   *
+   * Carries: { trustFingerprint }.
+   * replayImpact: AUDIT — observability only; not consumed by any projection.
+   */
+  PROJECT_TRUST_FINGERPRINT_RECORDED = 'PROJECT_TRUST_FINGERPRINT_RECORDED',
 }
 
 // ---------------------------------------------------------------------------

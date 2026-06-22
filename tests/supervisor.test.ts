@@ -1,8 +1,11 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { Supervisor } from '../src/core/Supervisor.js';
 import { Logger } from '../src/core/Logger.js';
 import { BeadStatus, DomainEventName, PluginToolName, TeammateEventDecisionAction } from '../src/constants/domain.js';
-import { Defaults, SpanName, TimeMs } from '../src/constants/infra.js';
+import { Defaults, EnvVars, SpanName, TimeMs } from '../src/constants/infra.js';
 import type { Clock } from '../src/core/Clock.js';
 import type { DomainEvent } from '../src/core/EventStore.js';
 import type { BeadsPort } from '../src/core/OrchestrationPorts.js';
@@ -2437,6 +2440,33 @@ describe('SignalNoiseCoalescer — r06o AC1+AC3', () => {
 const { PiEventName } = await import('../src/constants/infra.js');
     const orrElseExtension = (await import('../src/extension.js')).default;
 
+    // Provision a temp project root with trust fixtures (1elr.11: assertProjectTrustConforming
+    // requires .pi/settings.json and .pi/npm/package-lock.json at startup).
+    const ac3Root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'supervisor-ac3-')));
+    fs.mkdirSync(path.join(ac3Root, '.pi', 'logs'), { recursive: true });
+    fs.mkdirSync(path.join(ac3Root, '.pi', 'npm'), { recursive: true });
+    fs.writeFileSync(path.join(ac3Root, '.pi', 'settings.json'), JSON.stringify({ packages: [] }));
+    fs.writeFileSync(path.join(ac3Root, '.pi', 'npm', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
+    fs.writeFileSync(path.join(ac3Root, 'harness.yaml'), `
+settings:
+  startState: Planning
+  worktreePolicy:
+    default: always
+statechart:
+  terminalStates: [done]
+  advanceOutcomes: [SUCCESS]
+  failedOutcomes: [FAILURE]
+  blockedOutcomes: [BLOCKED]
+states:
+  Planning:
+    identity: { role: "R", expertise: "E", constraints: [] }
+    baseInstructions: "i"
+    actions: [{ id: a1, type: prompt }]
+    transitions: { SUCCESS: done, FAILURE: Planning, BLOCKED: Planning }
+`);
+    const savedProjectRoot = process.env[EnvVars.PROJECT_ROOT];
+    process.env[EnvVars.PROJECT_ROOT] = ac3Root;
+
     // Prevent the Supervisor's polling loop from running (avoids real tmux calls).
     const supervisorStartSpy = vi.spyOn(Supervisor.prototype, 'start').mockResolvedValue(undefined as any);
     // Prevent tmux window setup (not needed for signal handling).
@@ -2495,7 +2525,7 @@ const { PiEventName } = await import('../src/constants/infra.js');
       await orrElseExtension(fakePiApi);
 
       // Fire SESSION_START so session.teammateFactory is populated.
-      await callbacks[PiEventName.SESSION_START]?.({}, { hasUI: false, cwd: process.cwd() });
+      await callbacks[PiEventName.SESSION_START]?.({}, { hasUI: false, cwd: ac3Root });
 
       // Invoke /orr-else to run startOrrElse.
       // This creates new SignalingServer(handler, ...) — our spy captures handler.
@@ -2567,6 +2597,9 @@ const { PiEventName } = await import('../src/constants/infra.js');
       );
       expect(duplicateLogCalls).toHaveLength(1);
     } finally {
+      if (savedProjectRoot === undefined) delete process.env[EnvVars.PROJECT_ROOT];
+      else process.env[EnvVars.PROJECT_ROOT] = savedProjectRoot;
+      fs.rmSync(ac3Root, { recursive: true, force: true });
       signalingStartSpy.mockRestore();
       supervisorStartSpy.mockRestore();
       ensureWindowSpy.mockRestore();
