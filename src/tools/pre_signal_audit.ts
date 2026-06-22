@@ -16,6 +16,28 @@ import type { ToolEvidenceRtkSummary } from '../core/ToolEvidenceHandle.js';
 export const PRE_SIGNAL_AUDIT_TOOL_NAME = 'pre_signal_audit';
 
 /**
+ * Compact per-backend readiness entry for the pre_signal_audit RTK summary.
+ * Mirrors BackendReadinessSummaryEntry without the full recommendation text
+ * (bounded for audit records).
+ */
+export interface PreSignalAuditBackendEntry {
+  name: string;
+  required: boolean;
+  ok: boolean;
+  failureMode: string;
+  taxonomyRowId: string;
+}
+
+/**
+ * Compact backend readiness block for the pre_signal_audit RTK summary.
+ */
+export interface PreSignalAuditBackendReadiness {
+  allRequiredReady: boolean;
+  blockingRequiredCount: number;
+  entries: PreSignalAuditBackendEntry[];
+}
+
+/**
  * PreSignalAuditRtkSummary — compact, deterministic summary of a pre_signal_audit invocation.
  */
 export interface PreSignalAuditRtkSummary {
@@ -27,9 +49,12 @@ export interface PreSignalAuditRtkSummary {
   blockingCount: number;
   /** Whether a checkpoint has been accepted. */
   checkpointAccepted?: boolean;
+  /** Compact configured-backend readiness summary (pi-experiment-4ub5). Absent when no manifest is registered. */
+  backendReadiness?: PreSignalAuditBackendReadiness;
 }
 
 export const PRE_SIGNAL_AUDIT_SCHEMA_DESCRIPTOR = {
+  backendReadiness: 'object|undefined',
   blockingCount: 'number',
   checkpointAccepted: 'boolean|undefined',
   outcome: 'string',
@@ -52,12 +77,14 @@ export function buildPreSignalAuditRtkSummary(params: {
   outcome: string;
   blockingCount: number;
   checkpointAccepted?: boolean;
+  backendReadiness?: PreSignalAuditBackendReadiness;
 }): ToolEvidenceRtkSummary {
   const summary: PreSignalAuditRtkSummary = {
     ready: params.ready,
     outcome: params.outcome,
     blockingCount: params.blockingCount,
     ...(params.checkpointAccepted !== undefined ? { checkpointAccepted: params.checkpointAccepted } : {}),
+    ...(params.backendReadiness !== undefined ? { backendReadiness: params.backendReadiness } : {}),
   };
   return {
     schemaTypeName: 'PreSignalAuditRtkSummary',

@@ -33,6 +33,10 @@ import {
 // describeConfiguredProjectTools, resolveToolPromptProfileId moved to ./extension/WorkerContextResolver.ts
 // PLUGIN_RAW_FILE_NAME moved to ./extension/RawToolResultStore.ts
 import { runStartupProbeAdmission } from './plugins/projectTools/readinessProbe.js';
+import {
+  checkBackendReadinessClassified,
+  type ClassifiedBackendProbeResult,
+} from './core/BackendReadiness.js';
 import type { ToolResultBase } from './contract.js';
 // evaluateRetry moved to ./extension/ToolExecutionWrapper.ts
 // ToolResultRecorder moved to ./extension/ToolExecutionWrapper.ts
@@ -2550,6 +2554,40 @@ export interface RequiredToolEvidenceSummary {
 /** Char cap for the requiredToolEvidence block in flowStatusText (prompt-size bound, zog2.20). */
 export const REQUIRED_TOOL_EVIDENCE_TEXT_CAP = 1200;
 
+/** Char cap for the configuredBackendReadiness block in flowStatusText (prompt-size bound, pi-experiment-4ub5). */
+export const CONFIGURED_BACKEND_READINESS_TEXT_CAP = 800;
+
+/**
+ * Compact per-backend readiness summary for the flowStatus/pre_signal_audit surfaces (pi-experiment-4ub5).
+ * DISTINCT from configuredProjectTools (native MCP counts) and mcpBridgeHealth (SDK-bridge load only).
+ */
+export interface BackendReadinessSummaryEntry {
+  name: string;
+  required: boolean;
+  ok: boolean;
+  failureMode: string;
+  taxonomyRowId: string;
+  recommendation: string;
+}
+
+/**
+ * Aggregate configured-backend readiness surface (pi-experiment-4ub5).
+ * Populated for both teammate and coordinator modes from the registered conformance manifest.
+ * Absent when no manifest is registered or the probe fails best-effort.
+ */
+export interface ConfiguredBackendReadinessSummary {
+  /** Per-backend compact result. */
+  backends: BackendReadinessSummaryEntry[];
+  /** True when all required backends are reachable. */
+  allRequiredReady: boolean;
+  /**
+   * Authoritative guidance for workers.
+   * Native 'MCP: N/M' UI counts do NOT prove configured project-tool wrappers are
+   * available or unavailable; this field is authoritative for those wrappers.
+   */
+  authoritativeGuidance: string;
+}
+
 export interface FlowStatusDetails {
   mode: 'teammate' | 'coordinator' | 'inactive';
   beadId?: string;
@@ -2596,6 +2634,16 @@ export interface FlowStatusDetails {
    * Absent when no required tools are configured or no active run is present.
    */
   requiredToolEvidence?: RequiredToolEvidenceSummary[];
+  /**
+   * Configured-backend readiness surface (pi-experiment-4ub5).
+   * DISTINCT from configuredProjectTools (native Pi MCP counts) and mcpBridgeHealth
+   * (SDK-bridge load only). Populated for teammate and coordinator modes from the
+   * registered conformance backend manifest. Absent when no manifest is registered.
+   *
+   * IMPORTANT: native 'MCP: N/M' UI counts do NOT prove configured project-tool wrappers
+   * are available or unavailable; this field is authoritative for those wrappers.
+   */
+  configuredBackendReadiness?: ConfiguredBackendReadinessSummary;
 }
 
 async function configuredProjectToolStatus(services: RuntimeServices): Promise<ProjectToolStatusSummary | undefined> {
@@ -2625,6 +2673,38 @@ function projectToolStatusText(status: ProjectToolStatusSummary | undefined): st
   return `Configured project tools: ${status.total} total (${status.mcpBacked} Orr Else MCP-backed${mcpNames}, ${status.command} command, ${status.nativeExtension} native extension). ${status.nativeMcpFooterMeaning}`;
 }
 
+/** Build the configured-backend readiness summary from the registered conformance manifests (pi-experiment-4ub5). */
+async function configuredBackendReadinessStatus(services: RuntimeServices): Promise<ConfiguredBackendReadinessSummary | undefined> {
+  try {
+    const manifests = services.registrySet.conformanceFixtures.backendManifests();
+    if (manifests.length === 0) return undefined;
+    // Use the first registered manifest (consumer projects register one manifest).
+    const manifest = manifests[0];
+    const results: ClassifiedBackendProbeResult[] = await checkBackendReadinessClassified(manifest, {
+      probeTimeoutMs: 3000,
+      cacheTtlMs: 30000,
+    });
+    const backends: BackendReadinessSummaryEntry[] = results.map(r => ({
+      name: r.name,
+      required: r.required,
+      ok: r.ok,
+      failureMode: r.failureMode,
+      taxonomyRowId: r.taxonomyRowId,
+      recommendation: r.recommendation,
+    }));
+    const allRequiredReady = backends.every(b => !b.required || b.ok);
+    return {
+      backends,
+      allRequiredReady,
+      authoritativeGuidance:
+        'Native Pi "MCP: N/M" UI counts do not prove configured project-tool wrappers are available or unavailable. ' +
+        'This configuredBackendReadiness field is authoritative for those wrappers.',
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 async function activeRunOutstandingMandatoryCount(services: RuntimeServices, run: ActiveRun): Promise<number | undefined> {
   try {
     const projection = await services.eventStore.projectBead(run.beadId);
@@ -2636,6 +2716,7 @@ async function activeRunOutstandingMandatoryCount(services: RuntimeServices, run
 
 async function flowStatusDetails(services: RuntimeServices, session: ExtensionSession): Promise<FlowStatusDetails> {
   const projectToolStatus = await configuredProjectToolStatus(services);
+  const backendReadiness = await configuredBackendReadinessStatus(services);
   const { activeRun, supervisor, currentFlowOptions } = session;
 
   if (activeRun) {
@@ -2712,6 +2793,7 @@ async function flowStatusDetails(services: RuntimeServices, session: ExtensionSe
       configuredProjectTools: projectToolStatus,
       nextHarnessAction,
       ...(requiredToolEvidence !== undefined ? { requiredToolEvidence } : {}),
+      ...(backendReadiness !== undefined ? { configuredBackendReadiness: backendReadiness } : {}),
     };
   }
 
@@ -2736,7 +2818,8 @@ async function flowStatusDetails(services: RuntimeServices, session: ExtensionSe
       teammates,
       latestEvent,
       signaling,
-      mcpBridgeHealth: supervisor.getMcpBridgeHealth()
+      mcpBridgeHealth: supervisor.getMcpBridgeHealth(),
+      ...(backendReadiness !== undefined ? { configuredBackendReadiness: backendReadiness } : {}),
     };
   }
 
@@ -2744,6 +2827,29 @@ async function flowStatusDetails(services: RuntimeServices, session: ExtensionSe
     mode: 'inactive',
     nextHarnessAction: 'start Orr Else with /orr-else'
   };
+}
+
+/**
+ * Build a bounded text block for the configuredBackendReadiness field (pi-experiment-4ub5).
+ * Capped at CONFIGURED_BACKEND_READINESS_TEXT_CAP chars so it never dominates the prompt.
+ */
+function configuredBackendReadinessText(summary: ConfiguredBackendReadinessSummary | undefined): string | undefined {
+  if (!summary) return undefined;
+  const lines: string[] = [
+    `Configured backend readiness: ${summary.allRequiredReady ? 'all required ready' : 'DEGRADED — required backend(s) down'}`,
+    summary.authoritativeGuidance,
+  ];
+  for (const b of summary.backends) {
+    const status = b.ok ? 'OK' : `DOWN (${b.failureMode})`;
+    const req = b.required ? 'required' : 'optional';
+    const row = b.ok ? '' : ` [rowId=${b.taxonomyRowId}]`;
+    const rec = !b.ok && b.recommendation ? ` — ${b.recommendation}` : '';
+    lines.push(`  ${b.name} (${req}): ${status}${row}${rec}`);
+  }
+  const raw = lines.join('\n');
+  return raw.length <= CONFIGURED_BACKEND_READINESS_TEXT_CAP
+    ? raw
+    : raw.slice(0, CONFIGURED_BACKEND_READINESS_TEXT_CAP) + '\n  [backend readiness truncated]';
 }
 
 export function flowStatusText(details: FlowStatusDetails): string {
@@ -2774,6 +2880,7 @@ export function flowStatusText(details: FlowStatusDetails): string {
         : raw.slice(0, REQUIRED_TOOL_EVIDENCE_TEXT_CAP) + '\n  [evidence truncated]';
     }
 
+    const backendReadinessText = configuredBackendReadinessText(details.configuredBackendReadiness);
     return [
       'Orr Else teammate active.',
       `Bead: ${details.beadId}`,
@@ -2789,6 +2896,7 @@ export function flowStatusText(details: FlowStatusDetails): string {
       `Checkpoint accepted: ${details.checkpoint?.accepted ? 'yes' : 'no'}`,
       `Next harness action: ${details.nextHarnessAction}`,
       projectToolStatus,
+      backendReadinessText,
       requiredToolEvidenceText
     ].filter(Boolean).join('\n');
   }
@@ -2817,6 +2925,7 @@ export function flowStatusText(details: FlowStatusDetails): string {
         ].filter(Boolean).join('\n');
       }
     }
+    const coordBackendReadinessText = configuredBackendReadinessText(details.configuredBackendReadiness);
     return [
       'Orr Else coordinator active.',
       `Requested bead: ${details.requestedBead}`,
@@ -2830,6 +2939,7 @@ export function flowStatusText(details: FlowStatusDetails): string {
       mcpBridgeLine,
       `Next harness action: ${details.nextHarnessAction}`,
       projectToolStatus,
+      coordBackendReadinessText,
       tmuxLine
     ].filter(Boolean).join('\n');
   }
@@ -4214,6 +4324,10 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
             // ── final ready flag accounts for MCP blocking evidence ──────────
             const ready = gate.ready && mcpBlockingEvidence.length === 0;
 
+            // ── configured-backend readiness (pi-experiment-4ub5) ─────────────
+            // Best-effort: never block pre_signal_audit on probe errors.
+            const auditBackendReadiness = await configuredBackendReadinessStatus(services).catch(() => undefined);
+
             // ── domain event (best-effort) ────────────────────────────────────
             services.eventStore.record(DomainEventName.PRE_SIGNAL_AUDIT_PERFORMED, {
               beadId: activeRun.beadId,
@@ -4234,7 +4348,8 @@ export default async function orrElseExtension(pi: ExtensionAPI, providedService
               checkpointAccepted: gate.checkpointAccepted,
               writeSetValid: gate.writeSetValid,
               transactionalValid: gate.transactionalValid,
-              blockingEvidence
+              blockingEvidence,
+              ...(auditBackendReadiness !== undefined ? { configuredBackendReadiness: auditBackendReadiness } : {}),
             };
           } catch (err) {
             // Best-effort: never throw from the audit tool
