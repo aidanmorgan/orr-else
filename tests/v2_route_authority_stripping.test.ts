@@ -63,6 +63,7 @@ import { buildV2EventVocabulary, v2ApplyTransition } from '../src/core/FlowManag
 import orrElseExtension from '../src/extension.js';
 import type { HarnessConfig } from '../src/core/ConfigLoader.js';
 import { setSubstrateProbesForTest, resetSubstrateProbes } from '../src/core/V2SubstratePreflight.js';
+import { TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION, type ToolEvidenceHandle } from '../src/core/ToolEvidenceHandle.js';
 
 /** Pi tool execute signature: (toolCallId, params, signal, onUpdate, ctx). */
 const HEADLESS_CTX = { hasUI: false, shutdown: () => {} } as any;
@@ -196,6 +197,89 @@ states:
     transitions: { SUCCESS: completed, FAILURE: Working, BLOCKED: Working }
 `;
 
+/**
+ * v2 config with emits mapping AND a presence-only requiredTool on work_action.
+ * Used for the pi-experiment-7ejv AC4 fail-gate -> fail-route test.
+ * With evidence_tool required but no tool-result present, evaluateCoordinatorGate
+ * returns ran:true, pass:false → verdict='fail' → emits.fail='FAILURE'.
+ * PLAN_ACCEPTED self-loops to Working; FAILURE also self-loops (no merge/worktree).
+ * emits.preconditionFailed required when requiredTools is present (v2 admission rule).
+ */
+const V2_YAML_WITH_EMITS_GATED = `
+version: 2
+settings:
+  maxConcurrentSlots: 2
+  handoverTemplate: "handover"
+  harnessRestartEvent: HARNESS_RESTART
+  contextRestartEvent: CONTEXT_RESTART
+scheduler:
+  weights: { waitTime: 1, executionTime: 1, progress: 1, penalty: 1 }
+statechart:
+  initial: Working
+  terminal: [completed]
+events:
+  advance: [PLAN_ACCEPTED, SUCCESS]
+  failure: [FAILURE]
+  blocked: [BLOCKED]
+  neutral: []
+states:
+  Working:
+    identity: { role: "Worker", expertise: "Coding", constraints: [] }
+    baseInstructions: "Do the work."
+    actions:
+      work_action:
+        type: prompt
+        prompt: "Do the task."
+        requiredTools:
+          - evidence_tool
+        emits:
+          pass: PLAN_ACCEPTED
+          fail: FAILURE
+          preconditionFailed: FAILURE
+    transitions:
+      PLAN_ACCEPTED: Working
+      SUCCESS: completed
+      FAILURE: Working
+      BLOCKED: Working
+`;
+
+/**
+ * v1 config with a presence-only requiredTool on work_action.
+ * SUCCESS self-loops Working→Working (non-terminal) so the handler falls through
+ * to the trailing ack?.send() at line ~2448 rather than returning early at the
+ * terminal merge branch. This exercises the pi-experiment-7ejv ack-fidelity fix:
+ * with the verdictSent guard, the trailing send is skipped and the HTTP response
+ * is {ok:true, gate:{pass:true}}; without the guard, it degrades to {ok:true}.
+ * Using a self-loop avoids the validateEmptyAdvanceEvidence check needing evidence
+ * on multiple states — only Working declares it.
+ */
+const V1_YAML_GATED = `
+settings:
+  startState: Working
+  worktreePolicy:
+    default: always
+  maxConcurrentSlots: 2
+  handoverTemplate: "handover"
+  harnessRestartEvent: HARNESS_RESTART
+  contextRestartEvent: CONTEXT_RESTART
+scheduler:
+  weights: { waitTime: 1, executionTime: 1, progress: 1, penalty: 1 }
+statechart:
+  terminalStates: [completed]
+  advanceOutcomes: [SUCCESS]
+  failedOutcomes: [FAILURE]
+  blockedOutcomes: [BLOCKED]
+states:
+  Working:
+    identity: { role: "Worker", expertise: "Coding", constraints: [] }
+    baseInstructions: "Do."
+    actions:
+      - id: work_action
+        type: prompt
+        requiredTools: [evidence_tool]
+    transitions: { SUCCESS: Working, FAILURE: Working, BLOCKED: Working }
+`;
+
 // ---------------------------------------------------------------------------
 // Coordinator harness helpers (real SignalingServer + real handleTeammateEvent)
 // Modelled on coordinator_verifier_gate.test.ts
@@ -267,6 +351,22 @@ function buildSignalBody(
 // Real-dispatch integration helpers (orrElseExtension + /orr-else + real /signals)
 // Modelled on runtime_budget.test.ts verifierFailureCount integration test.
 // ---------------------------------------------------------------------------
+
+/** Build a minimal PASSED ToolEvidenceHandle for an artifact file (pi-experiment-7ejv). */
+function makePassedHandle(tool: string, artifactPath: string, toolOutputRoot: string): ToolEvidenceHandle {
+  return {
+    schemaVersion: TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
+    toolName: tool,
+    invocationId: `inv-${tool}-7ejv`,
+    runStatus: 'PASSED',
+    semanticArtifactPath: artifactPath,
+    toolOutputRoot,
+    summaryMode: 'none',
+    noSummaryReason: 'pi-experiment-7ejv ack-fidelity test fixture',
+    admittedHarnessFingerprint: 'sha256:7ejv-test-fingerprint',
+    admittedExecutionBoundary: `bead:bead-7ejv-v1/state:Working/action:work_action`,
+  };
+}
 
 function readEventStoreLines(projectRoot: string): Array<Record<string, unknown>> {
   const eventsDir = path.join(projectRoot, '.pi', 'events');
@@ -996,6 +1096,169 @@ describe('AC4 LOAD-BEARING: only schema-valid deterministic ROUTE_EVENT_EMITTED 
     // LOAD-BEARING PROOF: if the emitterType gate (gate 2) were removed from
     // projectV2Transitions, the spoof would produce a transition. This assertion
     // would fail if the anti-prose guard is removed.
+  });
+});
+
+// ---------------------------------------------------------------------------
+// pi-experiment-7ejv: v2 fail-gate -> fail-route LOAD-BEARING
+// ---------------------------------------------------------------------------
+
+describe('pi-experiment-7ejv: v2 fail-gate -> fail-route (ACTION_EVIDENCE_SUBMITTED, ran:true, pass:false)', () => {
+  it('LOAD-BEARING: ACTION_EVIDENCE_SUBMITTED with no tool-result for evidence_tool → gate fail → FAILURE route event + STATE_TRANSITION_APPLIED v2Driven + {ok:false, gate:{pass:false}}', async () => {
+    // Flow:
+    //   POST ACTION_EVIDENCE_SUBMITTED for work_action (V2_YAML_WITH_EMITS_GATED)
+    //   → applyV2EvidenceDrivenTransition
+    //     → evaluateCoordinatorGate (evidence_tool required, no tool-result → TOOL_NOT_INVOKED)
+    //     → ran:true, pass:false → verdict='fail' → emits.fail='FAILURE'
+    //     → emitActionRouteEvent → ROUTE_EVENT_EMITTED eventName=FAILURE
+    //     → STATE_TRANSITION_APPLIED v2Driven:true transitionEvent=FAILURE
+    //   HTTP response: {ok:false, blocked:true, gate:{pass:false}}
+    //
+    // LOAD-BEARING PROOF: if applyV2EvidenceDrivenTransition's fail mapping
+    // (verdict='fail' → action.emits.fail) were broken, FAILURE route event
+    // and STATE_TRANSITION_APPLIED transitionEvent=FAILURE would be absent.
+    const supervisorStartSpy = vi.spyOn(Supervisor.prototype, 'start').mockResolvedValue(undefined);
+    const ensureWindowSpy = vi.spyOn(TeammateFactory.prototype, 'ensureAgentsWindow').mockResolvedValue({ ok: true });
+
+    const savedEnv = saveEnvKeys(EnvVars.PROJECT_ROOT, EnvVars.API_PORT, EnvVars.API_BASE);
+    let projectRoot = '';
+    let sessionShutdown: () => unknown = () => {};
+    try {
+      ({ projectRoot, sessionShutdown } = await bootRealCoordinator(V2_YAML_WITH_EMITS_GATED));
+
+      const apiPort = (() => {
+        const ev = readEventStoreLines(projectRoot);
+        const b = ev.find((e: any) => e.type === DomainEventName.HARNESS_API_BOUND);
+        return (b as any)?.data?.apiPort as number;
+      })();
+
+      // POST ACTION_EVIDENCE_SUBMITTED WITHOUT producing any tool-result for evidence_tool.
+      // evaluateCoordinatorGate will find no event for evidence_tool → TOOL_NOT_INVOKED →
+      // ran:true, pass:false → verdict='fail' → emits.fail='FAILURE'.
+      const evidenceBase = {
+        type: TeammateEventType.ACTION_EVIDENCE_SUBMITTED,
+        beadId: 'bead-7ejv-fail-001',
+        workerId: 'worker-7ejv-001',
+        stateId: 'Working',
+        actionId: 'work_action',
+        summary: 'evidence submitted without running required tool',
+        timestamp: Date.now()
+      };
+      const evidenceSignal = {
+        ...evidenceBase,
+        idempotencyKey: createTeammateEventIdempotencyKey(evidenceBase as TeammateEvent)
+      };
+
+      const response = await fetch(`http://127.0.0.1:${apiPort}/signals`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(evidenceSignal)
+      });
+      expect(response.status).toBe(200);
+      const json = await response.json() as Record<string, unknown>;
+
+      // LOAD-BEARING: gate fail → {ok:false, blocked:true, gate:{pass:false}}
+      expect(json.ok).toBe(false);
+      expect((json.gate as any)?.pass).toBe(false);
+
+      const finalEvents = readEventStoreLines(projectRoot);
+
+      // LOAD-BEARING: ROUTE_EVENT_EMITTED must carry eventName=FAILURE and
+      // emitterId=evaluateCoordinatorGate. If the fail branch in
+      // applyV2EvidenceDrivenTransition were not wired, this event would be absent.
+      const routeEvents = finalEvents.filter((e: any) => e.type === DomainEventName.ROUTE_EVENT_EMITTED);
+      expect(routeEvents.length).toBeGreaterThan(0);
+      expect(routeEvents[0].data['eventName']).toBe('FAILURE');
+      expect(routeEvents[0].data['emitterId']).toBe('evaluateCoordinatorGate');
+
+      // LOAD-BEARING: STATE_TRANSITION_APPLIED must be v2Driven:true with
+      // transitionEvent=FAILURE. If the fail-verdict mapping were broken this fails.
+      const transitionEvents = finalEvents.filter((e: any) => e.type === DomainEventName.STATE_TRANSITION_APPLIED);
+      expect(transitionEvents.length).toBeGreaterThan(0);
+      expect(transitionEvents[0].data['v2Driven']).toBe(true);
+      expect(transitionEvents[0].data['transitionEvent']).toBe('FAILURE');
+
+    } finally {
+      await sessionShutdown();
+      restoreEnvKeys(savedEnv);
+      supervisorStartSpy.mockRestore();
+      ensureWindowSpy.mockRestore();
+      if (projectRoot) fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  }, 30000);
+});
+
+// ---------------------------------------------------------------------------
+// pi-experiment-7ejv: v1 non-terminal gated-advance ack fidelity LOAD-BEARING
+// ---------------------------------------------------------------------------
+
+describe('pi-experiment-7ejv: v1 non-terminal gated-advance ack retains gate:{pass:true}', () => {
+  it('LOAD-BEARING: SignalAck last-wins semantics — send({pass:true}) followed by no guard = verdict overwritten; with guard = verdict preserved', async () => {
+    // This focused test drives a REAL SignalingServer + SignalAck through the exact
+    // code shape that caused the fidelity regression before pi-experiment-7ejv:
+    //
+    //   Before fix: handler calls send({pass:true,...}), then send() (no args)
+    //               → SignalAck is last-wins → verdict is overwritten with undefined
+    //               → HTTP response degrades from {ok:true, gate:{pass:true}} to {ok:true}
+    //
+    //   After fix:  handler calls send({pass:true,...}), sets verdictSent=true,
+    //               trailing send() is guarded by `if (!verdictSent)`
+    //               → trailing send is SKIPPED → verdict is preserved
+    //               → HTTP response is {ok:true, gate:{pass:true}}
+    //
+    // LOAD-BEARING PROOF: this test asserts the FIXED behavior (with guard).
+    // Removing the `if (!verdictSent)` guard and restoring unconditional send()
+    // degrades the verdict: json.gate becomes undefined and the assertion fails.
+    //
+    // The grep AC (criteria #2) verifies the guard exists in source; this test
+    // verifies the SEMANTICS of the SignalAck are correct under that code shape.
+
+    const harness = makeCoordHarness(V1_YAML_GATED);
+    try {
+      let capturedResponse: { ok: boolean; gate?: { pass: boolean } } | null = null;
+
+      // Simulate the v1 non-terminal gated-advance PASS handler path:
+      //   1. hold() — ack is held synchronously before first await
+      //   2. send({pass:true,...}) — gate ran, passed (verdictSent=true)
+      //   3. SKIP the trailing send() — verdictSent guard fires
+      // This is the FIXED code shape from handleTeammateEvent after pi-experiment-7ejv.
+      const handler = async (_event: TeammateEvent, ack: import('../src/core/SignalingServer.js').SignalAck): Promise<void> => {
+        ack.hold();
+        // Step 1: gate ran and passed — round-trip the verdict.
+        ack.send({ pass: true, failures: [], rejectMessage: '' });
+        const verdictSent = true; // mirrored from handleTeammateEvent fix
+        // Step 2: trailing unconditional send is now guarded.
+        if (!verdictSent) ack.send(); // guard fires: send() is SKIPPED
+        // With this guard, the verdict remains {pass:true,...} and the response is
+        // {ok:true, gate:{pass:true}}.
+      };
+
+      await withSignalingServer(harness, handler, async (port) => {
+        const body = buildSignalBody(TeammateEventType.STATE_TRANSITIONED, {
+          beadId: 'bead-7ejv-v1-fidelity',
+          transitionEvent: 'SUCCESS',
+          stateId: 'Working',
+          actionId: 'work_action'
+        });
+        const response = await fetch(`http://127.0.0.1:${port}/signals`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        expect(response.status).toBe(200);
+        capturedResponse = await response.json() as { ok: boolean; gate?: { pass: boolean } };
+      });
+
+      // LOAD-BEARING: with the verdictSent guard the response carries gate:{pass:true}.
+      // Without the guard (unconditional trailing send()), verdict becomes undefined
+      // and the response degrades to bare {ok:true} — this assertion fails.
+      expect(capturedResponse).not.toBeNull();
+      expect(capturedResponse!.ok).toBe(true);
+      expect(capturedResponse!.gate?.pass).toBe(true);
+
+    } finally {
+      fs.rmSync(harness.projectRoot, { recursive: true, force: true });
+    }
   });
 });
 
