@@ -4,10 +4,13 @@
  *
  * PURPOSE
  * -------
- * When the verifier gate needs to reconstruct required-tool satisfaction
- * from persisted events (e.g. after compaction), it calls
- * reconstructReplayEvidence to determine whether a given tool-result event's
- * canonical handle still attests to a valid, intact artifact on disk.
+ * Provides a standalone reconstruction function for determining whether a
+ * tool-result event's canonical ToolEvidenceHandle still attests to a valid,
+ * intact artifact on disk. Intended for replay and retention consumers (e.g.
+ * post-compaction replay pipelines) that need to evaluate event-store snapshots
+ * without going through the full verifier gate. This module is NOT called by
+ * the verifier gate itself; the gate performs its own integrity checks via
+ * validateHandleIntegrity in VerifierGate.ts.
  *
  * AUTHORITY
  * ---------
@@ -30,7 +33,7 @@
  *
  * INTEGRITY REUSE
  * ---------------
- * Integrity checks are reused from VerifierGate (validateHandleIntegrity /
+ * Integrity checks mirror those in VerifierGate (validateHandleIntegrity /
  * validateToolEvidenceHandle) to avoid drift between gate and replay logic.
  */
 

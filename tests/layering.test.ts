@@ -58,7 +58,18 @@ const layerMap: Array<{ layer: LayerName; pattern: RegExp; intent: string }> = [
   }
 ];
 
-const pluginImplementationAllowlist: AllowlistEntry[] = [];
+const pluginImplementationAllowlist: AllowlistEntry[] = [
+  {
+    // pi-experiment-1elr.1: StartupLint imports readinessProbe via a dynamic import()
+    // at runtime to avoid eager module loading during tests. This is a known layering
+    // debt — the import is lazy and production-only (not called in unit tests).
+    // TODO: move readinessProbe admission into a composition-root adapter so
+    // StartupLint depends only on a function type, not the plugin module directly.
+    importer: 'src/core/StartupLint.ts',
+    imported: 'src/plugins/projectTools/readinessProbe.ts',
+    reason: '1elr.1 layering debt: dynamic import in runStartupLint; pending composition-root refactor',
+  },
+];
 
 const cycleAllowlist: AllowlistEntry[] = [];
 
