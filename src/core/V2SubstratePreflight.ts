@@ -78,6 +78,18 @@ export function resetSubstrateProbes(): void {
   _gitProbe = undefined;
 }
 
+/**
+ * Return the current module-level probe overrides.
+ *
+ * Used by ProjectAssetReadinessInventory so that setSubstrateProbesForTest
+ * controls both the standalone runV2SubstratePreflight path AND the consolidated
+ * assertProjectAssetReadinessConforming path without requiring the caller (e.g.
+ * extension.ts) to thread probes through manually.
+ */
+export function getSubstrateProbes(): { tmux?: SubstrateProbe; git?: SubstrateProbe } {
+  return { tmux: _tmuxProbe, git: _gitProbe };
+}
+
 // ---------------------------------------------------------------------------
 // Sanitisation
 // ---------------------------------------------------------------------------

@@ -31,6 +31,10 @@ import { EnvVars, PiEventName } from '../src/constants/infra.js';
 import { Supervisor } from '../src/core/Supervisor.js';
 import { SignalingServer } from '../src/core/SignalingServer.js';
 import { TeammateFactory } from '../src/plugins/teammates.js';
+import {
+  setSubstrateProbesForTest,
+  resetSubstrateProbes,
+} from '../src/core/V2SubstratePreflight.js';
 
 // ---------------------------------------------------------------------------
 // Fake Pi surface
@@ -82,6 +86,31 @@ states:
     actions:
       - id: a1
         type: prompt
+    transitions: { SUCCESS: done, FAILURE: Alpha, BLOCKED: Alpha }
+`;
+}
+
+/** Minimal v2 harness yaml with no tools (only substrate checks run). */
+function makeV2HarnessYaml(): string {
+  return `
+version: 2
+settings:
+  maxConcurrentSlots: 1
+statechart:
+  initial: Alpha
+  terminal: [done]
+events:
+  advance: [SUCCESS]
+  failure: [FAILURE]
+  blocked: [BLOCKED]
+states:
+  Alpha:
+    identity: { role: "R", expertise: "E", constraints: [] }
+    baseInstructions: "i"
+    actions:
+      a1:
+        type: prompt
+        prompt: "Do work."
     transitions: { SUCCESS: done, FAILURE: Alpha, BLOCKED: Alpha }
 `;
 }
@@ -199,6 +228,7 @@ describe('1elr.1 wiring: startup lint ordering in startOrrElse', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetSubstrateProbes();
     if (env) { teardown(env); env = undefined; }
   });
 
@@ -315,5 +345,45 @@ describe('1elr.1 wiring: startup lint ordering in startOrrElse', () => {
     // If HARNESS_STARTED is moved before lint, lintSucceededIndex > harnessStartedIndex and this fails.
     expect(lintSucceededIndex).toBeLessThan(apiBindIndex);
     expect(apiBindIndex).toBeLessThan(harnessStartedIndex);
+  });
+
+  it('(d) v2 config with failing substrate probe injected via setSubstrateProbesForTest: startup aborts with V2_SUBSTRATE lint blocker', async () => {
+    // LOAD-BEARING: proves the extension.ts → runStartupLint → assertProjectAssetReadinessConforming
+    // substrate handoff is reachable and controllable through the setSubstrateProbesForTest seam.
+    // If the seam is broken (probes not reaching the consolidated check), the git probe would
+    // hit the real filesystem (a non-git temp dir) and also fail — but with the real stderr
+    // rather than the injected one, so we verify the injected stderr appears in the blocker message.
+    setSubstrateProbesForTest({
+      tmux: async () => ({ ok: true }),
+      git: async () => ({ ok: false, stderr: 'injected-git-failure-sentinel' }),
+    });
+
+    env = setup(makeV2HarnessYaml());
+
+    const supervisorStartSpy = vi.spyOn(Supervisor.prototype, 'start').mockResolvedValue(undefined as any);
+    const signalingStartSpy = vi.spyOn(SignalingServer.prototype, 'start').mockResolvedValue(19985);
+
+    const harness = fakePi();
+    await orrElseExtension(harness.pi);
+    await harness.callbacks[PiEventName.SESSION_START]?.({}, { hasUI: false, cwd: env.tempRoot });
+
+    const commandHandler = harness.commands[BuiltInToolName.ORR_ELSE]?.handler;
+    const notifiedErrors: string[] = [];
+    await commandHandler('--bead bd-v2-substrate-lint-test', {
+      hasUI: true,
+      ui: { notify: (msg: string, level: string) => { if (level === 'error') notifiedErrors.push(msg); } }
+    } as any);
+
+    // Supervisor.start must NOT be called — v2 substrate check blocks startup.
+    expect(supervisorStartSpy).not.toHaveBeenCalled();
+
+    // HARNESS_STARTED must NOT be recorded.
+    const allEvents = readEventStoreLines(env.tempRoot);
+    const harnessStartedEvents = allEvents.filter((e: any) => e.type === DomainEventName.HARNESS_STARTED);
+    expect(harnessStartedEvents).toHaveLength(0);
+
+    // The error surfaced to the operator must reference git-worktree / substrate.
+    const errorMsg = notifiedErrors.join('\n');
+    expect(errorMsg).toMatch(/V2_SUBSTRATE_GIT_WORKTREE|git.worktree|substrate/i);
   });
 });

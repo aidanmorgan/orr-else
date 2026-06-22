@@ -39,6 +39,7 @@ import * as fs from 'node:fs';
 import type { HarnessConfig } from './ConfigLoader.js';
 import type { ExtensionImporter } from './CoordinatorExtensionLoader.js';
 import type { SubstrateProbe } from './V2SubstratePreflight.js';
+import { getSubstrateProbes } from './V2SubstratePreflight.js';
 import type { FileSystemPort } from './WorkerResourceResolver.js';
 import { resolveWorkerExtensionPaths, resolvePiSkillPathsForState } from './WorkerResourceResolver.js';
 import { validateNativePiExtensionProjectToolInventory } from './PiHostInventory.js';
@@ -98,15 +99,24 @@ function resolveProjectPath(projectRoot: string, configuredPath: string): string
     : path.resolve(projectRoot, configuredPath);
 }
 
-/** Run a substrate probe (real or injected). */
+/** Run a substrate probe (real or injected).
+ *
+ * Resolution order for the probe function:
+ *   1. Explicitly-injected probe (from assertProjectAssetReadinessConforming args).
+ *   2. Module-level probe set via setSubstrateProbesForTest in V2SubstratePreflight
+ *      (so test overrides applied there propagate here automatically).
+ *   3. Real execa invocation.
+ */
 async function runProbe(
   command: string,
   args: string[],
   cwd: string,
-  probe?: SubstrateProbe
+  probe?: SubstrateProbe,
+  kind?: 'tmux' | 'git'
 ): Promise<{ ok: boolean; stderr?: string }> {
-  if (probe) {
-    return probe(command, args, cwd);
+  const effective = probe ?? (kind ? getSubstrateProbes()[kind] : undefined);
+  if (effective) {
+    return effective(command, args, cwd);
   }
   // Real probe using execa
   const { execa } = await import('execa');
@@ -456,7 +466,7 @@ export async function assertProjectAssetReadinessConforming(
 
   if (config.version === 2) {
     // tmux check
-    const tmuxResult = await runProbe('tmux', ['list-sessions'], projectRoot, substrateProbes.tmux);
+    const tmuxResult = await runProbe('tmux', ['list-sessions'], projectRoot, substrateProbes.tmux, 'tmux');
     if (!tmuxResult.ok) {
       addBlocker(
         'V2_SUBSTRATE_TMUX',
@@ -469,7 +479,7 @@ export async function assertProjectAssetReadinessConforming(
     }
 
     // git worktree check
-    const gitResult = await runProbe('git', ['worktree', 'list'], projectRoot, substrateProbes.git);
+    const gitResult = await runProbe('git', ['worktree', 'list'], projectRoot, substrateProbes.git, 'git');
     if (!gitResult.ok) {
       addBlocker(
         'V2_SUBSTRATE_GIT_WORKTREE',
