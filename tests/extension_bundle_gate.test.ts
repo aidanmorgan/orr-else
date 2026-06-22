@@ -193,6 +193,18 @@ async function bootRealCoordinator(yaml: string, extraSetup?: (projectRoot: stri
 }
 
 /**
+ * Read the admittedHarnessFingerprint from the HARNESS_STARTED event in the
+ * event store. Needed so the tool evidence handle carries the same fingerprint
+ * as the coordinator session (post-1elr.6 the coordinator sets a real fingerprint).
+ */
+function getAdmittedFingerprint(projectRoot: string): string {
+  const events = readEventStoreLines(projectRoot);
+  const harnessStarted = events.find((e: any) => e.type === DomainEventName.HARNESS_STARTED);
+  const fp = (harnessStarted as any)?.data?.admittedHarnessFingerprint as string | undefined;
+  return fp ?? 'sha256:dsm27-test-fingerprint';
+}
+
+/**
  * Write a valid tool-result event (PROJECT_TOOL_SUCCEEDED) for evidence_tool
  * to the event store, pointing to an artifact file on disk. Also writes a
  * manifest sidecar for the artifact.
@@ -204,7 +216,8 @@ async function writeToolResultEvent(
   beadId: string,
   stateId: string,
   actionId: string,
-  artifactContent: string
+  artifactContent: string,
+  admittedHarnessFingerprint?: string
 ): Promise<string> {
   const toolOutputRoot = path.join(projectRoot, '.pi', 'tool-output');
   const artifactDir = path.join(toolOutputRoot, beadId, stateId, actionId, 'evidence_tool', 'inv-dsm27');
@@ -245,7 +258,7 @@ async function writeToolResultEvent(
     toolOutputRoot,
     summaryMode: 'none',
     noSummaryReason: 'dsm2.7 bundle gate integration test',
-    admittedHarnessFingerprint: 'sha256:dsm27-test-fingerprint',
+    admittedHarnessFingerprint: admittedHarnessFingerprint ?? 'sha256:dsm27-test-fingerprint',
     admittedExecutionBoundary: `bead:${beadId}/state:${stateId}/action:${actionId}`,
   };
 
@@ -295,6 +308,10 @@ describe('dsm2.7 Finding 1: extension bundle gate wired into real emit path (LOA
         // Boot coordinator with the gated v2 config.
         ({ projectRoot, sessionShutdown } = await bootRealCoordinator(V2_YAML_BUNDLE_GATED));
 
+        // Read the admitted fingerprint so the evidence handle matches the session.
+        // (post-1elr.6: coordinator sets a real fingerprint; handle must carry the same value)
+        const admittedFp = getAdmittedFingerprint(projectRoot);
+
         // Write tool-result event + artifact + manifest for evidence_tool.
         const originalContent = '{"result":"valid-evidence"}';
         const artifactPath = await writeToolResultEvent(
@@ -302,7 +319,8 @@ describe('dsm2.7 Finding 1: extension bundle gate wired into real emit path (LOA
           BEAD_ID,
           STATE_ID,
           ACTION_ID,
-          originalContent
+          originalContent,
+          admittedFp
         );
 
         // TAMPER the artifact — corrupt content while preserving byte count so
@@ -388,9 +406,12 @@ describe('dsm2.7 Finding 1: extension bundle gate wired into real emit path (LOA
 
         ({ projectRoot, sessionShutdown } = await bootRealCoordinator(V2_YAML_BUNDLE_GATED));
 
+        // Read the admitted fingerprint so the evidence handle matches the session.
+        const admittedFp = getAdmittedFingerprint(projectRoot);
+
         // Write valid tool-result event + artifact + manifest (no tampering).
         const originalContent = '{"result":"valid-evidence"}';
-        await writeToolResultEvent(projectRoot, BEAD_ID, STATE_ID, ACTION_ID, originalContent);
+        await writeToolResultEvent(projectRoot, BEAD_ID, STATE_ID, ACTION_ID, originalContent, admittedFp);
 
         // Submit ACTION_EVIDENCE_SUBMITTED without tampering the artifact.
         const evidenceBase = {
