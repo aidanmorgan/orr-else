@@ -3122,6 +3122,9 @@ async function startOrrElse(pi: ExtensionAPI, ctx: ExtensionContext, options: Fl
     orchestrator: supervisorOrchestrator,
     retentionScheduler: supervisorRetentionScheduler
   });
+  // pi-experiment-dsm2.9: forward admission fingerprint so SlotHealthMonitor
+  // can embed it in tmux transcript evidence artifact records.
+  session.supervisor.admittedHarnessFingerprint = coordinatorAdmittedFingerprint;
 
   // pi-experiment-1elr.10: reflect supervisor active state on the lifecycle machine.
   session.lifecycleMachine.supervisorHealthStage = SupervisorHealthStage.ACTIVE;

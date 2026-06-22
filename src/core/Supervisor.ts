@@ -131,6 +131,13 @@ export class Supervisor {
   private lastMissingStartedBeadIds = new Set<string>();
   private readonly clock: Clock;
   private readonly logger: LoggerPort;
+  /**
+   * pi-experiment-dsm2.9: coordinator-computed admission fingerprint.
+   * Set by extension.ts after runStartupLint completes.
+   * Forwarded into SlotHealthMonitor so transcript evidence artifacts record
+   * the fingerprint at the time of the recovery decision.
+   */
+  admittedHarnessFingerprint = 'unknown';
 
   // ---------------------------------------------------------------------------
   // Extracted sub-services (pi-experiment-amq0.2)
@@ -187,7 +194,10 @@ export class Supervisor {
       (cls, phase, budget) => this.spawnCoordinator.routeTaxonomy(cls, phase, budget),
       () => this.harnessRestartEvent(),
       () => this.isSchedulingPaused(),
-      this.logger
+      this.logger,
+      // pi-experiment-dsm2.9: projectRoot + fingerprint accessor for transcript evidence.
+      services.projectRoot,
+      () => this.admittedHarnessFingerprint
     );
 
     this.retentionScheduler = options.retentionScheduler;

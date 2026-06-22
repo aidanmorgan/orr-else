@@ -641,29 +641,22 @@ describe('Supervisor', () => {
     const turnFailedEvent = records.find(r => r.event === DomainEventName.AGENT_TURN_FAILED);
     expect(turnFailedEvent).toBeDefined();
 
-    // The paneSnapshot field on AGENT_TURN_FAILED must contain the redacted text.
-    const paneSnapshot: string = turnFailedEvent!.data.paneSnapshot;
-    expect(typeof paneSnapshot).toBe('string');
+    // pi-experiment-dsm2.9: raw paneSnapshot is no longer embedded in the event.
+    // Instead, a durable artifact reference is recorded (or evidence write failed
+    // without projectRoot in the test harness — transcriptEvidenceMissing is set).
+    expect(turnFailedEvent!.data.paneSnapshot).toBeUndefined();
 
-    // Reasoning block is gone from the operator-facing artifact.
-    expect(paneSnapshot).not.toContain('<thinking>');
-    expect(paneSnapshot).not.toContain('</thinking>');
-    expect(paneSnapshot).not.toContain('Let me think through the approach');
-    expect(paneSnapshot).not.toContain('Considering the edge cases carefully');
+    // Summary and error are still present.
+    expect(typeof turnFailedEvent!.data.summary).toBe('string');
+    expect(turnFailedEvent!.data.summary).toContain('without non-heartbeat progress');
 
-    // Actionable lines are preserved — stuck/error detection works on redacted text.
-    expect(paneSnapshot).toContain('Bead: pi-experiment-kwrf');
-    expect(paneSnapshot).toContain('Tool call: bash');
-    expect(paneSnapshot).toContain('Error: tests failed with exit code 1');
-
-    // The HARNESS_RESTART_REQUESTED evidence also embeds the redacted snapshot.
+    // HARNESS_RESTART_REQUESTED no longer embeds the raw snapshot in evidence.
     const restartEvent = records.find(r => r.event === DomainEventName.HARNESS_RESTART_REQUESTED);
     expect(restartEvent).toBeDefined();
     const evidence: string = restartEvent!.data.evidence;
-    expect(evidence).toContain('Pane snapshot (reasoning redacted)');
+    // evidence is now the bounded summary only (no full pane snapshot).
     expect(evidence).not.toContain('<thinking>');
     expect(evidence).not.toContain('Let me think through the approach');
-    expect(evidence).toContain('Tool call: bash');
   });
 
   it('(kwrf) recoverInactiveBeads proceeds normally when captureBeadPaneText returns empty (no pane found)', async () => {
@@ -962,8 +955,9 @@ describe('Supervisor', () => {
     const restartEvent = records.find(r => r.event === DomainEventName.HARNESS_RESTART_REQUESTED);
     expect(restartEvent).toBeDefined();
     const evidence: string = restartEvent!.data.evidence;
-    // Evidence must include the pane snapshot.
-    expect(evidence).toContain('Pane snapshot (reasoning redacted)');
+    // pi-experiment-dsm2.9: evidence is now the bounded summary only (no full pane
+    // snapshot embedded). The raw transcript is persisted as a separate artifact.
+    expect(evidence).not.toContain('Pane snapshot (reasoning redacted)');
     // Summary must not include the standard no-progress message.
     const summary: string = restartEvent!.data.summary;
     expect(summary).toContain('terminal blocked/halted banner');

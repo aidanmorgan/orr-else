@@ -179,14 +179,47 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
     optionalFields: ['previousRunId', 'narrativeHandover', 'actionId']
   },
   [DomainEventName.HARNESS_RESTART_REQUESTED]: {
-    version: 2,
+    version: 3,
     replayImpact: 'CRITICAL',
     // restartId: required (pi-experiment-q8tl) — all writers now populate it.
     // targetState: required — all writers now populate it explicitly.
     // previousRunId: optional — supervisor-triggered restarts have no prior session.
     // actionId: optional — supervisor-triggered restarts have no actionId.
     // narrativeHandover: optional non-authoritative preview (6q0y.36).
-    optionalFields: ['previousRunId', 'narrativeHandover', 'actionId']
+    // pi-experiment-dsm2.9: optional artifact reference fields — link to the
+    //   durable tmux transcript evidence artifact and the corresponding
+    //   TMUX_TRANSCRIPT_EVIDENCE_RECORDED event. Non-authoritative; absent when
+    //   no transcript evidence was captured (empty pane, write failure, etc.).
+    optionalFields: [
+      'previousRunId', 'narrativeHandover', 'actionId',
+      'transcriptEvidenceArtifactPath', 'transcriptEvidenceEventId',
+      'transcriptEvidenceMissing'
+    ]
+  },
+
+  // ── Agent turn failure / diagnostic ─────────────────────────────────────────
+  // AGENT_TURN_FAILED: emitted by SlotHealthMonitor on inactive-bead recovery.
+  // Carries a bounded operator-facing summary. NOT replay-critical (not in
+  // REPLAY_CRITICAL_EVENT_TYPES) — progress projection ignores paneSnapshot text.
+  // pi-experiment-dsm2.9: raw paneSnapshot field deprecated in favour of the
+  //   durable artifact reference (transcriptEvidenceArtifactPath/EventId).
+  //   paneSnapshot kept as optional for backward compatibility with older events.
+  [DomainEventName.AGENT_TURN_FAILED]: {
+    version: 2,
+    replayImpact: 'INFORMATIONAL',
+    // summary/error/stateId/beadId: written by every SlotHealthMonitor path.
+    // paneSnapshot: optional (dsm2.9 — no longer written as authoritative evidence;
+    //   kept optional so pre-dsm2.9 events still validate.
+    // transcriptEvidenceArtifactPath: optional durable artifact path (dsm2.9).
+    // transcriptEvidenceEventId: optional link to TMUX_TRANSCRIPT_EVIDENCE_RECORDED (dsm2.9).
+    // transcriptEvidenceMissing: optional reason string when artifact write failed (dsm2.9).
+    // taxonomyClass/lifecyclePhase/taxonomyRowId/taxonomyAction/retryBudget: optional
+    //   taxonomy fields written by FailureTaxonomy helpers.
+    optionalFields: [
+      'stateId', 'paneSnapshot',
+      'transcriptEvidenceArtifactPath', 'transcriptEvidenceEventId', 'transcriptEvidenceMissing',
+      'taxonomyClass', 'lifecyclePhase', 'taxonomyRowId', 'taxonomyAction', 'retryBudget'
+    ]
   },
 
   // ── Teammate / worktree ────────────────────────────────────────────────────
@@ -715,6 +748,25 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
     replayImpact: 'CRITICAL',
     optionalFields: []
   },
+
+  // ── pi-experiment-dsm2.9: tmux transcript evidence artifact record ─────────
+  // TMUX_TRANSCRIPT_EVIDENCE_RECORDED: non-authoritative, non-replay-critical
+  //   record that a bounded tmux transcript artifact was persisted alongside a
+  //   recovery/blocked/restart decision. NOT in REPLAY_CRITICAL_EVENT_TYPES.
+  //   Progress projection ignores this event.
+  //
+  // Required: artifactPath, sha256, byteCount, paneId, scannerVersion,
+  //   redactionStatus, admittedHarnessFingerprint.
+  // Optional: beadId, stateId, scanWindowMs, lineCount, categoryCounts,
+  //   linkedRecoveryEventType, linkedRecoveryEventId, truncated.
+  [DomainEventName.TMUX_TRANSCRIPT_EVIDENCE_RECORDED]: {
+    version: 1,
+    replayImpact: 'INFORMATIONAL',
+    optionalFields: [
+      'beadId', 'stateId', 'scanWindowMs', 'lineCount', 'categoryCounts',
+      'linkedRecoveryEventType', 'linkedRecoveryEventId', 'truncated'
+    ]
+  },
 };
 
 /**
@@ -1076,4 +1128,22 @@ export const DOMAIN_EVENT_SCHEMAS: Readonly<Record<string, readonly string[]>> =
   //   beadId + fanoutId + selectedRoute + joinTarget.
   //   projectFanoutTransition ONLY admits a join transition when this record exists.
   [DomainEventName.FANOUT_ROUTE_EVENT_SELECTED]: ['beadId', 'fanoutId', 'selectedRoute', 'joinTarget'],
+
+  // ── pi-experiment-dsm2.9: recovery and transcript evidence events ──────────
+  //
+  // AGENT_TURN_FAILED: emitted by SlotHealthMonitor on inactive-bead recovery.
+  //   Required: beadId (bead identity), summary (operator-facing bounded summary).
+  //   paneSnapshot/transcriptEvidence* fields are all optional (see metadata above).
+  [DomainEventName.AGENT_TURN_FAILED]: ['beadId', 'summary'],
+
+  // TMUX_TRANSCRIPT_EVIDENCE_RECORDED: non-authoritative artifact record.
+  //   Required: artifactPath, sha256, byteCount (artifact integrity), paneId
+  //   (source pane identity), scannerVersion (integer — PaneTranscriptScanner
+  //   version), redactionStatus ('redacted' | 'none'), admittedHarnessFingerprint
+  //   (harness fingerprint at capture time).
+  //   All optional fields documented in DOMAIN_EVENT_SCHEMA_METADATA above.
+  [DomainEventName.TMUX_TRANSCRIPT_EVIDENCE_RECORDED]: [
+    'artifactPath', 'sha256', 'byteCount', 'paneId',
+    'scannerVersion', 'redactionStatus', 'admittedHarnessFingerprint'
+  ],
 };
