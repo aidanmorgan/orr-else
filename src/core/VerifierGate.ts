@@ -63,6 +63,10 @@ import {
   TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
   type ToolEvidenceHandle,
 } from './ToolEvidenceHandle.js';
+import {
+  classifyLegacyToolEvidence,
+  type LegacyEvidenceQuarantineDiagnostic,
+} from './LegacyToolEvidenceQuarantine.js';
 
 /**
  * The narrow EventStore surface the gate reads. Declaring it structurally
@@ -129,6 +133,14 @@ export interface VerifierGateFailure {
   reasons: string[];
   /** ADVISORY only — surfaced, never auto-routed. */
   failureOutcome?: string;
+  /**
+   * Structured quarantine diagnostic when this failure was produced by a
+   * legacy/partial evidence record classified by LegacyToolEvidenceQuarantine.
+   * Present only when classifyLegacyToolEvidence returned quarantined:true for
+   * the event. Bounded — contains identifiers and remediation hints, no raw bytes.
+   * (pi-experiment-zog2.22)
+   */
+  legacyQuarantineDiagnostic?: LegacyEvidenceQuarantineDiagnostic;
 }
 
 /**
@@ -654,7 +666,20 @@ export async function runVerifierGate(
     const rawHandle = readEventEvidenceHandle(event);
     const handleValidation = validateEventHandle(rawHandle, tool, ctx.projectRoot);
     if (!handleValidation.valid) {
-      failures.push({ tool, kind: VerifierGateBlockKind.TOOL_EVIDENCE_INVALID, reasons: handleValidation.errors });
+      // Wire in the legacy quarantine classifier (zog2.22): classify the shape and
+      // attach a bounded structured diagnostic to the failure when the event is a
+      // recognised legacy/partial shape. This DOES NOT change the pass/fail outcome —
+      // the gate still fails closed with TOOL_EVIDENCE_INVALID.
+      const quarantineResult = classifyLegacyToolEvidence(event);
+      const legacyQuarantineDiagnostic = quarantineResult.quarantined
+        ? quarantineResult.diagnostic
+        : undefined;
+      failures.push({
+        tool,
+        kind: VerifierGateBlockKind.TOOL_EVIDENCE_INVALID,
+        reasons: handleValidation.errors,
+        ...(legacyQuarantineDiagnostic !== undefined ? { legacyQuarantineDiagnostic } : {}),
+      });
       perTool.push({ tool, reasons: handleValidation.errors, durationMs: 0 });
       continue;
     }
