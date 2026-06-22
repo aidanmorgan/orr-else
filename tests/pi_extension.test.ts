@@ -481,10 +481,12 @@ tools:
   - name: fixture_mcp_tool
     type: mcp
     server: fixture-mcp-server
+    exposureMode: hidden
     operations: [get_structure]
   - name: reference_docs
     type: mcp
     server: fixture-vector-server
+    exposureMode: hidden
     operations:
       query: fixture_query_documents
   - name: ast_grep
@@ -2457,6 +2459,7 @@ tools:
   - name: fixture_mcp_tool
     type: mcp
     server: fixture-mcp-server
+    exposureMode: hidden
 states:
   Planning:
     identity: { role: "Planner", expertise: "Planning", constraints: [] }
@@ -2567,6 +2570,7 @@ tools:
   - name: fixture_mcp_tool
     type: mcp
     server: fixture-mcp-server
+    exposureMode: hidden
 states:
   Planning:
     identity: { role: "Planner", expertise: "Planning", constraints: [] }

@@ -1287,6 +1287,29 @@
                   }
                 ]
               },
+              "exposureMode": {
+                "type": "string",
+                "description": "zog2.14: MCP exposure mode. Every type:mcp tool MUST declare this field. Valid values: proxy, direct_allowlist, direct_denylist, hidden.",
+                "enum": ["proxy", "direct_allowlist", "direct_denylist", "hidden"]
+              },
+              "directTokenBudget": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "zog2.14: Maximum per-op token surface for direct_allowlist mode."
+              },
+              "backendReadinessRef": {
+                "type": "string",
+                "description": "zog2.14: Backend readiness reference for direct_allowlist/direct_denylist modes."
+              },
+              "metadataCacheFingerprint": {
+                "type": "string",
+                "description": "zog2.14: Stable sha256 fingerprint for direct_allowlist metadata cache validation."
+              },
+              "proxyLimits": {
+                "type": "object",
+                "description": "zog2.14: Explicit result and token limits for proxy mode.",
+                "additionalProperties": true
+              },
               "optional": {
                 "type": "boolean"
               },

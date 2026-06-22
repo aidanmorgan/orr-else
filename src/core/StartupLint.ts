@@ -116,6 +116,14 @@ export interface StartupLintCheckFunctions {
    * and remediation) when any required backend is unreachable. Optional-down does not throw.
    */
   checkBackendReadinessAdmission: () => Promise<void>;
+  /**
+   * zog2.14: verify the MCP exposure policy for all type:mcp tools.
+   * Fail-closed: every type:mcp tool must declare a known exposureMode; direct_allowlist
+   * must declare bounded operations, fingerprint, token budget, and backend readiness ref;
+   * proxy must declare explicit result+token limits; raw backend op names must not appear
+   * in requiredTools; hidden/denylist tools have empty prompt surface.
+   */
+  checkMcpExposurePolicy: VoidCheck;
 }
 
 // ---------------------------------------------------------------------------
@@ -361,6 +369,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
   const { assertProjectTrustConforming } = await import('./ProjectTrustInventory.js');
   const { assertExecutionBoundaryConforming } = await import('./PiExecutionBoundaryInventory.js');
   const { assertProjectAssetReadinessConforming } = await import('./ProjectAssetReadinessInventory.js');
+  const { assertMcpExposureValid: assertMcpExposureValidFn } = await import('./McpExposurePolicy.js');
 
   const resolvedChecks: StartupLintCheckFunctions = {
     checkCatalogValid: checks?.checkCatalogValid ?? (() => {
@@ -464,6 +473,12 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
         probe: backendAdmissionProbe,
       });
     }),
+    checkMcpExposurePolicy: checks?.checkMcpExposurePolicy ?? (() => {
+      if (!catalog) return;
+      assertMcpExposureValidFn(catalog, startupConfig, schemaRegistry, {
+        backendManifest: backendManifests ?? [],
+      });
+    }),
   };
 
   // ── Run checks — collect all blockers ──────────────────────────────────────
@@ -478,6 +493,8 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     { ruleCode: 'BOUNDARY_INVENTORY_CONFORMING', source: 'assertBoundaryInventoryConforming', fn: resolvedChecks.checkBoundaryInventoryConforming },
     { ruleCode: 'PROJECT_TRUST_CONFORMING', source: 'assertProjectTrustConforming', fn: resolvedChecks.checkProjectTrustConforming },
     { ruleCode: 'EXECUTION_BOUNDARY_CONFORMING', source: 'assertExecutionBoundaryConforming', fn: resolvedChecks.checkExecutionBoundaryConforming },
+    // zog2.14: MCP exposure policy lint (fail-closed)
+    { ruleCode: 'MCP_EXPOSURE_POLICY', source: 'assertMcpExposureValid', fn: resolvedChecks.checkMcpExposurePolicy },
   ];
 
   for (const { ruleCode, source, fn } of syncChecks) {
@@ -528,7 +545,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
   if (ok) {
     await eventStore.record(DomainEventName.HARNESS_STARTUP_LINT_SUCCEEDED, {
       reportPath,
-      checkCount: syncChecks.length + 3, // +1 for probe admission, +1 for project asset readiness, +1 for backend readiness admission
+      checkCount: syncChecks.length + 3, // +1 for probe admission, +1 for project asset readiness, +1 for backend readiness admission (zog2.14: MCP_EXPOSURE_POLICY in syncChecks)
       // pi-experiment-1elr.6: carry the admission fingerprint on the lint-succeeded
       // event so consumers can reference the same value as HARNESS_STARTED and
       // STATE_RUN_INITIALIZED carry.

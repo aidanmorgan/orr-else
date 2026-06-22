@@ -309,6 +309,61 @@ export function normalizeExtensionToolSemantics(
 }
 
 // ---------------------------------------------------------------------------
+// 11. McpExposureMode
+//
+// Declared exposure mode for harness-level MCP-backed tools (type: mcp /
+// ProjectMcpToolConfig).  Required on every type:mcp tool at config load
+// (ConfigValidator.validateEnumAdmission / validateMcpExposureModeDeclared).
+// Carried into ToolSurfaceEntry.mcpExposureMode by buildToolSurfaceCatalog.
+//
+//   proxy           — the harness proxies individual backend operations through
+//                     a compact search/list/describe/call interface with explicit
+//                     integer result+token limits.
+//   direct_allowlist — the tool directly exposes a bounded allowlist of backend
+//                     operations. MUST declare operations[], metadataCacheFingerprint,
+//                     directTokenBudget, and backendReadinessRef.
+//   direct_denylist — the tool exposes all backend operations except those in a
+//                     denylist. Operations in the denylist are hidden from the
+//                     model-facing prompt surface (no raw op leakage).
+//   hidden          — the tool is present in config but completely hidden from the
+//                     model-facing prompt surface (contributes empty promptSnippet
+//                     and promptGuidelines). Cannot satisfy requiredTools.
+//
+// BOUNDARY PARSER WIRED: normalizeMcpExposureMode is called by
+// validateMcpExposureModeDeclared in ConfigValidator — it is LOAD-BEARING at
+// the config-load boundary (unknown values are rejected before the tool reaches
+// the catalog or runtime).
+// ---------------------------------------------------------------------------
+
+export const McpExposureMode = {
+  PROXY: 'proxy',
+  DIRECT_ALLOWLIST: 'direct_allowlist',
+  DIRECT_DENYLIST: 'direct_denylist',
+  HIDDEN: 'hidden',
+} as const satisfies Record<string, string>;
+
+export type McpExposureMode = typeof McpExposureMode[keyof typeof McpExposureMode];
+
+const MCP_EXPOSURE_MODE_VALUES = Object.values(McpExposureMode) as readonly McpExposureMode[];
+
+/**
+ * Fail-closed parser for McpExposureMode.
+ *
+ * WIRED at validateMcpExposureModeDeclared (ConfigValidator): reads
+ * `tool.exposureMode` from an unknown config value. Unknown/absent values are
+ * REJECTED at admission — they never reach the catalog or runtime.
+ *
+ * Mirroring normalizeExtensionToolSemantics(): rejects unknown values with a
+ * deterministic diagnostic. No alias mapping, no case-folding.
+ */
+export function normalizeMcpExposureMode(raw: unknown): VocabularyParseResult<McpExposureMode> {
+  if (typeof raw === 'string' && (MCP_EXPOSURE_MODE_VALUES as string[]).includes(raw)) {
+    return parseOk(raw as McpExposureMode);
+  }
+  return parseError('McpExposureMode', raw, MCP_EXPOSURE_MODE_VALUES);
+}
+
+// ---------------------------------------------------------------------------
 // Exhaustive switch helper
 //
 // Used at consuming sites to ensure all vocabulary members are handled.
