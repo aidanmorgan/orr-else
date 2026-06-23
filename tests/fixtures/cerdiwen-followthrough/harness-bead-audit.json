@@ -866,5 +866,13 @@
     "cerdiwenSurface": "none",
     "coverage": "no-impact",
     "noImpactReason": "Harness-internal LLM responsibility boundary enforcement; Cerdiwen already follows deterministic routing; no Cerdiwen config change required."
+  },
+  {
+    "beadId": "6q0y.53",
+    "title": "Update the Cerdiwen consumer for optional runtime budget policies",
+    "impactAreas": ["budgets", "startup-lint"],
+    "cerdiwenSurface": "harness.yaml per-state/action runtimeBudget + RUNTIME_BUDGET_EXCEEDED event vocabulary",
+    "coverage": "no-impact",
+    "noImpactReason": "Cerdiwen stays disabled-by-default (zero runtimeBudget keys). Enabled-budget consumer proof is in-bead via tests/cerdiwen_runtime_budget_enabled.test.ts: overlay state/action budgets resolve and enforce via resolveRuntimeBudgetPolicy + checkPre* (AC3), startup lint rejects unknown routes and negative limits (AC4), RUNTIME_BUDGET_EXCEEDED event carries structured identity fields and NO prompt/tool bodies (AC5), five AC6 scenarios pass, and AC7 prompt-hygiene scan confirms no cerdiwen prompt asks workers to manage budgets. 6q0y.17 and 6q0y.18 follow-through edges land here and are proven in-bead. No cerdiwen harness.yaml edits required."
   }
 ]
