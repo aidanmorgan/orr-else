@@ -350,6 +350,9 @@ export function projectToolRunEventData(
     tool: definition.name,
     type: definition.type,
     cwd: context.cwd,
-    toolInvocationId: context.templateContext.toolInvocationId
+    toolInvocationId: context.templateContext.toolInvocationId,
+    // dsm2.14: persist worktreePath so SupervisorRecoveryService can reconstruct
+    // the exact backpressure key used at call time without reading env vars.
+    worktreePath: context.templateContext.worktreePath
   };
 }

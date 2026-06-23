@@ -1,3 +1,5 @@
+import { existsSync } from 'fs';
+import path from 'path';
 import { ArtifactPaths } from './ArtifactPaths.js';
 import { ConfigLoader } from './ConfigLoader.js';
 import { ContextInjector } from './ContextInjector.js';
@@ -20,13 +22,14 @@ import { TelemetryStore } from './Telemetry.js';
 import { ToolCallPathFactory } from './ToolCallPathFactory.js';
 import { TransactionalStateGuard } from './TransactionalStateGuard.js';
 import { PluginToolName } from '../constants/domain.js';
-import { EnvVars } from '../constants/infra.js';
+import { EnvVars, WorktreeDefaults } from '../constants/infra.js';
 import type { BeadStatus } from '../constants/domain.js';
 import type { BeadsPort, BeadCompletionPort, WorktreePort, TeammateSpawner } from './OrchestrationPorts.js';
 import type { Bead } from '../types/index.js';
 import { LoggerService, type LoggerPort } from './Logger.js';
 import { ContractRegistrySet, createFreshRegistrySet, buildRegistryPort } from './ContractRegistrySet.js';
 import { McpBridgeHealthService } from './McpBridgeHealthService.js';
+import type { CrossStoreReconciliationPorts } from './CrossStoreReconciliationService.js';
 
 export type { LoggerPort };
 export { ContractRegistrySet, createFreshRegistrySet, buildRegistryPort };
@@ -146,6 +149,13 @@ export interface RuntimeServices {
   /** Typed spawner interface for teammate lifecycle management.
    * Satisfies the TeammateSpawner port without additional wrapping. */
   teammateSpawner: TeammateSpawner;
+  /**
+   * Ports for cross-store reconciliation (dsm2.14).
+   * Wired at composition time using the git plugin (worktreeExists/removeWorktree)
+   * and the bd plugin (updateBeadStatus). Passed through to SupervisorServices
+   * so CrossStoreReconciliationService runs on coordinator startup.
+   */
+  crossStoreReconciliationPorts: CrossStoreReconciliationPorts;
 }
 
 // ---------------------------------------------------------------------------
@@ -355,6 +365,26 @@ export function assembleRuntimeServices(
   const beadsPort = new BeadsPortAdapter(plugins.bd, plugins.beadsClientInvalidateCache);
   const worktreePort = new WorktreePortAdapter(plugins.git);
 
+  // dsm2.14: cross-store reconciliation ports — wired at composition time so the
+  // CrossStoreReconciliationService can run its startup sweep without core importing
+  // plugin modules. worktreeExists uses existsSync; removeWorktree delegates to the
+  // git plugin's REMOVE_WORKTREE tool; updateBeadStatus delegates to the bd plugin's
+  // BD_UPDATE_STATUS tool.
+  const removeWorktreeTool = requirePluginTool(plugins.git, PluginToolName.REMOVE_WORKTREE);
+  const updateBeadStatusTool = requirePluginTool(plugins.bd, PluginToolName.BD_UPDATE_STATUS);
+  const crossStoreReconciliationPorts: CrossStoreReconciliationPorts = {
+    worktreeExists(beadId: string): boolean {
+      const worktreePath = path.join(projectRoot, WorktreeDefaults.ROOT_DIR, beadId);
+      return existsSync(worktreePath);
+    },
+    async removeWorktree(beadId: string): Promise<void> {
+      await removeWorktreeTool.execute({ beadId, force: true });
+    },
+    async updateBeadStatus(beadId: string, status: string, notes: string): Promise<void> {
+      await updateBeadStatusTool.execute({ id: beadId, status, notes });
+    }
+  };
+
   return {
     projectRoot,
     env,
@@ -393,6 +423,7 @@ export function assembleRuntimeServices(
     },
     beadsPort,
     worktreePort,
-    teammateSpawner: plugins.teammateSpawner
+    teammateSpawner: plugins.teammateSpawner,
+    crossStoreReconciliationPorts
   };
 }

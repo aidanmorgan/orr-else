@@ -585,3 +585,151 @@ describe('Supervisor constructor accepts SupervisorServices (amq0.2)', () => {
     expect(mockSelectAssignments).toHaveBeenCalled();
   });
 });
+
+// ===========================================================================
+// dsm2.14: production wiring guard tests
+// ===========================================================================
+
+/**
+ * Build a minimal fake PluginBundle suitable for assembleRuntimeServices.
+ * All tool execute() methods are vi.fn() stubs so no real db/git is needed.
+ */
+function fakePluginBundle(overrides: {
+  removeWorktreeExecute?: (...args: any[]) => any;
+  updateStatusExecute?: (...args: any[]) => any;
+} = {}) {
+  const removeWorktreeExecute = overrides.removeWorktreeExecute ?? vi.fn(async () => ({ success: true }));
+  const updateStatusExecute = overrides.updateStatusExecute ?? vi.fn(async () => {});
+
+  const bdPlugin = {
+    name: 'bd',
+    tools: [
+      { name: 'bd_ready', description: '', execute: vi.fn(async () => []) },
+      { name: 'bd_list', description: '', execute: vi.fn(async () => ({ items: [] })) },
+      { name: 'bd_get_bead', description: '', execute: vi.fn(async () => ({})) },
+      { name: 'bd_claim', description: '', execute: vi.fn(async () => ({})) },
+      { name: 'bd_release', description: '', execute: vi.fn(async () => {}) },
+      { name: 'bd_update_status', description: '', execute: updateStatusExecute }
+    ]
+  };
+  const gitPlugin = {
+    name: 'git',
+    tools: [
+      { name: 'create_worktree', description: '', execute: vi.fn(async () => ({ success: true, path: '/tmp/wt' })) },
+      { name: 'remove_worktree', description: '', execute: removeWorktreeExecute },
+      { name: 'merge_and_commit', description: '', execute: vi.fn(async () => ({ success: true })) }
+    ],
+    invalidateCache: vi.fn()
+  };
+  const mailboxPlugin = { name: 'mailbox', tools: [] };
+  const qualityPlugin = { name: 'quality', tools: [] };
+  const signalingPlugin = { name: 'signaling', tools: [] };
+  const metaPlugin = { name: 'meta', tools: [] };
+  const teammateSpawner = {
+    spawnTeammateInTmux: vi.fn(async () => ({ success: true })),
+    getLiveTeammateBeadIds: vi.fn(async () => new Set()),
+    getActiveTeammateCount: vi.fn(async () => 0),
+    getAvailableSlots: vi.fn(async () => 1),
+    terminateTeammatesForBead: vi.fn(async () => ({ terminatedPaneIds: [] })),
+    captureBeadPaneText: vi.fn(async () => '')
+  };
+  const apiAddress = {};
+  return { bdPlugin, gitPlugin, mailboxPlugin, qualityPlugin, signalingPlugin, metaPlugin, teammateSpawner, apiAddress, removeWorktreeExecute, updateStatusExecute };
+}
+
+describe('assembleRuntimeServices — crossStoreReconciliationPorts production wiring (dsm2.14)', () => {
+  it('(AC-3 guard) assembleRuntimeServices wires crossStoreReconciliationPorts — field is defined on the returned RuntimeServices', async () => {
+    const { assembleRuntimeServices } = await import('../src/core/RuntimeServices.js');
+    const { bdPlugin, gitPlugin, mailboxPlugin, qualityPlugin, signalingPlugin, metaPlugin, teammateSpawner, apiAddress } = fakePluginBundle();
+
+    const services = assembleRuntimeServices(
+      { bd: bdPlugin, git: gitPlugin, mailbox: mailboxPlugin, quality: qualityPlugin, signaling: signalingPlugin, meta: metaPlugin, teammateSpawner, apiAddress, beadsClientInvalidateCache: vi.fn() } as any,
+      { env: (key: string) => key === 'PI_PROJECT_ROOT' ? '/fake/project' : undefined } as any,
+      '/fake/project'
+    );
+
+    expect(services.crossStoreReconciliationPorts).toBeDefined();
+    expect(typeof services.crossStoreReconciliationPorts.worktreeExists).toBe('function');
+    expect(typeof services.crossStoreReconciliationPorts.removeWorktree).toBe('function');
+    expect(typeof services.crossStoreReconciliationPorts.updateBeadStatus).toBe('function');
+  });
+
+  it('(AC-1 wiring) Supervisor built via assembleRuntimeServices fires reconcileOnStartup — removeWorktree called for an orphaned worktree', async () => {
+    // This test proves the production assembly path (assembleRuntimeServices) wires
+    // crossStoreReconciliationPorts into SupervisorServices so reconcileOnStartup
+    // actually runs during Supervisor.start().
+    const { assembleRuntimeServices } = await import('../src/core/RuntimeServices.js');
+    const { Supervisor } = await import('../src/core/Supervisor.js');
+    const { DomainEventName: DEN } = await import('../src/constants/domain.js');
+
+    const removeWorktreeExecute = vi.fn(async () => ({ success: true }));
+    const { bdPlugin, gitPlugin, mailboxPlugin, qualityPlugin, signalingPlugin, metaPlugin, teammateSpawner, apiAddress } = fakePluginBundle({ removeWorktreeExecute });
+
+    // Seed the event store with a terminal STATE_TRANSITION_APPLIED (orphan scenario).
+    const beadId = 'bead-orphan-wiring-test';
+    const terminalEvent = {
+      id: 'ev-1',
+      type: DEN.STATE_TRANSITION_APPLIED,
+      timestamp: new Date().toISOString(),
+      sessionId: 'sess-1',
+      data: { beadId, fromState: 'Implementing', nextState: 'completed', transitionEvent: 'SUCCESS' }
+    };
+
+    const eventStore = {
+      record: vi.fn(async () => {}),
+      readAll: vi.fn(async () => [terminalEvent]),
+      latestEventByType: vi.fn(async () => undefined),
+      eventsForBeads: vi.fn(async () => new Map()),
+      latestEventsForBeads: vi.fn(async () => new Map()),
+      eventsForBead: vi.fn(async () => []),
+      projectBead: vi.fn(async () => ({})),
+      latestProjectToolFailureLimitEvent: vi.fn(async () => undefined),
+      latestToolResultEvent: vi.fn(async () => undefined),
+      setSessionId: vi.fn()
+    };
+
+    const services = assembleRuntimeServices(
+      { bd: bdPlugin, git: gitPlugin, mailbox: mailboxPlugin, quality: qualityPlugin, signaling: signalingPlugin, meta: metaPlugin, teammateSpawner, apiAddress, beadsClientInvalidateCache: vi.fn() } as any,
+      { env: (_key: string) => undefined } as any,
+      '/fake/project',
+      // Inject the fake event store so readAll returns our seeded events.
+      { configLoader: { load: () => ({ settings: {} }), getConfigPath: () => '/fake/pi.yaml' }, eventStore: eventStore as any, observability: { tracedAsync: (_n: string, _a: any, fn: any) => fn, recordCompletedSpan: vi.fn(), getSessionId: () => 'sess-1', isFirstSession: () => true } as any }
+    );
+
+    // Patch worktreeExists to return true (simulates orphaned worktree on disk).
+    (services.crossStoreReconciliationPorts as any).worktreeExists = vi.fn(() => true);
+
+    // Build Supervisor via the real assembleRuntimeServices-produced services object.
+    const supervisor = new Supervisor(
+      {} as any,
+      { hasUI: false } as any,
+      { getHeartbeatSnapshot: () => [], stop: vi.fn(), getListeningPort: vi.fn(() => undefined), isListening: vi.fn(() => false) } as any,
+      {
+        getLiveTeammateBeadIds: vi.fn(async () => new Set()),
+        getActiveTeammateCount: vi.fn(async () => 0),
+        getAvailableSlots: vi.fn(async () => 1),
+        terminateTeammatesForBead: vi.fn(async () => ({ terminatedPaneIds: [] })),
+        captureBeadPaneText: vi.fn(async () => ''),
+        spawnTeammateInTmux: vi.fn(async () => ({ success: true }))
+      } as any,
+      { tracedAsync: (_n: string, _a: any, fn: any) => fn, recordCompletedSpan: vi.fn() } as any,
+      services as any,
+      {
+        maxSlots: 1,
+        orchestrator: { selectAssignments: vi.fn(async () => []) } as any,
+        retentionScheduler: { runIfDue: vi.fn(async () => {}) } as any
+      }
+    );
+
+    // start() triggers reconcileOnStartup which should call removeWorktree for the orphan.
+    // Stop the poll interval immediately after start to avoid running more ticks.
+    await supervisor.start();
+    (supervisor as any).stopping = true;
+    if ((supervisor as any).interval) clearInterval((supervisor as any).interval);
+
+    // The git plugin's remove_worktree tool must have been called for the orphaned bead.
+    expect(removeWorktreeExecute).toHaveBeenCalledWith(
+      expect.objectContaining({ beadId })
+    );
+  });
+});

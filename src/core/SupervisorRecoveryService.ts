@@ -155,7 +155,12 @@ export class SupervisorRecoveryService {
         const beadId = String(data.beadId || ProjectToolDefaults.UNASSIGNED_BEAD_ID);
         const stateId = String(data.stateId || ProjectToolDefaults.UNSPECIFIED_STATE_ID);
         const actionId = String(data.actionId || ProjectToolDefaults.UNSPECIFIED_ACTION_ID);
-        const worktreePath = `${projectRoot}/worktrees/${beadId}`;
+        // Use the persisted worktreePath from the event payload (written by projectToolRunEventData
+        // since dsm2.14) so the rebuilt key matches the live projectToolBackpressureKey exactly.
+        // Fall back to the conventional path for events written before this field was added.
+        const worktreePath = typeof data.worktreePath === 'string' && data.worktreePath
+          ? data.worktreePath
+          : `${projectRoot}/worktrees/${beadId}`;
         const key = [projectRoot, worktreePath, beadId, stateId, actionId, tool].join('\0');
 
         if (event.type === DomainEventName.PROJECT_TOOL_STARTED) {

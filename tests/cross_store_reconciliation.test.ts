@@ -480,4 +480,34 @@ describe('SupervisorRecoveryService — rebuildBackpressureReservationsFromEvent
     const auditEvent = records.find(r => r.event === DomainEventName.PROJECT_TOOL_RESERVATION_REBUILT);
     expect(auditEvent).toBeUndefined();
   });
+
+  it('(dsm2.14 key alignment) rebuilt key uses persisted worktreePath from event payload — matches live projectToolBackpressureKey', async () => {
+    // Simulate an event written by projectToolRunEventData (dsm2.14+) which persists
+    // the real worktreePath in the event payload.  The rebuilt key must use that value
+    // exactly so it matches the live backpressure map key.
+    const persistedWorktreePath = `${PROJECT_ROOT}/worktrees/${BEAD_ID}`;
+    const events: DomainEvent[] = [
+      {
+        ...makeStartedEvent(),
+        data: {
+          beadId: BEAD_ID,
+          stateId: STATE_ID,
+          actionId: ACTION_ID,
+          tool: TOOL,
+          toolInvocationId: 'inv-1',
+          worktreePath: persistedWorktreePath // written by projectToolRunEventData since dsm2.14
+        }
+      }
+    ];
+    const { store } = fakeEventStore(events);
+    const svc = new SupervisorRecoveryService(store as any);
+
+    const rebuilt = await svc.rebuildBackpressureReservationsFromEvents(PROJECT_ROOT, NOW_MS, events);
+
+    expect(rebuilt.size).toBe(1);
+    // The live key uses: [projectRoot, worktreePath, beadId, stateId, actionId, tool].join('\0')
+    // (see contextHelpers.ts projectToolBackpressureKey)
+    const expectedLiveKey = [PROJECT_ROOT, persistedWorktreePath, BEAD_ID, STATE_ID, ACTION_ID, TOOL].join('\0');
+    expect(rebuilt.has(expectedLiveKey)).toBe(true);
+  });
 });
