@@ -90,7 +90,6 @@ const KNOWN_OPEN_HARNESS_BEAD_IDS: readonly string[] = [
   '6q0y.5',
   '6q0y.9',
   '6q0y.17',
-  '6q0y.18',
   '6q0y.19',
   '6q0y.24',
   '6q0y.25',
@@ -398,6 +397,6 @@ describe('(e) completeness guard: manifest covers every known open harness bead'
     // This count is load-bearing: adding a new harness bead requires updating
     // KNOWN_OPEN_HARNESS_BEAD_IDS (increment this expected value) AND adding
     // an entry to the manifest JSON.
-    expect(KNOWN_OPEN_HARNESS_BEAD_IDS.length).toBe(107);
+    expect(KNOWN_OPEN_HARNESS_BEAD_IDS.length).toBe(106);
   });
 });
