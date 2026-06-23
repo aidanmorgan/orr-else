@@ -636,6 +636,32 @@ export enum DomainEventName {
   CONTEXT_COMPACTION_WARNING = 'CONTEXT_COMPACTION_WARNING',
 
   /**
+   * pi-experiment-6q0y.19: durable budget ledger rollup event.
+   *
+   * Aggregates accounting totals across (session, bead, state, action, worker,
+   * provider, model, tool, stableDigest) dimensions so operators retain durable
+   * totals even after verbose accounting events are compacted away.
+   *
+   * Carries: { sessionId, beadId, stateId, actionId, workerId, provider?,
+   *   model?, tool?, stableDigest?, inputTokens, outputTokens, cacheReadTokens,
+   *   cacheWriteTokens, totalTokens, toolPayloadBytes, toolPayloadTokens,
+   *   costTotal, rollupDigest }.
+   *
+   * REPLAY-CRITICAL: listed in REPLAY_CRITICAL_EVENT_TYPES so the rollup
+   *   survives retention compaction. Verbose MODEL_TURN_USAGE_RECORDED and
+   *   TOOL_PAYLOAD_ACCOUNTED events may be compacted; this event is the
+   *   durable record.
+   *
+   * IDEMPOTENT: replaying the raw accounting events produces the same rollup
+   *   values. rollupDigest is a deterministic SHA-256 over the dimension key
+   *   + numeric totals, enabling deduplication on re-write.
+   *
+   * NO prompt body or raw tool output is ever included — only identifiers,
+   *   numeric totals, and the stable rollup digest.
+   */
+  BUDGET_LEDGER_ROLLUP = 'BUDGET_LEDGER_ROLLUP',
+
+  /**
    * pi-experiment-6q0y.47: Pipeline stage rejection structured event.
    *
    * Emitted when an existing harness policy rejects or blocks a request at
@@ -1302,4 +1328,8 @@ export const REPLAY_CRITICAL_EVENT_TYPES = new Set<string>([
   DomainEventName.WORKTREE_ORPHAN_RECONCILED,
   DomainEventName.BEAD_STATUS_RECONCILED,
   DomainEventName.PROJECT_TOOL_RESERVATION_REBUILT,
+  // Budget ledger rollup (pi-experiment-6q0y.19): replay-critical so durable
+  // accounting totals survive retention compaction. Verbose MODEL_TURN_USAGE_RECORDED
+  // and TOOL_PAYLOAD_ACCOUNTED events may be compacted; this rollup event must not be.
+  DomainEventName.BUDGET_LEDGER_ROLLUP,
 ]);

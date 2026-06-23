@@ -373,10 +373,10 @@ describe('amq0.3 RuntimeServices — three ports present', () => {
         fakeTool(PluginToolName.BD_UPDATE_STATUS),
       ]
     };
-    // Git plugin requires CREATE_WORKTREE
+    // Git plugin requires CREATE_WORKTREE and REMOVE_WORKTREE
     const gitPlugin = {
       name: 'git',
-      tools: [fakeTool(PluginToolName.CREATE_WORKTREE)]
+      tools: [fakeTool(PluginToolName.CREATE_WORKTREE), fakeTool(PluginToolName.REMOVE_WORKTREE)]
     };
     return {
       bd: bdPlugin as any,
@@ -490,7 +490,7 @@ describe('amq0.3 SELF-VERIFY — two runtimes are fully independent', () => {
     };
     const gitPlugin = {
       name: 'git',
-      tools: [fakeTool(PluginToolName.CREATE_WORKTREE)]
+      tools: [fakeTool(PluginToolName.CREATE_WORKTREE), fakeTool(PluginToolName.REMOVE_WORKTREE)]
     };
     return {
       bd: bdPlugin as any,
@@ -708,6 +708,7 @@ describe('amq0.3 SELF-VERIFY — global Logger NOT called when per-runtime logge
       filesProcessed: 0, eventsKept: 0, eventsDropped: 0,
       bytesReclaimed: 0, errors: 0,
       compactedFileBasenames: new Set<string>(),
+      droppedAccountingEvents: [],
     };
     const stubRecorder = { record: async () => {} };
 
@@ -730,6 +731,7 @@ describe('amq0.3 SELF-VERIFY — global Logger NOT called when per-runtime logge
       filesProcessed: 1, eventsKept: 10, eventsDropped: 5,
       bytesReclaimed: 200, errors: 0,
       compactedFileBasenames: new Set(['events.jsonl']),
+      droppedAccountingEvents: [],
     }, mockLogger);
 
     expect(mockLogger.calls.some(([level]) => level === 'info')).toBe(true);

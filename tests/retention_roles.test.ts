@@ -490,6 +490,7 @@ describe('RetentionReporter — event recording', () => {
       errors: 0,
       compactedFileBasenames: new Set<string>(),
       handleBearingEventsRetained: 0,
+      droppedAccountingEvents: [],
     };
 
     await reportRetentionResult(result, compactionSummary, 50 * 1024 * 1024, 50000, 10000, recorder);
@@ -524,6 +525,7 @@ describe('RetentionReporter — event recording', () => {
       errors: 0,
       compactedFileBasenames: new Set<string>(),
       handleBearingEventsRetained: 0,
+      droppedAccountingEvents: [],
     };
 
     // Threshold is 100 bytes — 500 bytes exceeds it.
@@ -556,6 +558,7 @@ describe('RetentionReporter — event recording', () => {
       errors: 0,
       compactedFileBasenames: new Set<string>(),
       handleBearingEventsRetained: 0,
+      droppedAccountingEvents: [],
     };
 
     await reportRetentionResult(result, compactionSummary, 50 * 1024 * 1024, 50000, 10000, recorder);
@@ -584,6 +587,7 @@ describe('RetentionReporter — event recording', () => {
       errors: 0,
       compactedFileBasenames: new Set<string>(),
       handleBearingEventsRetained: 0,
+      droppedAccountingEvents: [],
     };
 
     // Even with bytes below threshold, backpressure triggers health event.
