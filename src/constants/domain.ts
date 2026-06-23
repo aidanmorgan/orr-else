@@ -191,6 +191,15 @@ export enum DomainEventName {
   PROJECT_TOOL_OUTPUT_DIR_PREPARED = 'PROJECT_TOOL_OUTPUT_DIR_PREPARED',
   PROJECT_TOOL_STARTED = 'PROJECT_TOOL_STARTED',
   PROJECT_TOOL_SUCCEEDED = 'PROJECT_TOOL_SUCCEEDED',
+  /**
+   * Recorded once per coordinator startup by SupervisorRecoveryService when
+   * rebuildBackpressureReservationsFromEvents finds >0 in-flight reservations
+   * to restore into projectToolBackpressure. Carries { rebuiltCount } as an
+   * audit trail — not replay-critical on its own, but listed in
+   * REPLAY_CRITICAL_EVENT_TYPES so compaction does not drop it and cause a
+   * phantom rebuild audit on every subsequent restart.
+   */
+  PROJECT_TOOL_RESERVATION_REBUILT = 'PROJECT_TOOL_RESERVATION_REBUILT',
   SHIP_POST_REVIEW = 'SHIP_POST_REVIEW',
   SIGNAL_ACKNOWLEDGED = 'SIGNAL_ACKNOWLEDGED',
   SIGNAL_INTENT_RECORDED = 'SIGNAL_INTENT_RECORDED',
@@ -263,6 +272,20 @@ export enum DomainEventName {
   WORKTREE_REMOVED = 'WORKTREE_REMOVED',
   WORKTREE_AUTO_REMOVED = 'WORKTREE_AUTO_REMOVED',
   WORKTREE_AUTO_REMOVE_PRESERVED = 'WORKTREE_AUTO_REMOVE_PRESERVED',
+  /**
+   * Recorded by CrossStoreReconciliationService on coordinator startup when an
+   * orphaned worktree dir is detected (terminal STATE_TRANSITION_APPLIED exists but
+   * no WORKTREE_REMOVED) and is reclaimed. Idempotency: presence of this event for
+   * a given beadId suppresses re-reconciliation on subsequent restarts.
+   */
+  WORKTREE_ORPHAN_RECONCILED = 'WORKTREE_ORPHAN_RECONCILED',
+  /**
+   * Recorded by CrossStoreReconciliationService on coordinator startup when a
+   * beadId has a terminal/blocked projected status in the event log but bd status
+   * is stale (event-log→bd divergence). bd_update_status is re-driven idempotently
+   * and this event is written to confirm the repair.
+   */
+  BEAD_STATUS_RECONCILED = 'BEAD_STATUS_RECONCILED',
   BEAD_QUARANTINED = 'BEAD_QUARANTINED',
   BEAD_QUARANTINE_REHYDRATED = 'BEAD_QUARANTINE_REHYDRATED',
   BEAD_QUARANTINE_CLEARED = 'BEAD_QUARANTINE_CLEARED',
@@ -1273,4 +1296,11 @@ export const REPLAY_CRITICAL_EVENT_TYPES = new Set<string>([
   DomainEventName.FANOUT_BRANCH_CANCELLED,
   DomainEventName.FANOUT_JOIN_EVALUATED,
   DomainEventName.FANOUT_ROUTE_EVENT_SELECTED,
+  // Cross-store reconciliation events (pi-experiment-dsm2.14): the startup sweep
+  // reads these via readAll() on every coordinator restart to enforce idempotency.
+  // Dropping them after compaction would cause the reconciliation to re-run on the
+  // next restart and re-drive repairs that have already been applied.
+  DomainEventName.WORKTREE_ORPHAN_RECONCILED,
+  DomainEventName.BEAD_STATUS_RECONCILED,
+  DomainEventName.PROJECT_TOOL_RESERVATION_REBUILT,
 ]);

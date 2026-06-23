@@ -790,6 +790,40 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
     replayImpact: 'AUDIT',
     optionalFields: []
   },
+
+  // ── pi-experiment-dsm2.14: cross-store reconciliation events ─────────────────
+  // These three events are REPLAY-CRITICAL (listed in REPLAY_CRITICAL_EVENT_TYPES).
+  // The startup sweep reads them via readAll() to enforce idempotency: presence of
+  // a *_RECONCILED event for a given beadId suppresses re-reconciliation on
+  // subsequent restarts, ensuring repairs are applied exactly once.
+  //
+  // WORKTREE_ORPHAN_RECONCILED: emitted when an orphaned worktree dir is detected
+  //   and reclaimed. Required: beadId (which bead's worktree), worktreePath.
+  //   Optional: fromState/toState (last transition context when available).
+  [DomainEventName.WORKTREE_ORPHAN_RECONCILED]: {
+    version: 1,
+    replayImpact: 'CRITICAL',
+    optionalFields: ['fromState', 'toState']
+  },
+
+  // BEAD_STATUS_RECONCILED: emitted when event-log→bd status divergence is
+  //   detected and bd_update_status is re-driven. Required: beadId + status
+  //   (the authoritative projected status). Optional: notes (repair summary).
+  [DomainEventName.BEAD_STATUS_RECONCILED]: {
+    version: 1,
+    replayImpact: 'CRITICAL',
+    optionalFields: ['notes']
+  },
+
+  // PROJECT_TOOL_RESERVATION_REBUILT: emitted once per startup when
+  //   rebuildBackpressureReservationsFromEvents restores >0 in-flight reservations.
+  //   Required: rebuiltCount (number of reservations restored). The event is an
+  //   audit trail; it does not drive any projection.
+  [DomainEventName.PROJECT_TOOL_RESERVATION_REBUILT]: {
+    version: 1,
+    replayImpact: 'CRITICAL',
+    optionalFields: []
+  },
 };
 
 /**
@@ -1066,6 +1100,22 @@ export const DOMAIN_EVENT_SCHEMAS: Readonly<Record<string, readonly string[]>> =
   [DomainEventName.V2_SUBSTRATE_PREFLIGHT_FAILED]: [
     'substrate', 'projectRoot', 'diagnostic'
   ],
+
+  // ── pi-experiment-dsm2.14: cross-store reconciliation events ─────────────────
+  // REPLAY-CRITICAL: listed in REPLAY_CRITICAL_EVENT_TYPES. The startup sweep reads
+  // them to enforce idempotency — presence suppresses re-reconciliation on restart.
+  //
+  // WORKTREE_ORPHAN_RECONCILED: beadId + worktreePath are invariant (both set by
+  //   CrossStoreReconciliationService every time it reclaims an orphaned worktree).
+  [DomainEventName.WORKTREE_ORPHAN_RECONCILED]: ['beadId', 'worktreePath'],
+
+  // BEAD_STATUS_RECONCILED: beadId + status are invariant (the authoritative projected
+  //   status that was re-driven to bd).
+  [DomainEventName.BEAD_STATUS_RECONCILED]: ['beadId', 'status'],
+
+  // PROJECT_TOOL_RESERVATION_REBUILT: rebuiltCount is the only invariant field
+  //   (the number of reservations restored into projectToolBackpressure).
+  [DomainEventName.PROJECT_TOOL_RESERVATION_REBUILT]: ['rebuiltCount'],
 
   // pi-experiment-dsm2.7: evidence-bundle commit protocol diagnostic.
   // Required: bundleId (deterministic bundle identity), eventType (the progress-visible

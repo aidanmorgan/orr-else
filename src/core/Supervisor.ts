@@ -23,9 +23,11 @@ import {
 import type { EventStore } from './EventStore.js';
 import { BeadSpawnCoordinator } from './BeadSpawnCoordinator.js';
 import { SupervisorRecoveryService } from './SupervisorRecoveryService.js';
+import { CrossStoreReconciliationService, type CrossStoreReconciliationPorts } from './CrossStoreReconciliationService.js';
 import { SlotHealthMonitor } from './SlotHealthMonitor.js';
 import type { RetentionScheduler } from './RetentionScheduler.js';
 import type { McpBridgeHealth } from './McpTransportPreflight.js';
+import type { ProjectToolBackpressure } from './RuntimeServices.js';
 
 // ---------------------------------------------------------------------------
 // Narrow services interface (replaces broad RuntimeServices in the constructor)
@@ -67,6 +69,20 @@ export interface SupervisorServices {
    * Optional; defaults to a fresh LoggerService when not supplied.
    */
   logger?: import('./Logger.js').LoggerPort;
+  /**
+   * The shared in-process project-tool backpressure map (dsm2.14).
+   * When present, rebuildBackpressureReservationsFromEvents() entries are merged
+   * into this map on coordinator startup to restore in-flight reservations that
+   * survived a crash between PROJECT_TOOL_STARTED and the matching terminal event.
+   * Optional — absent in tests that do not exercise the backpressure rebuild path.
+   */
+  projectToolBackpressure?: ProjectToolBackpressure;
+  /**
+   * Ports for cross-store reconciliation (dsm2.14).
+   * When present, CrossStoreReconciliationService runs on startup.
+   * Optional — absent in tests that do not exercise the reconciliation path.
+   */
+  crossStoreReconciliationPorts?: CrossStoreReconciliationPorts;
 }
 
 export interface SupervisorOptions {
@@ -157,10 +173,11 @@ export class Supervisor {
   }
 
   // ---------------------------------------------------------------------------
-  // Extracted sub-services (pi-experiment-amq0.2)
+  // Extracted sub-services (pi-experiment-amq0.2 / dsm2.14)
   // ---------------------------------------------------------------------------
   private readonly spawnCoordinator: BeadSpawnCoordinator;
   private readonly recoveryService: SupervisorRecoveryService;
+  private readonly crossStoreService: CrossStoreReconciliationService | undefined;
   private readonly slotHealthMonitor: SlotHealthMonitor;
   private readonly retentionScheduler: RetentionScheduler;
 
@@ -177,6 +194,15 @@ export class Supervisor {
     this.logger = services.logger ?? Logger;
 
     this.recoveryService = new SupervisorRecoveryService(services.eventStore, this.logger);
+
+    this.crossStoreService = services.crossStoreReconciliationPorts
+      ? new CrossStoreReconciliationService(
+          services.eventStore,
+          services.crossStoreReconciliationPorts,
+          services.projectRoot,
+          this.logger
+        )
+      : undefined;
 
     this.spawnCoordinator = new BeadSpawnCoordinator(
       services.beadsPort,
@@ -249,6 +275,25 @@ export class Supervisor {
     }
     await this.recoveryService.reconcileUnacknowledgedSignalIntents(startupEvents);
     await this.spawnCoordinator.rehydrateQuarantinesFromEvents(startupEvents);
+
+    // pi-experiment-dsm2.14: cross-store reconciliation sweep — repair orphaned
+    // worktrees and event-log→bd divergence left by crashes between steps.
+    if (this.crossStoreService) {
+      await this.crossStoreService.reconcileOnStartup(startupEvents);
+    }
+
+    // pi-experiment-dsm2.14: rebuild project-tool backpressure from the event log
+    // so reservations survive a crash/restart.
+    if (this.services.projectToolBackpressure) {
+      const rebuiltReservations = await this.recoveryService.rebuildBackpressureReservationsFromEvents(
+        this.services.projectRoot,
+        this.clock.now(),
+        startupEvents
+      );
+      for (const [key, entry] of rebuiltReservations) {
+        this.services.projectToolBackpressure.set(key, entry);
+      }
+    }
 
     this.interval = setInterval(() => {
       this.step().catch(error => this.logger.error(Component.SUPERVISOR, 'Supervisor poll failed', { error: String(error) }));
