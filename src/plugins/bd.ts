@@ -340,14 +340,15 @@ function statusFor(issue: BeadsIssueRecord, metadata: HarnessBeadMetadata): stri
  *  Exported so myv3.3/myv3.4 write-guard beads can reuse this set. */
 export const RESERVED_BEAD_METADATA_KEYS = new Set(['orr_else']);
 
-/** Fail-closed guard: throws if any of the supplied keys is in the reserved set.
+/** Fail-closed guard: throws if any key in the supplied metadata object is reserved.
+ *  Exported so myv3.3/myv3.4 write-guard beads can reuse it.
  *  Call BEFORE issuing any bd mutation to ensure no partial write happens. */
-function assertNoReservedMetadataKeys(keys: string[]): void {
-  const reserved = keys.filter(k => RESERVED_BEAD_METADATA_KEYS.has(k));
+export function assertNoReservedMetadataKeys(meta: Record<string, unknown>): void {
+  const reserved = Object.keys(meta).filter(k => RESERVED_BEAD_METADATA_KEYS.has(k));
   if (reserved.length > 0) {
     throw new Error(
-      `bd_update_status: writing reserved metadata key(s) is not allowed: ${reserved.join(', ')}. ` +
-      `Reserved keys (${[...RESERVED_BEAD_METADATA_KEYS].join(', ')}) are managed by the runtime projection.`
+      `Writing reserved metadata key(s) is not allowed: ${reserved.join(', ')}. ` +
+      `Reserved keys (${[...RESERVED_BEAD_METADATA_KEYS].join(', ')}) are managed by the orr_else runtime-projection namespace.`
     );
   }
 }
@@ -576,8 +577,8 @@ async function updateIssueStatus(client: BeadsClient, eventStore: EventStore, id
   Logger.info(Component.BEADS_CLI, 'Updating issue status', { id, status, notes });
 
   // Fail-closed guard: reject reserved keys before any bd call.
-  if (setMetadata) assertNoReservedMetadataKeys(Object.keys(setMetadata));
-  if (unsetMetadata) assertNoReservedMetadataKeys(unsetMetadata);
+  if (setMetadata) assertNoReservedMetadataKeys(setMetadata);
+  if (unsetMetadata) assertNoReservedMetadataKeys(Object.fromEntries(unsetMetadata.map(k => [k, true])));
 
   // Build the metadata flags once; reused on both paths.
   const metadataFlags: string[] = [];
@@ -785,16 +786,21 @@ export function createBdPlugin(eventStore: EventStore, env: RuntimeEnvironment =
         notes: Type.Optional(Type.String({ description: 'Notes' })),
         id: Type.Optional(Type.String({ description: 'Explicit Bead ID' })),
         type: Type.Optional(Type.String({ description: 'Issue type' })),
-        priority: Type.Optional(Type.String({ description: 'Priority 0-4 or P0-P4' }))
+        priority: Type.Optional(Type.String({ description: 'Priority 0-4 or P0-P4' })),
+        metadata: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Number(), Type.Boolean()]), {
+          description: 'Initial metadata to attach via --metadata JSON. bd preserves JSON value types exactly (no string inference on the create path). Values must be string, number, or boolean. The orr_else key is reserved and will be rejected fail-closed.'
+        }))
       }),
       execute: async (params: unknown) => {
-        const { id, title, description, notes, type, priority } = (params && typeof params === 'object' ? params : {}) as { id?: string; title: string; description?: string; notes?: string; type?: string; priority?: string };
+        const { id, title, description, notes, type, priority, metadata } = (params && typeof params === 'object' ? params : {}) as { id?: string; title: string; description?: string; notes?: string; type?: string; priority?: string; metadata?: Record<string, string | number | boolean> };
+        if (metadata) assertNoReservedMetadataKeys(metadata);
         const args = ['create', title];
         if (id) args.push('--id', id);
         if (description) args.push('--description', description);
         if (notes) args.push('--notes', notes);
         if (type) args.push('--type', type);
         if (priority) args.push('--priority', priority);
+        if (metadata) args.push('--metadata', JSON.stringify(metadata));
         const bead = await normalizeIssue(eventStore, await runBd(client, eventStore, args, { env, root }) as BeadsIssueRecord);
         await eventStore.record(DomainEventName.BEAD_CREATED, {
           beadId: bead.id,
