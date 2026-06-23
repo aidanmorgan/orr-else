@@ -194,65 +194,58 @@ function resolveMcpOperation(definition: ProjectMcpToolConfig, requested: unknow
     : undefined;
   const configuredOperations = definition.operations;
 
+  // No operations configured: pass the requested op through as-is (unconstrained tool).
   if (!configuredOperations) return requestedOperation;
-  if (Array.isArray(configuredOperations)) {
-    if (requestedOperation) return configuredOperations.includes(requestedOperation) ? requestedOperation : undefined;
-    return configuredOperations[0];
-  }
 
-  return (configuredOperations as Record<string, string>)[requestedOperation || ''] || (
-    Object.values(configuredOperations as Record<string, string>).includes(requestedOperation || '') ? requestedOperation : undefined
-  ) || Object.values(configuredOperations as Record<string, string>)[0];
+  // operations is a string[] of canonical names. Accept only an exact array member.
+  // No reverse-value match, no first-op fallback for unknown names.
+  if (!requestedOperation) return undefined;
+  return configuredOperations.includes(requestedOperation) ? requestedOperation : undefined;
 }
 
 function operationError(definition: ProjectMcpToolConfig, requested: unknown) {
-  const requestedText = typeof requested === 'string' && requested.trim() ? ` Requested operation: ${requested}.` : '';
-  const configured = definition.operations
-    ? ` Configured operations: ${JSON.stringify(definition.operations)}.`
-    : ' No default operations are configured.';
+  const requestedText = typeof requested === 'string' && requested.trim() ? ` Requested operation: "${requested}".` : '';
+  const ops = definition.operations;
+  const canonicalList = ops && ops.length > 0
+    ? ` Canonical operations: [${ops.map(o => `"${o}"`).join(', ')}].`
+    : ' No operations are configured.';
+  // Suggest the closest canonical name as guidance only (Levenshtein-free: prefix match).
+  let likelySuggestion = '';
+  if (ops && ops.length > 0 && typeof requested === 'string' && requested.trim()) {
+    const req = requested.trim().toLowerCase();
+    const match = ops.find(o => o.toLowerCase().includes(req) || req.includes(o.toLowerCase()));
+    if (match) likelySuggestion = ` Likely replacement: "${match}".`;
+  }
   return {
     tool: definition.name,
     status: ToolResultStatus.REJECTED,
     server: definition.server,
-    message: `No valid MCP operation was selected for project tool ${definition.name}.${requestedText}${configured}`
+    message: `REJECTED: unknown operation for project tool "${definition.name}".${requestedText}${canonicalList}${likelySuggestion} Pass one of the canonical operation names exactly.`
   };
 }
 
 function operationArgumentDefaults(
   definition: ProjectMcpToolConfig,
-  requested: unknown,
   operation: string,
   templateContext: import('../../core/TemplateResolver.js').TemplateContext
 ): Record<string, unknown> {
-  const defaults = definition.argumentDefaults || {};
-  const requestedOperation = typeof requested === 'string' && requested.trim()
-    ? requested.trim()
-    : undefined;
-  const configuredDefaults = (requestedOperation && defaults[requestedOperation])
-    || defaults[operation]
-    || {};
+  const configuredDefaults = (definition.argumentDefaults || {})[operation] || {};
   return resolveArgumentTemplates(configuredDefaults, templateContext) as Record<string, unknown>;
 }
 
 function operationArgumentAllowlist(
   definition: ProjectMcpToolConfig,
-  requested: unknown,
   operation: string
 ): string[] | undefined {
-  const allowlist = definition.argumentAllowlist || {};
-  const requestedOperation = typeof requested === 'string' && requested.trim()
-    ? requested.trim()
-    : undefined;
-  return (requestedOperation && allowlist[requestedOperation]) || allowlist[operation];
+  return (definition.argumentAllowlist || {})[operation];
 }
 
 function filterMcpArguments(
   definition: ProjectMcpToolConfig,
-  requested: unknown,
   operation: string,
   argumentsRecord: Record<string, unknown>
 ): { arguments: Record<string, unknown>; droppedArguments: string[] } {
-  const allowlist = operationArgumentAllowlist(definition, requested, operation);
+  const allowlist = operationArgumentAllowlist(definition, operation);
   if (!allowlist) return { arguments: argumentsRecord, droppedArguments: [] };
 
   const allowed = new Set(allowlist);
@@ -442,11 +435,10 @@ async function executeMcpToolUnlocked(definition: ProjectMcpToolConfig, args: an
     const transport = await createMcpTransport(server, context);
     try {
       await client.connect(transport);
-      const defaultArguments = operationArgumentDefaults(definition, args.operation, operation, templateContext);
+      const defaultArguments = operationArgumentDefaults(definition, operation, templateContext);
       const suppliedArguments = resolveArgumentTemplates(args.arguments || {}, templateContext) as Record<string, unknown>;
       const { arguments: toolArguments, droppedArguments } = filterMcpArguments(
         definition,
-        args.operation,
         operation,
         {
           ...defaultArguments,
@@ -455,7 +447,7 @@ async function executeMcpToolUnlocked(definition: ProjectMcpToolConfig, args: an
       );
       const normalizedArguments = normalizeMcpPathArguments(
         definition,
-        args.operation,
+        operation,
         operation,
         toolArguments,
         templateContext

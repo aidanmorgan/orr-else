@@ -66,11 +66,8 @@ export function getConfiguredProjectToolNames(config: ResolvedHarnessConfig): st
 // ---- describeConfiguredProjectTools ----
 
 function operationSummary(tool: ProjectMcpToolConfig): string {
-  const operations = tool.operations || {};
-  const values = Array.isArray(operations)
-    ? operations
-    : Object.entries(operations).map(([alias, operation]) => `${alias} -> ${operation}`);
-  return values.length > 0 ? ` Operations: ${values.join(', ')}.` : '';
+  const operations = tool.operations;
+  return operations && operations.length > 0 ? ` Operations: ${operations.join(', ')}.` : '';
 }
 
 function allowlistSummary(tool: ProjectMcpToolConfig): string {

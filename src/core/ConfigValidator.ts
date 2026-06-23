@@ -3541,6 +3541,8 @@ export class ConfigValidator {
     this.validateEnumAdmission(config);
     // zog2.14: hard-reject type:mcp tools with missing or unknown exposureMode at admission.
     this.validateMcpExposureModeDeclared(config);
+    // pi-experiment-ixtf: hard-reject object alias-table operations at admission.
+    this.validateProjectToolOperationsAreCanonical(config);
     this.validateNoCompatibilityFields(config);
     this.validateNoLegacyOrrElseFrameworkRoot(config);
     this.validateNoDeprecatedTools(config);
@@ -4178,6 +4180,53 @@ export class ConfigValidator {
    * any startup lint. It is the load-bearing gate that ensures the type:mcp/exposureMode
    * contract is enforced at the earliest possible point.
    */
+  /**
+   * pi-experiment-ixtf: reject object alias-table operations at config admission.
+   *
+   * operations must be a string[] (canonical op names) or absent.
+   * An object-shaped operations (Record<alias, backendOp>) is rejected with a
+   * bounded canonical diagnostic.
+   */
+  public validateProjectToolOperationsAreCanonical(config: unknown): void {
+    if (!isRecord(config)) return;
+    const tools = config['tools'];
+    if (!Array.isArray(tools)) return;
+
+    const rejections: string[] = [];
+
+    for (const tool of tools) {
+      if (!isRecord(tool)) continue;
+      const name = typeof tool['name'] === 'string' ? tool['name'] : '(unknown)';
+      const operations = tool['operations'];
+      if (operations === undefined || operations === null) continue;
+      if (Array.isArray(operations)) continue;
+      // operations is present and not an array — it must be an object alias-table form.
+      if (typeof operations === 'object') {
+        const aliasKeys = Object.keys(operations as Record<string, unknown>);
+        const canonicalValues = Object.values(operations as Record<string, unknown>)
+          .filter((v): v is string => typeof v === 'string');
+        const canonical = canonicalValues.length > 0
+          ? ` Canonical operations: [${canonicalValues.map(v => `"${v}"`).join(', ')}].`
+          : '';
+        rejections.push(
+          `tools.${name}.operations: object alias-table form is no longer accepted. ` +
+          `Alias keys rejected: [${aliasKeys.map(k => `"${k}"`).join(', ')}].${canonical} ` +
+          `Declare operations as a string array of canonical backend operation names.`
+        );
+      }
+    }
+
+    if (rejections.length > 0) {
+      const details = rejections.map(r => `  ${r}`).join('\n');
+      throw new Error(
+        `Harness config project-tool operations validation rejected ${rejections.length} violation(s):\n` +
+        details + '\n' +
+        `Object alias-table operations are hard-rejected (pi-experiment-ixtf). ` +
+        `Declare operations as a string[] of canonical backend operation names.`
+      );
+    }
+  }
+
   public validateMcpExposureModeDeclared(config: unknown): void {
     if (!isRecord(config)) return;
     const tools = config['tools'];

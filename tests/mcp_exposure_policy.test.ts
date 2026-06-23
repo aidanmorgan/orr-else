@@ -311,14 +311,14 @@ describe('validateMcpExposurePolicy — hidden excluded from prompt surface', ()
 
 describe('validateMcpExposurePolicy — RAW_BACKEND_TOOL_LEAKAGE', () => {
   it('reports violation when a raw backend op name appears in requiredTools', () => {
-    // The MCP tool's operations Record maps alias -> backend op name.
+    // The MCP tool's operations array declares the canonical backend op names.
     // The backend op name 'chroma_search' should NOT appear in requiredTools.
     const tool = {
       name: 'my_mcp_tool',
       type: ProjectToolType.MCP,
       server: 'my_server',
       exposureMode: McpExposureMode.DIRECT_ALLOWLIST,
-      operations: { search: 'chroma_search', list: 'chroma_list' },
+      operations: ['chroma_search', 'chroma_list'],
       directTokenBudget: 500,
       backendReadinessRef: 'my_backend',
     };
@@ -353,88 +353,6 @@ describe('validateMcpExposurePolicy — RAW_BACKEND_TOOL_LEAKAGE', () => {
     const catalog = buildCatalog(config);
     const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry);
     expect(violations.filter(v => v.code === 'RAW_BACKEND_TOOL_LEAKAGE')).toHaveLength(0);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 9b. ALIAS_REJECTED: operation alias key in requiredTools
-// ---------------------------------------------------------------------------
-
-describe('validateMcpExposurePolicy — ALIAS_REJECTED', () => {
-  it('reports ALIAS_REJECTED when an operation alias key appears in requiredTools', () => {
-    // operations Record<alias, backendOp>: 'search' is an alias key, 'chroma_search' is the backend op.
-    // Using 'search' (the alias key) in requiredTools is ALIAS_REJECTED.
-    const tool = {
-      name: 'my_mcp_tool',
-      type: ProjectToolType.MCP,
-      server: 'my_server',
-      exposureMode: McpExposureMode.DIRECT_ALLOWLIST,
-      operations: { search: 'chroma_search', list: 'chroma_list' },
-      directTokenBudget: 500,
-      backendReadinessRef: 'my_backend',
-    };
-    (tool as any)['metadataCacheFingerprint'] = computeMcpMetadataFingerprint(tool as any);
-    const states = {
-      Impl: {
-        id: 'Impl', identity: { role: 'impl', expertise: '', constraints: [] },
-        actions: [],
-        transitions: {},
-        requiredTools: [{ name: 'search' }], // operation alias key — NOT a harness tool name
-      },
-    };
-    const config = configWithMcpTools([tool], states);
-    const catalog = buildCatalog(config);
-    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry);
-    const aliasViolations = violations.filter(v => v.code === 'ALIAS_REJECTED');
-    expect(aliasViolations.length).toBeGreaterThan(0);
-    expect(aliasViolations[0].subject).toBe('search');
-    expect(aliasViolations[0].message).toContain('alias');
-  });
-
-  it('does not emit ALIAS_REJECTED for a valid harness tool name', () => {
-    const tool = directAllowlistTool();
-    const states = {
-      Impl: {
-        id: 'Impl', identity: { role: 'impl', expertise: '', constraints: [] },
-        actions: [],
-        transitions: {},
-        requiredTools: ['my_mcp_tool'], // harness tool name — admissible
-      },
-    };
-    const config = configWithMcpTools([tool], states);
-    const catalog = buildCatalog(config);
-    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry);
-    expect(violations.filter(v => v.code === 'ALIAS_REJECTED')).toHaveLength(0);
-  });
-
-  it('ALIAS_REJECTED is never normalized: the alias does not become an accepted call', () => {
-    // This is the "never normalized" guarantee: we confirm the violation is emitted
-    // and no code path swallows or reorders it into a non-violation.
-    const tool = {
-      name: 'mcp_search',
-      type: ProjectToolType.MCP,
-      server: 'my_server',
-      exposureMode: McpExposureMode.DIRECT_ALLOWLIST,
-      operations: { query: 'vector_query' },
-      directTokenBudget: 500,
-      backendReadinessRef: 'my_backend',
-    };
-    (tool as any)['metadataCacheFingerprint'] = computeMcpMetadataFingerprint(tool as any);
-    const states = {
-      Impl: {
-        id: 'Impl', identity: { role: 'impl', expertise: '', constraints: [] },
-        actions: [],
-        transitions: {},
-        requiredTools: ['query'], // alias key, not harness tool name
-      },
-    };
-    const config = configWithMcpTools([tool], states);
-    const catalog = buildCatalog(config);
-    const violations = validateMcpExposurePolicy(catalog, config, fakeSchemaRegistry);
-    // ALIAS_REJECTED must appear — the alias was not silently accepted
-    expect(violations.filter(v => v.code === 'ALIAS_REJECTED').length).toBeGreaterThan(0);
-    // RAW_BACKEND_TOOL_LEAKAGE must NOT appear for 'query' (it's an alias, not a backend op)
-    expect(violations.filter(v => v.code === 'RAW_BACKEND_TOOL_LEAKAGE' && v.subject === 'query')).toHaveLength(0);
   });
 });
 

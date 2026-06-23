@@ -1713,31 +1713,28 @@ process.exit(sawOther ? 0 : 1);
           type: ProjectToolType.MCP,
           description: 'Query reference documentation.',
           server: 'fixture-vector-server',
-          operations: {
-            query: 'fixture_query_documents',
-            get: 'fixture_get_documents'
-          },
+          operations: ['fixture_query_documents', 'fixture_get_documents'],
           argumentAllowlist: {
-            query: ['collection_name', 'query_texts'],
-            get: ['collection_name', 'ids']
+            fixture_query_documents: ['collection_name', 'query_texts'],
+            fixture_get_documents: ['collection_name', 'ids']
           },
           argumentDefaults: {
-            query: { collection_name: 'reference_docs' }
+            fixture_query_documents: { collection_name: 'reference_docs' }
           },
           pathArguments: {
-            query: { path: { root: CwdMode.WORKTREE } }
+            fixture_query_documents: { path: { root: CwdMode.WORKTREE } }
           },
           usageNotes: ['Returned ids are vector-store document ids, not filesystem paths.']
         }
       ]
     } as any);
 
-    expect(description).toContain('query -> fixture_query_documents');
-    expect(description).toContain('get -> fixture_get_documents');
-    expect(description).toContain('query(collection_name, query_texts)');
-    expect(description).toContain('get(collection_name, ids)');
-    expect(description).toContain('query defaults {"collection_name":"reference_docs"}');
-    expect(description).toContain('query(path)');
+    expect(description).toContain('fixture_query_documents');
+    expect(description).toContain('fixture_get_documents');
+    expect(description).toContain('fixture_query_documents(collection_name, query_texts)');
+    expect(description).toContain('fixture_get_documents(collection_name, ids)');
+    expect(description).toContain('fixture_query_documents defaults {"collection_name":"reference_docs"}');
+    expect(description).toContain('fixture_query_documents(path)');
     expect(description).toContain('Returned ids are vector-store document ids, not filesystem paths.');
     expect(description).toContain('raw-output file references (stdoutFile/stderrFile), treat them as archive guidance');
     expect(description).toContain('first decide from compactSummary, structuredResult, and toolCalls');
@@ -1751,16 +1748,16 @@ process.exit(sawOther ? 0 : 1);
       name: 'fixture_mcp_tool',
       type: ProjectToolType.MCP,
       server: 'fixture_mcp_tool',
-      operations: { structure: 'get_structure' },
+      operations: ['get_structure'],
       pathArguments: {
-        structure: {
+        get_structure: {
           path: {
             root: CwdMode.WORKTREE,
             virtualRoots: ['/workspace/worktrees/{{beadId}}', '/workspace']
           }
         }
       }
-    }, 'structure', 'get_structure', {
+    }, 'get_structure', 'get_structure', {
       path: '/workspace/worktrees/bd-1/packages/example',
       depth: 2
     }, {
@@ -1784,10 +1781,7 @@ process.exit(sawOther ? 0 : 1);
       name: 'fixture_diagnostic_tool',
       type: ProjectToolType.MCP,
       server: 'fixture-diagnostic-server',
-      operations: {
-        diagnostics: 'diagnostics',
-        hover: 'hover'
-      },
+      operations: ['diagnostics', 'hover'],
       argumentAllowlist: {
         diagnostics: ['filePath', 'showLineNumbers', 'contextLines'],
         hover: ['filePath', 'line', 'column']
@@ -1841,16 +1835,16 @@ process.exit(sawOther ? 0 : 1);
       name: 'framework_structure_tool',
       type: ProjectToolType.MCP,
       server: 'fixture_mcp_tool',
-      operations: { context: 'get_file_context' },
+      operations: ['get_file_context'],
       pathArguments: {
-        context: {
+        get_file_context: {
           path: {
             rootKind: 'framework',
             virtualRoots: ['/workspace/framework']
           }
         }
       }
-    }, 'context', 'get_file_context', {
+    }, 'get_file_context', 'get_file_context', {
       path: '/workspace/framework/tests/teammates.test.ts'
     }, {
       projectRoot: tempRoot,

@@ -11,7 +11,6 @@
  *   DIRECT_SURFACE_OVER_BUDGET   — direct_allowlist: estimated per-op prompt token surface > directTokenBudget.
  *   MISSING_BACKEND_READINESS_POLICY — direct/denylist exposure MUST reference a resolvable backend entry.
  *   RAW_BACKEND_TOOL_LEAKAGE     — raw backend op name in state/action requiredTools.
- *   ALIAS_REJECTED               — fuzzy/alias op in requiredTools (rejection guidance only; never normalized).
  *   PROXY_LIMITS_MISSING         — proxy mode MUST declare explicit result+token limits.
  *   FIRST_RUN_CACHE_MISS         — direct_allowlist missing metadataCacheFingerprint (first-run).
  *   STALE_METADATA               — direct_allowlist metadataCacheFingerprint diverges from recomputed value.
@@ -25,11 +24,9 @@
  *
  * NO ALIAS REWRITING
  * ------------------
- * Fuzzy/alias matches are rejection guidance ONLY. ALIAS_REJECTED is emitted as
- * a violation; aliases are NEVER silently accepted as valid calls. There is no code
- * path that rewrites an alias into a successful harness tool invocation.
- * RAW_BACKEND_TOOL_LEAKAGE and ALIAS_REJECTED are strictly rejection codes.
+ * RAW_BACKEND_TOOL_LEAKAGE is a strict rejection code.
  * Callers must use the harness tool name (not the raw backend op name).
+ * Object alias-table operations are rejected at config admission (pi-experiment-ixtf).
  */
 
 import { createHash } from 'node:crypto';
@@ -52,7 +49,6 @@ export type McpExposureViolationCode =
   | 'DIRECT_SURFACE_OVER_BUDGET'
   | 'MISSING_BACKEND_READINESS_POLICY'
   | 'RAW_BACKEND_TOOL_LEAKAGE'
-  | 'ALIAS_REJECTED'
   | 'PROXY_LIMITS_MISSING'
   | 'FIRST_RUN_CACHE_MISS'
   | 'STALE_METADATA';
@@ -91,11 +87,7 @@ export function computeMcpMetadataFingerprint(config: ProjectMcpToolConfig): str
   const server = config.server ?? '';
   const operationKeys: string[] = [];
   if (config.operations) {
-    if (Array.isArray(config.operations)) {
-      operationKeys.push(...config.operations);
-    } else {
-      operationKeys.push(...Object.keys(config.operations));
-    }
+    operationKeys.push(...config.operations);
   }
   operationKeys.sort();
   const allowlistKeys = Object.keys(config.argumentAllowlist ?? {}).sort();
@@ -153,28 +145,16 @@ export function validateMcpExposurePolicy(
     }
   }
 
-  // Build set of raw backend op names and op alias names from all MCP tools (for leakage detection).
+  // Build set of raw backend op names from all MCP tools (for leakage detection).
   const rawBackendOpNames = new Set<string>();
   const harnessToolNames = new Set<string>();
-  // Alias keys from operations Record<alias, backendOp> — must not appear in requiredTools.
-  const harnessOpAliasNames = new Set<string>();
 
   for (const tool of config.tools ?? []) {
     if (tool.type !== ProjectToolType.MCP) continue;
     const mcpTool = tool as ProjectMcpToolConfig;
     harnessToolNames.add(mcpTool.name);
     if (mcpTool.operations) {
-      if (Array.isArray(mcpTool.operations)) {
-        for (const op of mcpTool.operations) rawBackendOpNames.add(op);
-      } else {
-        // operations is Record<string, string> — keys are harness op aliases, values are backend op names
-        for (const [aliasKey, backendOp] of Object.entries(mcpTool.operations)) {
-          rawBackendOpNames.add(backendOp);
-          // Alias keys (operation-level names) are NOT valid harness tool names.
-          // Using them in requiredTools is ALIAS_REJECTED (rejection guidance only).
-          harnessOpAliasNames.add(aliasKey);
-        }
-      }
+      for (const op of mcpTool.operations) rawBackendOpNames.add(op);
     }
   }
 
@@ -203,7 +183,7 @@ export function validateMcpExposurePolicy(
     if (mode === McpExposureMode.DIRECT_ALLOWLIST) {
       // Rule (b): MUST declare a non-empty operations allowlist
       const ops = mcpConfig.operations;
-      const hasOps = ops && (Array.isArray(ops) ? ops.length > 0 : Object.keys(ops).length > 0);
+      const hasOps = ops && ops.length > 0;
       if (!hasOps) {
         violations.push({
           code: 'UNBOUNDED_DIRECT_EXPOSURE',
@@ -218,9 +198,7 @@ export function validateMcpExposurePolicy(
       // Rule (c): per-op token estimate <= directTokenBudget
       if (mcpConfig.directTokenBudget !== undefined) {
         // Estimate: sum of operation name lengths as a proxy for prompt surface bytes
-        const opKeys: string[] = ops
-          ? (Array.isArray(ops) ? ops : Object.keys(ops))
-          : [];
+        const opKeys: string[] = ops ?? [];
         const opCount = Math.max(opKeys.length, 1);
         const totalSurfaceBytes = opKeys.reduce((sum, k) => sum + k.length, 0);
         const perOpTokenEstimate = Math.ceil(totalSurfaceBytes / opCount / TOKEN_ESTIMATE_DIVISOR);
@@ -359,8 +337,7 @@ export function validateMcpExposurePolicy(
   }
 
   // Rule (e): no raw backend op name or harness alias op name may appear in requiredTools.
-  // RAW_BACKEND_TOOL_LEAKAGE and ALIAS_REJECTED are rejection guidance only — aliases are
-  // NEVER silently normalized into accepted harness tool calls.
+  // RAW_BACKEND_TOOL_LEAKAGE: raw backend op names must not appear in requiredTools.
   for (const rtName of requiredToolNames) {
     // If the name is a known harness tool name, it is admissible — skip.
     if (harnessToolNames.has(rtName)) continue;
@@ -374,20 +351,6 @@ export function validateMcpExposurePolicy(
           `is not a harness tool name. Only harness tool names (the MCP tool's "name" field) ` +
           `may appear in requiredTools — raw backend op names must not leak. ` +
           `Replace "${rtName}" with the corresponding harness tool name.`,
-      });
-    // If the name is a harness operation alias key — reject with ALIAS_REJECTED.
-    // Operation alias keys (from operations Record<alias, backendOp>) are per-operation
-    // identifiers, not harness tool names. They must never appear in requiredTools.
-    } else if (harnessOpAliasNames.has(rtName)) {
-      violations.push({
-        code: 'ALIAS_REJECTED',
-        subject: rtName,
-        message:
-          `[zog2.14] requiredTools references operation alias name "${rtName}" which ` +
-          `is a per-operation alias key, not a harness tool name. ` +
-          `Only the harness tool's "name" field may appear in requiredTools — ` +
-          `operation alias keys are rejection guidance only and are never normalized into ` +
-          `accepted harness tool calls.`,
       });
     }
   }

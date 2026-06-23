@@ -289,7 +289,7 @@ describe('amq0.16 fake-port unit tests: ProjectToolRunner execution paths', () =
       name: 'mcp_unavailable_tool',
       type: ProjectToolType.MCP,
       server: 'nonexistent-server',
-      operations: { query: 'query' }
+      operations: ['query']
     };
 
     const result = await executeConfiguredProjectTool(
