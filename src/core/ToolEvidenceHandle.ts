@@ -20,7 +20,6 @@
  *   - TypeScript interfaces  (ToolEvidenceHandle + sub-types)
  *   - A JSON schema object   (TOOL_EVIDENCE_HANDLE_SCHEMA)
  *   - A structural validator (validateToolEvidenceHandle) — fail-closed
- *   - A migration-debt adapter for ToolResultBase (toolResultBaseToMigrationDebt)
  *
  * It does NOT ship any summarizer framework. Each tool owns its own RTK summary
  * TypeScript implementation; this module defines only the shape those summaries
@@ -46,15 +45,6 @@
  *                     A PASSED tool may still have verdict=FAIL (semantic failure).
  *                     A REJECTED tool has no verifierVerdict (it never ran).
  *
- * TOOLRESULTBASE MIGRATION DEBT (AC5)
- * ------------------------------------
- * toolResultBaseToMigrationDebt() maps a ToolResultBase to a partial,
- * INTENTIONALLY INCOMPLETE handle that is clearly marked _migrationDebt: true.
- * It MUST NOT become a permanent gate path — tools must migrate to emit full
- * ToolEvidenceHandle instances directly. The adapter result deliberately FAILS
- * validateToolEvidenceHandle because it lacks invocationId, schemaVersion,
- * admittedHarnessFingerprint, and admittedExecutionBoundary.
- *
  * See: src/contract.ts (ToolResultBase, VerifyContext, VerifyVerdict)
  *      src/core/RtkContract.ts (RtkContractEntry)
  *      src/core/VerifierGate.ts (runVerifierGate, VerifierGateBlockKind)
@@ -63,7 +53,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { ToolResultBase, ToolRunStatus } from '../contract.js';
+import type { ToolRunStatus } from '../contract.js';
 import {
   ToolEvidenceSummaryMode as ToolEvidenceSummaryModeVocab,
   parseToolEvidenceSummaryMode
@@ -863,82 +853,6 @@ function validateRtkSummary(rtkSummary: unknown, errors: string[], expectedToolN
   if (typeof s['summary'] !== 'object' || s['summary'] === null || Array.isArray(s['summary'])) {
     errors.push('rtkSummary.summary: must be a non-null object');
   }
-}
-
-// ---------------------------------------------------------------------------
-// ToolResultBase migration-debt adapter (AC5)
-// ---------------------------------------------------------------------------
-
-/**
- * MIGRATION DEBT ADAPTER — TEMPORARY, do not use as a permanent gate path.
- *
- * Maps a ToolResultBase (the old thin "did it run" shape from src/contract.ts)
- * to a partial handle that carries the fields ToolResultBase knows about.
- *
- * WHY THIS EXISTS
- * ---------------
- * During migration (zog2.2+), individual tools will be updated to emit full
- * ToolEvidenceHandle instances. Until a tool is migrated, the coordinator may
- * encounter ToolResultBase instances from the EventStore. This adapter bridges
- * that gap by producing a partial handle that:
- *   - maps tool → toolName, status → runStatus, failureCategory → failureCategory
- *   - uses outputFile as a CANDIDATE semanticArtifactPath (REJECTED tools: absent)
- *   - uses outputFileBytes as semanticArtifactBytes (PASSED only)
- *   - sets _migrationDebt: true so callers can detect and reject it as non-authoritative
- *
- * WHAT IT CANNOT DO
- * -----------------
- *   - It does NOT know invocationId, schemaVersion, admittedHarnessFingerprint,
- *     admittedExecutionBoundary, summaryMode, rtkSummary, or verifierVerdict.
- *   - The returned value FAILS validateToolEvidenceHandle intentionally.
- *   - It MUST NOT be used as the gate's definitive semanticArtifactPath resolver.
- *
- * @param base         — the ToolResultBase from EventStore or a tool result.
- * @param toolOutputRoot — absolute path to PI_TOOL_OUTPUT_DIR for this project.
- */
-export function toolResultBaseToMigrationDebt(
-  base: ToolResultBase,
-  toolOutputRoot: string
-): MigrationDebtHandle {
-  const isPassed = base.status === 'PASSED';
-  return {
-    _migrationDebt: true as const,
-    toolName: base.tool,
-    runStatus: base.status as ToolEvidenceRunStatus,
-    ...(base.failureCategory ? { failureCategory: base.failureCategory as ToolEvidenceFailureCategory } : {}),
-    // REJECTED tools never completed — their outputFile is not a reliable semantic artifact.
-    ...(isPassed && base.outputFile
-      ? {
-        semanticArtifactPath: base.outputFile,
-        semanticArtifactBytes: base.outputFileBytes
-      }
-      : {}),
-    toolOutputRoot,
-    // These fields are unknown from ToolResultBase — they must be filled by the migrating tool.
-    // Deliberately absent so validateToolEvidenceHandle fails on the debt handle.
-  };
-}
-
-/**
- * The partial, INTENTIONALLY INCOMPLETE handle produced by the migration-debt
- * adapter. It FAILS validateToolEvidenceHandle by design.
- *
- * @see toolResultBaseToMigrationDebt
- */
-export interface MigrationDebtHandle {
-  /** Always true — signals this is a migration-debt handle, not a full handle. */
-  readonly _migrationDebt: true;
-  readonly toolName: string;
-  readonly runStatus: ToolEvidenceRunStatus;
-  readonly failureCategory?: ToolEvidenceFailureCategory;
-  /**
-   * CANDIDATE semanticArtifactPath from ToolResultBase.outputFile.
-   * Present ONLY for PASSED runs. NOT authoritative — the real path may differ
-   * once the tool is migrated to emit a full ToolEvidenceHandle.
-   */
-  readonly semanticArtifactPath?: string;
-  readonly semanticArtifactBytes?: number;
-  readonly toolOutputRoot: string;
 }
 
 // ---------------------------------------------------------------------------
