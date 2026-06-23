@@ -651,8 +651,6 @@ const requiredToolReuseSchema: SchemaRegistryEntry = {
       sourceActionId:   { type: 'string', minLength: 1 },
       targetActionId:   { type: 'string', minLength: 1 },
       artifactSchemaId: { type: 'string', minLength: 1 },
-      fingerprintPolicy: { type: 'string', enum: ['strict', 'any'] },
-      handleReusePolicy: { type: 'string', enum: ['sameBead', 'any'] },
     }
   },
   positiveFixtures: [
@@ -667,8 +665,6 @@ const requiredToolReuseSchema: SchemaRegistryEntry = {
         sourceActionId: 'requirements-coding-standards',
         targetActionId: 'analyze-requirements',
         artifactSchemaId: 'cerdiwen.artifact.codingStandards',
-        fingerprintPolicy: 'strict',
-        handleReusePolicy: 'sameBead',
       }
     }
   ],
@@ -686,8 +682,8 @@ const requiredToolReuseSchema: SchemaRegistryEntry = {
       value: { tool: 'coding_standards', sourceActionId: 'prelude' }
     },
     {
-      label: 'unknown fingerprintPolicy value',
-      value: { tool: 'coding_standards', sourceActionId: 'prelude', targetActionId: 'prompt', fingerprintPolicy: 'loose' }
+      label: 'additional properties not allowed (fingerprintPolicy removed)',
+      value: { tool: 'coding_standards', sourceActionId: 'prelude', targetActionId: 'prompt', fingerprintPolicy: 'strict' }
     },
     {
       label: 'additional properties not allowed',

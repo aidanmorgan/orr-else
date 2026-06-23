@@ -138,13 +138,11 @@ function makeReuseRule(opts?: {
   tool?: string;
   sourceActionId?: string;
   targetActionId?: string;
-  fingerprintPolicy?: RequiredToolReuse['fingerprintPolicy'];
 }): RequiredToolReuse {
   return {
     tool: opts?.tool ?? TOOL_NAME,
     sourceActionId: opts?.sourceActionId ?? PRELUDE_ACTION_ID,
     targetActionId: opts?.targetActionId ?? PROMPT_ACTION_ID,
-    ...(opts?.fingerprintPolicy ? { fingerprintPolicy: opts.fingerprintPolicy } : {}),
   };
 }
 
@@ -293,17 +291,21 @@ describe('prelude reuse: negatives', () => {
     expect(reason).toContain('admittedHarnessFingerprint');
   });
 
-  it('fingerprintPolicy: any — skips fingerprint check, stale fingerprint still passes', async () => {
+  it('stale fingerprint always fails even with reuseRule (no escape hatch)', async () => {
+    // fingerprintPolicy:'any' was removed (yp1w adversarial review finding 4).
+    // Fingerprint enforcement is always strict for reuse rules.
     const artifactPath = writeTempArtifact(tmpDir);
     const handle = makeHandle({ toolOutputRoot: tmpDir, artifactPath, fingerprint: 'sha256:stale-fingerprint' });
     const store = new FakeToolResultStore();
     store.set(BEAD_ID, STATE_ID, PRELUDE_ACTION_ID, TOOL_NAME, handle);
 
-    const reuseRules = [makeReuseRule({ fingerprintPolicy: 'any' })];
+    const reuseRules = [makeReuseRule()];
     const ctx = baseCtx(PROMPT_ACTION_ID, reuseRules);
     const result = await runVerifierGate(ctx, [TOOL_NAME], store);
 
-    expect(result.pass, `gate should pass with fingerprintPolicy:any; failures: ${JSON.stringify(result.failures)}`).toBe(true);
+    // Stale fingerprint must always fail — no bypass mode.
+    expect(result.pass).toBe(false);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_EVIDENCE_INVALID);
   });
 
   it('wrong verdict: source handle has REJECTED status → TOOL_REJECTED', async () => {

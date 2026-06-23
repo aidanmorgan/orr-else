@@ -2754,6 +2754,7 @@ async function flowStatusDetails(services: RuntimeServices, session: ExtensionSe
           }
         );
         if (requiredToolResolution.toolNames.length > 0) {
+          const stateReuseRules = activeRun.state.requiredToolReuse;
           const gateCtx: VerifierGateContext = {
             beadId: asBeadId(activeRun.beadId),
             stateId: asStateId(activeRun.stateId),
@@ -2762,6 +2763,9 @@ async function flowStatusDetails(services: RuntimeServices, session: ExtensionSe
             artifacts: {},
             projectRoot: services.projectRoot,
             enforceExecutionBoundary: true,
+            ...(stateReuseRules !== undefined && stateReuseRules.length > 0
+              ? { reuseRules: stateReuseRules }
+              : {}),
           };
           const gate = await runVerifierGate(gateCtx, requiredToolResolution.toolNames, services.eventStore);
           requiredToolEvidence = gate.perTool.map(pt => ({

@@ -569,18 +569,6 @@ export interface RequiredToolReuse {
   targetActionId: string;
   /** Optional artifact schema id for the reused evidence. */
   artifactSchemaId?: string;
-  /**
-   * Fingerprint policy for the reused handle.
-   * 'strict' (default) — admittedHarnessFingerprint must match current fingerprint.
-   * 'any'              — skip fingerprint check for this reuse.
-   */
-  fingerprintPolicy?: 'strict' | 'any';
-  /**
-   * Bead-scope policy for the reused handle.
-   * 'sameBead' (default) — source handle must be from the same beadId.
-   * 'any'                — allow cross-bead reuse (reserved; not implemented).
-   */
-  handleReusePolicy?: 'sameBead' | 'any';
 }
 
 

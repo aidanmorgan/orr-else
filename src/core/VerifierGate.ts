@@ -910,18 +910,14 @@ export async function runVerifierGate(
       effectiveActionId = asActionId(reuseRule.sourceActionId);
       suppliedByActionId = reuseRule.sourceActionId;
 
-      // Apply fingerprint policy from the reuse rule.
-      const fingerprintPolicy = reuseRule.fingerprintPolicy ?? 'strict';
-      const fingerprintForReuse = fingerprintPolicy === 'any' ? undefined : ctx.currentHarnessFingerprint;
-
-      // Validate against source action boundary.
+      // Validate against source action boundary (always strict fingerprint enforcement).
       const reuseIntegrityCheck = validateHandleIntegrity(
         handle,
         tool,
         ctx.beadId,
         ctx.stateId,
         effectiveActionId,
-        fingerprintForReuse,
+        ctx.currentHarnessFingerprint,
         ctx.enforceExecutionBoundary ?? false
       );
       if (!reuseIntegrityCheck.valid) {

@@ -2125,16 +2125,6 @@
                   "type": "string",
                   "minLength": 1,
                   "description": "Optional artifact content schema id that the reused evidence must satisfy."
-                },
-                "fingerprintPolicy": {
-                  "type": "string",
-                  "enum": ["strict", "any"],
-                  "description": "Fingerprint policy for the reused handle. 'strict' (default): admittedHarnessFingerprint must match current. 'any': skip fingerprint check."
-                },
-                "handleReusePolicy": {
-                  "type": "string",
-                  "enum": ["sameBead", "any"],
-                  "description": "Bead-scope policy. 'sameBead' (default): source handle must be from the same beadId. 'any': reserved for cross-bead reuse."
                 }
               }
             }

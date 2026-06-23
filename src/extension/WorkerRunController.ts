@@ -354,7 +354,7 @@ interface RequiredToolAdvisoryAudit {
  * coordinator), degrading to empty on any failure; the load-bearing inputs are
  * the tool-result events + verify() callbacks, never the write-set.
  */
-async function auditRequiredToolsArtifactPresence(
+export async function auditRequiredToolsArtifactPresence(
   activeRun: ActiveRun,
   toolNames: string[],
   services: RuntimeServices,
@@ -398,6 +398,7 @@ async function auditRequiredToolsArtifactPresence(
     writeSet = [];
   }
 
+  const reuseRules = activeRun.state.requiredToolReuse;
   const ctx: VerifierGateContext = {
     beadId: activeRun.beadId,
     stateId: asStateId(activeRun.stateId),
@@ -407,6 +408,7 @@ async function auditRequiredToolsArtifactPresence(
     projectRoot: services.projectRoot,
     ...(currentHarnessFingerprint !== undefined ? { currentHarnessFingerprint } : {}),
     enforceExecutionBoundary: true,
+    ...(reuseRules !== undefined && reuseRules.length > 0 ? { reuseRules } : {}),
   };
 
   const gate = await runVerifierGate(ctx, toolNames, services.eventStore);
@@ -611,17 +613,33 @@ export async function evaluateGateReadiness(
     // toolEvidenceEvents to ProgressProjection. This ensures ProgressProjection sees
     // exactly the same evidence the coordinator would see, regardless of whether
     // eventsForBead returns all event types.
+    //
+    // yp1w: Also fetch events for requiredToolReuse source actions, so that
+    // InMemoryVerifierGateStore can look them up by their real actionId.
+    const stateReuseRules = activeRun.state.requiredToolReuse ?? [];
     const toolEvidenceEvents: import('../core/EventStoreTypes.js').DomainEvent[] = (
-      await Promise.all(
-        requiredToolResolution.toolNames.map(tool =>
+      await Promise.all([
+        // Current-action events (normal path).
+        ...requiredToolResolution.toolNames.map(tool =>
           services.eventStore.latestToolResultEvent(
             asBeadId(activeRun.beadId),
             asStateId(activeRun.stateId),
             asActionId(activeRun.action.id),
             asToolName(tool)
           )
-        )
-      )
+        ),
+        // Source-action events for reuse rules (so InMemoryVerifierGateStore can resolve them).
+        ...stateReuseRules
+          .filter(rule => rule.targetActionId === activeRun.action.id)
+          .map(rule =>
+            services.eventStore.latestToolResultEvent(
+              asBeadId(activeRun.beadId),
+              asStateId(activeRun.stateId),
+              asActionId(rule.sourceActionId),
+              asToolName(rule.tool)
+            )
+          ),
+      ])
     ).filter((e): e is import('../core/EventStoreTypes.js').DomainEvent => e !== undefined);
 
     const projEvidenceCtx: ProgressEvidenceContext = {
@@ -632,6 +650,7 @@ export async function evaluateGateReadiness(
       toolEvidenceEvents,
       currentHarnessFingerprint: session.admittedHarnessFingerprint,
       enforceExecutionBoundary: true,
+      ...(stateReuseRules.length > 0 ? { reuseRules: stateReuseRules } : {}),
       // Checkpoint/checklist/handoff are checked separately below; set true here
       // so ProgressProjection focuses on the tool-evidence dimension only.
       checkpointAccepted: true,
