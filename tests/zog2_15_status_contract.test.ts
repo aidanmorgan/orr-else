@@ -13,7 +13,7 @@
  *        missing, and malformed status — with structured diagnostics.
  *   AC5: Tests cover PASSED, REJECTED, UNAVAILABLE, unknown status, missing
  *        status, MCP unavailable, command ENOENT, native Pi observer unavailable,
- *        and Cerdiwen legacy ToolResultBase migration.
+ *        and Cerdiwen legacy ToolResultBase handling.
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
@@ -40,12 +40,10 @@ import {
   TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
   type ToolEvidenceHandle,
   type ToolEvidenceRunStatus,
-  toolResultBaseToMigrationDebt,
 } from '../src/core/ToolEvidenceHandle.js';
 
 import { DomainEventName, ToolResultStatus } from '../src/constants/domain.js';
 import type { DomainEvent } from '../src/core/EventStoreTypes.js';
-import type { ToolResultBase } from '../src/contract.js';
 
 // ── Fake store for gate tests (pi-experiment-yhec: includes canonical handles) ─
 
@@ -370,35 +368,6 @@ describe('zog2.15 AC2: single-source status union — contract.ts is the authori
     expect(status).toBe('UNAVAILABLE');
   });
 
-  it('ToolEvidenceHandle migration adapter maps PASSED ToolResultBase correctly', () => {
-    const base: ToolResultBase = {
-      tool: 'my_tool',
-      status: 'PASSED',
-      outputFile: '/proj/.pi/tool-output/my_tool/inv/output/result.json',
-      outputFileBytes: 42
-    };
-    const debt = toolResultBaseToMigrationDebt(base, '/proj/.pi/tool-output');
-    expect(debt._migrationDebt).toBe(true);
-    expect(debt.runStatus).toBe('PASSED');
-    expect(debt.semanticArtifactPath).toBe(base.outputFile);
-  });
-
-  it('ToolEvidenceHandle migration adapter maps REJECTED ToolResultBase correctly (Cerdiwen legacy path)', () => {
-    // Cerdiwen's ToolResultBase uses REJECTED — the adapter must preserve this.
-    const base: ToolResultBase = {
-      tool: 'cerdiwen_tool',
-      status: 'REJECTED',
-      failureCategory: 'TRANSPORT',
-      outputFile: '',
-      outputFileBytes: 0
-    };
-    const debt = toolResultBaseToMigrationDebt(base, '/proj/.pi/tool-output');
-    expect(debt._migrationDebt).toBe(true);
-    expect(debt.runStatus).toBe('REJECTED');
-    expect(debt.failureCategory).toBe('TRANSPORT');
-    // REJECTED tools must NOT expose semanticArtifactPath (it wasn't produced).
-    expect(debt.semanticArtifactPath).toBeUndefined();
-  });
 });
 
 // ── AC4: perTool diagnostics include block kind info for all non-PASSED paths ──

@@ -14,7 +14,7 @@
  * ----------------------------
  *   - Does NOT re-implement the verifier gate's fail-closed logic (that lives in
  *     VerifierGate.ts and is already proven by zog2.4/yhec/zog2.8 tests).
- *   - Does NOT delete toolResultBaseToMigrationDebt (that is w8rz's scope).
+ *   - The migration-debt adapter (deleted by w8rz) no longer exists.
  *   - Does NOT change EventLogCompactor outputFile protection (zog2.21 scope).
  *   - Does NOT change pre_signal_audit / harness_status (zog2.20 scope).
  *   - Does NOT convert any old shape into a gate PASS.

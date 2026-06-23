@@ -10,9 +10,6 @@
  *        (has noSummaryReason). No LLM-generated summaries.
  *   AC4: invalid handles FAIL CLOSED — the validator rejects every
  *        known invalid shape.
- *   AC5: ToolResultBase is mapped as MIGRATION DEBT — the adapter exists,
- *        is clearly marked temporary, and does not replace a tool's own
- *        semantic path resolution.
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
@@ -23,14 +20,11 @@ import {
   TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION,
   validateToolEvidenceHandle,
   validateToolEvidenceArtifact,
-  toolResultBaseToMigrationDebt,
   type ToolEvidenceHandle,
   type ToolEvidenceRunStatus,
   type ToolEvidenceSummaryMode,
   type ToolEvidenceVerifierVerdict,
 } from '../src/core/ToolEvidenceHandle.js';
-import type { ToolResultBase } from '../src/contract.js';
-
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -614,59 +608,3 @@ describe('validateToolEvidenceHandle — path traversal containment (AC4)', () =
   });
 });
 
-// ---------------------------------------------------------------------------
-// AC5: ToolResultBase migration debt adapter
-// ---------------------------------------------------------------------------
-
-describe('toolResultBaseToMigrationDebt — ToolResultBase adapter (AC5)', () => {
-  it('maps a PASSED ToolResultBase to a migration-debt partial handle', () => {
-    const base: ToolResultBase = {
-      tool: 'run_quality_checks',
-      status: 'PASSED',
-      outputFile: `${TOOL_OUTPUT_ROOT}/bead1/state1/action1/run_quality_checks/inv-001/output/result.json`,
-      outputFileBytes: 2048
-    };
-    const debt = toolResultBaseToMigrationDebt(base, TOOL_OUTPUT_ROOT);
-    expect(debt.toolName).toBe('run_quality_checks');
-    expect(debt.runStatus).toBe('PASSED');
-    // The adapter gives the outputFile as a candidate semanticArtifactPath — it is
-    // NOT authoritative but it is the only path available from ToolResultBase.
-    expect(debt.semanticArtifactPath).toBe(base.outputFile);
-    expect(debt.semanticArtifactBytes).toBe(2048);
-    // Migration debt is clearly marked
-    expect(debt._migrationDebt).toBe(true);
-  });
-
-  it('maps a REJECTED ToolResultBase (no semanticArtifactPath)', () => {
-    const base: ToolResultBase = {
-      tool: 'run_quality_checks',
-      status: 'REJECTED',
-      failureCategory: 'TIMEOUT',
-      outputFile: `${TOOL_OUTPUT_ROOT}/bead1/state1/action1/run_quality_checks/inv-002/output/result.json`,
-      outputFileBytes: 0
-    };
-    const debt = toolResultBaseToMigrationDebt(base, TOOL_OUTPUT_ROOT);
-    expect(debt.runStatus).toBe('REJECTED');
-    expect(debt.failureCategory).toBe('TIMEOUT');
-    // REJECTED means the tool didn't complete — semanticArtifactPath should be undefined
-    expect(debt.semanticArtifactPath).toBeUndefined();
-    expect(debt._migrationDebt).toBe(true);
-  });
-
-  it('migration debt result is NOT a valid ToolEvidenceHandle (missing required fields)', () => {
-    const base: ToolResultBase = {
-      tool: 'run_quality_checks',
-      status: 'PASSED',
-      outputFile: `${TOOL_OUTPUT_ROOT}/bead1/state1/action1/run_quality_checks/inv-003/output/result.json`,
-      outputFileBytes: 100
-    };
-    const debt = toolResultBaseToMigrationDebt(base, TOOL_OUTPUT_ROOT);
-    // The adapter result intentionally lacks invocationId, schemaVersion, admittedHarnessFingerprint, etc.
-    const result = validateToolEvidenceHandle(debt);
-    expect(result.valid).toBe(false);
-    // It should fail on missing required fields (schema version, invocationId, etc.)
-    if (!result.valid) {
-      expect(result.errors.length).toBeGreaterThan(0);
-    }
-  });
-});

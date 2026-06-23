@@ -39,7 +39,6 @@ import * as path from 'node:path';
 import {
   validateToolEvidenceHandle,
   FORBIDDEN_GENERIC_SUMMARY_OWNER_FILES,
-  toolResultBaseToMigrationDebt,
   type ToolEvidenceHandle,
 } from '../src/core/ToolEvidenceHandle.js';
 
@@ -620,27 +619,6 @@ describe('C: NEGATIVE FIXTURES — each must yield valid:false from real validat
         e.includes('semanticArtifactPath') && e.includes('toolOutputRoot')
       )).toBe(true);
     }
-  });
-
-  // ── C3: ToolResultBase migration debt handle fails validation ─────────────
-
-  it('C3: toolResultBaseToMigrationDebt() handle is intentionally INVALID (debt adapter rejection)', () => {
-    const base = {
-      tool: 'some_migrating_tool',
-      status: 'PASSED' as const,
-      outputFile: path.join(tempDir, 'output.json'),
-      outputFileBytes: 42,
-    };
-
-    const debtHandle = toolResultBaseToMigrationDebt(base, tempDir);
-    // Intentionally incomplete — missing schemaVersion, invocationId, etc.
-    // _migrationDebt:true signals this is NOT a full handle.
-    expect((debtHandle as Record<string, unknown>)['_migrationDebt']).toBe(true);
-
-    const result = validateToolEvidenceHandle(debtHandle);
-    // LOAD-BEARING: the adapter is DESIGNED to fail validateToolEvidenceHandle.
-    // If the validator were weakened, this test would flip to valid:true.
-    expect(result.valid).toBe(false);
   });
 
   // ── C4: Generic/framework summary owningFile (FORBIDDEN_GENERIC_SUMMARY_OWNER_FILES) ──
