@@ -56,7 +56,7 @@ import {
 import { DomainEventName, ToolResultStatus } from '../constants/domain.js';
 import { isRecord } from './RecordUtils.js';
 import type { DomainEvent } from './EventStoreTypes.js';
-import { asToolName, type BeadId, type StateId, type ActionId, type ToolName } from '../types/ids.js';
+import { asToolName, asActionId, type BeadId, type StateId, type ActionId, type ToolName } from '../types/ids.js';
 import {
   validateToolEvidenceHandle,
   validateToolEvidenceArtifact,
@@ -67,6 +67,7 @@ import {
   classifyLegacyToolEvidence,
   type LegacyEvidenceQuarantineDiagnostic,
 } from './LegacyToolEvidenceQuarantine.js';
+import type { RequiredToolReuse } from './domain/StateModels.js';
 
 /**
  * The narrow EventStore surface the gate reads. Declaring it structurally
@@ -183,6 +184,14 @@ export interface CanonicalToolEvidence {
    * Absent when a valid handle was read.
    */
   diagnostic?: string;
+  /**
+   * pi-experiment-yp1w: Present when this tool's evidence was satisfied via a
+   * requiredToolReuse rule — the handle was produced in a different action than
+   * the currently executing one. Contains the sourceActionId from the reuse rule.
+   * Absent when the handle's admittedExecutionBoundary matches the current gate
+   * context (normal same-action satisfaction).
+   */
+  suppliedByActionId?: string;
 }
 
 /**
@@ -261,6 +270,19 @@ export interface VerifierGateContext {
    * automatically implied (both checks come together).
    */
   enforceExecutionBoundary?: boolean;
+  /**
+   * pi-experiment-yp1w: Optional prelude-tool reuse rules for this state.
+   *
+   * When a required tool's handle has a different admittedExecutionBoundary
+   * (a cross-action boundary mismatch), the gate checks this map for a matching
+   * RequiredToolReuse rule. If a matching rule is found (tool + targetActionId
+   * matches the current actionId), the gate re-resolves the event using the
+   * sourceActionId and validates against the source boundary instead of the
+   * current boundary. `suppliedByActionId` is set in the per-tool diagnostic.
+   *
+   * When absent or empty, boundary mismatches always fail TOOL_EVIDENCE_INVALID.
+   */
+  reuseRules?: RequiredToolReuse[];
 }
 
 /** Optional dependency injection for tests. */
@@ -665,8 +687,9 @@ function parseExecutionBoundary(boundary: string): { stateId?: string; actionId?
 /**
  * Build a CanonicalToolEvidence from a validated ToolEvidenceHandle (zog2.20).
  * Never inlines the rtkSummary content, artifact body, sha256, or raw paths.
+ * When suppliedByActionId is provided, it is set on the result (yp1w reuse).
  */
-function buildCanonicalEvidence(handle: ToolEvidenceHandle): CanonicalToolEvidence {
+function buildCanonicalEvidence(handle: ToolEvidenceHandle, suppliedByActionId?: string): CanonicalToolEvidence {
   const boundary = parseExecutionBoundary(handle.admittedExecutionBoundary);
   const summaryPresent = handle.summaryMode === 'summary' && handle.rtkSummary != null;
   const summaryValid = summaryPresent &&
@@ -682,6 +705,7 @@ function buildCanonicalEvidence(handle: ToolEvidenceHandle): CanonicalToolEviden
     ...(boundary.actionId !== undefined ? { sourceActionId: boundary.actionId } : {}),
     summaryPresent,
     summaryValid,
+    ...(suppliedByActionId !== undefined ? { suppliedByActionId } : {}),
   };
 }
 
@@ -712,6 +736,25 @@ function buildMissingEvidence(diagnostic: string): CanonicalToolEvidence {
  * @param store         Coordinator-readable EventStore surface.
  * @param options       Optional registry injection (tests).
  */
+/**
+ * Build a lookup map from (tool, targetActionId) → RequiredToolReuse rule.
+ * Used by runVerifierGate to find the reuse rule for a cross-action boundary mismatch.
+ */
+function buildReuseMap(
+  reuseRules: RequiredToolReuse[] | undefined,
+  currentActionId: string
+): Map<string, RequiredToolReuse> {
+  const map = new Map<string, RequiredToolReuse>();
+  if (!reuseRules || reuseRules.length === 0) return map;
+  for (const rule of reuseRules) {
+    if (rule.targetActionId === currentActionId) {
+      // Key by tool name — only one rule per tool/targetAction combination is expected.
+      map.set(rule.tool, rule);
+    }
+  }
+  return map;
+}
+
 export async function runVerifierGate(
   ctx: VerifierGateContext,
   requiredTools: string[],
@@ -728,11 +771,23 @@ export async function runVerifierGate(
   // De-duplicate tool names while preserving first-seen order.
   const tools = [...new Set(requiredTools.filter(Boolean))];
 
+  // Build reuse rule lookup (yp1w): maps tool name to the matching rule for the current action.
+  const reuseByTool = buildReuseMap(ctx.reuseRules, ctx.actionId);
+
   // Resolve every required tool's latest event up front so the VerifyContext
   // evidenceHandles map exposes ALL validated canonical handles to every callback.
   const latestByTool = new Map<string, DomainEvent | undefined>();
   for (const tool of tools) {
-    latestByTool.set(tool, await store.latestToolResultEvent(ctx.beadId, ctx.stateId, ctx.actionId, asToolName(tool)));
+    // First, try to resolve from the current action. If no event found and there
+    // is a reuse rule for this tool, fall back to the source action's event.
+    let event = await store.latestToolResultEvent(ctx.beadId, ctx.stateId, ctx.actionId, asToolName(tool));
+    if (!event) {
+      const reuseRule = reuseByTool.get(tool);
+      if (reuseRule) {
+        event = await store.latestToolResultEvent(ctx.beadId, ctx.stateId, asActionId(reuseRule.sourceActionId), asToolName(tool));
+      }
+    }
+    latestByTool.set(tool, event);
   }
 
   // Build the validated evidenceHandles map. Only tools with valid canonical
@@ -839,19 +894,57 @@ export async function runVerifierGate(
     // (4) Integrity validation: schema version, execution boundary, harness
     //     fingerprint, artifact hash/bytes, raw-archive substitution.
     //     Fail CLOSED on any integrity violation with TOOL_EVIDENCE_INVALID.
-    const integrityCheck = validateHandleIntegrity(
-      handle,
-      tool,
-      ctx.beadId,
-      ctx.stateId,
-      ctx.actionId,
-      ctx.currentHarnessFingerprint,
-      ctx.enforceExecutionBoundary ?? false
-    );
-    if (!integrityCheck.valid) {
-      failures.push({ tool, kind: VerifierGateBlockKind.TOOL_EVIDENCE_INVALID, reasons: integrityCheck.errors });
-      perTool.push({ tool, reasons: integrityCheck.errors, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle) });
-      continue;
+    //
+    //     yp1w reuse: when boundary enforcement is on and the handle's
+    //     admittedExecutionBoundary references a different actionId than the
+    //     current one, check for a matching requiredToolReuse rule. If found,
+    //     validate against the SOURCE action's boundary instead and set
+    //     suppliedByActionId on the canonical evidence.
+    let effectiveActionId = ctx.actionId;
+    let suppliedByActionId: string | undefined;
+    const reuseRule = reuseByTool.get(tool);
+
+    if (reuseRule) {
+      // A reuse rule is declared for this tool targeting the current action.
+      // The event was resolved from the source action — validate against source boundary.
+      effectiveActionId = asActionId(reuseRule.sourceActionId);
+      suppliedByActionId = reuseRule.sourceActionId;
+
+      // Apply fingerprint policy from the reuse rule.
+      const fingerprintPolicy = reuseRule.fingerprintPolicy ?? 'strict';
+      const fingerprintForReuse = fingerprintPolicy === 'any' ? undefined : ctx.currentHarnessFingerprint;
+
+      // Validate against source action boundary.
+      const reuseIntegrityCheck = validateHandleIntegrity(
+        handle,
+        tool,
+        ctx.beadId,
+        ctx.stateId,
+        effectiveActionId,
+        fingerprintForReuse,
+        ctx.enforceExecutionBoundary ?? false
+      );
+      if (!reuseIntegrityCheck.valid) {
+        failures.push({ tool, kind: VerifierGateBlockKind.TOOL_EVIDENCE_INVALID, reasons: reuseIntegrityCheck.errors });
+        perTool.push({ tool, reasons: reuseIntegrityCheck.errors, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle) });
+        continue;
+      }
+    } else {
+      // No reuse rule — validate against the current action boundary (normal path).
+      const integrityCheck = validateHandleIntegrity(
+        handle,
+        tool,
+        ctx.beadId,
+        ctx.stateId,
+        ctx.actionId,
+        ctx.currentHarnessFingerprint,
+        ctx.enforceExecutionBoundary ?? false
+      );
+      if (!integrityCheck.valid) {
+        failures.push({ tool, kind: VerifierGateBlockKind.TOOL_EVIDENCE_INVALID, reasons: integrityCheck.errors });
+        perTool.push({ tool, reasons: integrityCheck.errors, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle) });
+        continue;
+      }
     }
 
     // Handle passed structural + provenance + integrity validation — record for
@@ -874,7 +967,7 @@ export async function runVerifierGate(
           `The tool must persist a minimal semantic artifact and record its path in the ToolEvidenceHandle.`
         ];
         failures.push({ tool, kind: VerifierGateBlockKind.TOOL_MISSING_ARTIFACT, reasons });
-        perTool.push({ tool, reasons, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle) });
+        perTool.push({ tool, reasons, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle, suppliedByActionId) });
         continue;
       }
       // For presence-only tools: validate the semantic artifact is readable on disk.
@@ -885,15 +978,18 @@ export async function runVerifierGate(
           `Gate fails closed on unreadable artifact paths (pi-experiment-yhec).`
         ];
         failures.push({ tool, kind: VerifierGateBlockKind.TOOL_EVIDENCE_INVALID, reasons });
-        perTool.push({ tool, reasons, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle) });
+        perTool.push({ tool, reasons, durationMs: 0, canonicalEvidence: buildCanonicalEvidence(handle, suppliedByActionId) });
         continue;
       }
       // The tool ran and recorded a readable semantic artifact path — presence satisfied with artifact.
+      const naReason = suppliedByActionId !== undefined
+        ? `no registered verify() callback; semantic artifact present (reused from action "${suppliedByActionId}")`
+        : 'no registered verify() callback; semantic artifact present';
       perTool.push({
         tool, verdict: VerifyVerdict.NOT_APPLICABLE,
-        reasons: ['no registered verify() callback; semantic artifact present'],
+        reasons: [naReason],
         durationMs: 0,
-        canonicalEvidence: buildCanonicalEvidence(handle)
+        canonicalEvidence: buildCanonicalEvidence(handle, suppliedByActionId)
       });
       continue;
     }
@@ -908,7 +1004,7 @@ export async function runVerifierGate(
       durationMs,
       ...(timedOut ? { timedOut: true } : {}),
       ...(threw ? { threw: true } : {}),
-      canonicalEvidence: buildCanonicalEvidence(handle)
+      canonicalEvidence: buildCanonicalEvidence(handle, suppliedByActionId)
     });
     if (result.verdict === VerifyVerdict.FAIL) {
       failures.push({

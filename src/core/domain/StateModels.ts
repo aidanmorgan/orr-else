@@ -538,6 +538,51 @@ export interface ConditionalRequiredTool {
 
 export type RequiredTool = string | ConditionalRequiredTool;
 
+/**
+ * pi-experiment-yp1w: Explicit prelude-tool reuse declaration.
+ *
+ * Authorizes a tool that ran in one action (sourceActionId) to satisfy the
+ * requiredTools gate for a later action (targetActionId) in the same state.
+ *
+ * The gate validates the source event against the source action's execution
+ * boundary (bead:X/state:Y/action:sourceActionId) instead of the current
+ * action's boundary, checks the harness fingerprint, and records
+ * suppliedByActionId in the per-tool diagnostic.
+ *
+ * Fields:
+ *   tool              — The tool name whose evidence is being reused.
+ *   sourceActionId    — The action ID where the tool ran (the prelude action).
+ *   targetActionId    — The action ID that consumes the reused evidence (the prompt action).
+ *   artifactSchemaId  — Optional: the content schema id the artifact must satisfy.
+ *                       When present, the gate records it in the suppliedByActionId audit.
+ *   fingerprintPolicy — 'strict' (default) = source handle fingerprint must match current
+ *                       harness fingerprint; 'any' = skip fingerprint check for this reuse.
+ *   handleReusePolicy — 'sameBead' (default) = source handle must be from the same beadId;
+ *                       'any' = allow cross-bead reuse (future extension, not yet used).
+ */
+export interface RequiredToolReuse {
+  /** The tool name whose evidence is reused from sourceActionId. */
+  tool: string;
+  /** The action ID where the tool originally ran (prelude action). */
+  sourceActionId: string;
+  /** The action ID that requires this tool's result (target prompt/tool action). */
+  targetActionId: string;
+  /** Optional artifact schema id for the reused evidence. */
+  artifactSchemaId?: string;
+  /**
+   * Fingerprint policy for the reused handle.
+   * 'strict' (default) — admittedHarnessFingerprint must match current fingerprint.
+   * 'any'              — skip fingerprint check for this reuse.
+   */
+  fingerprintPolicy?: 'strict' | 'any';
+  /**
+   * Bead-scope policy for the reused handle.
+   * 'sameBead' (default) — source handle must be from the same beadId.
+   * 'any'                — allow cross-bead reuse (reserved; not implemented).
+   */
+  handleReusePolicy?: 'sameBead' | 'any';
+}
+
 
 /**
  * Rich declaration for an artifact type. Lets a project extension declare an
@@ -1104,6 +1149,23 @@ export interface SDLCState {
    *   tool with expectsVerify:true has no registered verify() callback.
    */
   routeEvidence?: Record<string, RequiredTool[]>;
+  /**
+   * pi-experiment-yp1w: Optional per-state prelude-tool reuse declarations.
+   *
+   * Each entry authorizes a tool that ran in a prelude action (sourceActionId)
+   * to satisfy the requiredTools gate for a later action (targetActionId) in
+   * the same state. Without a matching reuse rule, the gate rejects handles
+   * whose admittedExecutionBoundary references a different action than the
+   * currently executing one (TOOL_EVIDENCE_INVALID, boundary mismatch).
+   *
+   * Example (cerdiwen): coding_standards runs as a prelude action in each state
+   * and its result satisfies the requirement for the subsequent prompt action:
+   *   requiredToolReuse:
+   *     - tool: coding_standards
+   *       sourceActionId: requirements-coding-standards
+   *       targetActionId: analyze-requirements
+   */
+  requiredToolReuse?: RequiredToolReuse[];
   /**
    * pi-experiment-6q0y.35: Optional per-state deterministic context compaction summary.
    *
@@ -1880,6 +1942,8 @@ export const NON_COMPRESSIBLE_STATE_FIELDS = new Set<string>([
   'actions',
   // Required tools (artifact gate — route affects workflow)
   'requiredTools',
+  // Required tool reuse declarations (references state-local action IDs)
+  'requiredToolReuse',
   // Identity is structurally required per state
   'identity',
   // Skills (per-state required skill set)
