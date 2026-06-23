@@ -480,7 +480,10 @@ function validateEventHandle(
       return {
         valid: false,
         errors: [
-          `Required tool "${tool}" evidenceHandle failed canonical validation: ` +
+          `Required tool "${tool}" evidenceHandle failed ToolEvidenceHandle validation ` +
+          `(canonical fields required: schemaVersion, toolName, invocationId, runStatus, ` +
+          `semanticArtifactPath, toolOutputRoot, summaryMode, admittedHarnessFingerprint, ` +
+          `admittedExecutionBoundary): ` +
           relevantErrors.join('; ')
         ]
       };
