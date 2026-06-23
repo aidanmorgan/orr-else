@@ -5,10 +5,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { Supervisor } from '../src/core/Supervisor.js';
 import { Logger } from '../src/core/Logger.js';
 import { BeadStatus, DomainEventName, PluginToolName, TeammateEventDecisionAction } from '../src/constants/domain.js';
-import { Defaults, EnvVars, SpanName, TimeMs } from '../src/constants/infra.js';
+import { Defaults, EnvVars, SpanName, TimeMs, ToolDefaults } from '../src/constants/infra.js';
 import type { Clock } from '../src/core/Clock.js';
 import type { DomainEvent } from '../src/core/EventStore.js';
 import type { BeadsPort } from '../src/core/OrchestrationPorts.js';
+import type { ProjectToolBackpressure } from '../src/core/RuntimeServices.js';
 
 const IMMEDIATE_NO_PROGRESS_TIMEOUT_MS = 1;
 const STALE_PROGRESS_AGE_MS = TimeMs.MINUTE;
@@ -2607,6 +2608,200 @@ states:
       eventsForBeadSpy.mockRestore();
       projectBeadSpy.mockRestore();
       eventsForBeadsSpy.mockRestore();
+    }
+  });
+});
+
+// ===========================================================================
+// pi-experiment-dsm2.14: crash/restart self-healing integration tests
+//
+// These tests prove that a crash injected BETWEEN event-write and
+// worktree-remove/bd-update leaves a recoverable state, and that
+// Supervisor.start() correctly invokes the reconciliation sweep and
+// backpressure rebuild.
+// ===========================================================================
+
+describe('Supervisor.start — crash/restart self-healing (dsm2.14)', () => {
+  const RESTART_NOW_MS = Date.parse('2026-01-02T04:00:00.000Z');
+  const BEAD_ID = 'bead-crash-test';
+  const PROJECT_ROOT_CRASH = '/fake/crash-project';
+
+  function domainEventCrash(
+    id: string,
+    type: string,
+    timestampMs: number,
+    data: Record<string, unknown> = {}
+  ): DomainEvent {
+    return {
+      id: id as any,
+      type,
+      timestamp: new Date(timestampMs).toISOString(),
+      sessionId: 'crash-session' as any,
+      data
+    };
+  }
+
+  function makeRestartSupervisor(
+    startupEvents: DomainEvent[],
+    worktreeExistsResult: boolean,
+    projectToolBackpressure?: ProjectToolBackpressure
+  ) {
+    const records: Array<{ event: string; data: any }> = [];
+    const removeWorktree = vi.fn(async () => {});
+    const updateBeadStatus = vi.fn(async () => {});
+    const worktreeExists = vi.fn(() => worktreeExistsResult);
+    const eventStore = {
+      record: vi.fn(async (event: string, data: any) => records.push({ event, data })),
+      readAll: vi.fn(async () => startupEvents),
+      eventsForBeads: vi.fn(async () => new Map()),
+      latestEventsForBeads: vi.fn(async () => new Map()),
+      eventsForBead: vi.fn(async () => []),
+      projectBead: vi.fn(async () => ({})),
+      latestProjectToolFailureLimitEvent: vi.fn(async () => undefined),
+      latestToolResultEvent: vi.fn(async () => undefined),
+      latestEventByType: vi.fn(async () => undefined)
+    };
+
+    const supervisor = new Supervisor(
+      {} as any,
+      { hasUI: false } as any,
+      { getHeartbeatSnapshot: () => [] } as any,
+      {
+        getLiveTeammateBeadIds: vi.fn(async () => new Set()),
+        terminateTeammatesForBead: vi.fn(async () => ({ terminatedPaneIds: [] })),
+        captureBeadPaneText: vi.fn(async () => ''),
+        getActiveTeammateCount: vi.fn(async () => 0),
+        getAvailableSlots: vi.fn(async () => 1),
+        spawnTeammateInTmux: vi.fn(async () => ({ success: true, paneId: '%1' }))
+      } as any,
+      { tracedAsync: (_n: string, _a: any, fn: any) => fn } as any,
+      {
+        configLoader: {
+          load: async () => ({ settings: {}, states: {} }),
+          getConfigPath: () => '/fake/config.yaml'
+        },
+        eventStore,
+        beadsPort: {
+          ready: vi.fn(async () => []),
+          list: vi.fn(async () => ({ items: [] })),
+          getBead: vi.fn(async (id: string) => ({ id } as any)),
+          claim: vi.fn(async ({ id }: { id: string }) => ({ id } as any)),
+          release: vi.fn(async () => {}),
+          invalidateCache: vi.fn()
+        } as any,
+        worktreePort: {
+          createWorktree: vi.fn(async () => ({ success: true, path: '/tmp/worktree' }))
+        } as any,
+        flowManager: { nextState: vi.fn(() => 'next') },
+        projectRoot: PROJECT_ROOT_CRASH,
+        projectToolBackpressure,
+        crossStoreReconciliationPorts: {
+          worktreeExists,
+          removeWorktree,
+          updateBeadStatus
+        }
+      } as any,
+      {
+        maxSlots: 1,
+        clock: { now: () => RESTART_NOW_MS, date: (ms?: number) => new Date(ms ?? RESTART_NOW_MS) },
+        orchestrator: { selectAssignments: vi.fn(async () => []) } as any,
+        retentionScheduler: { runIfDue: vi.fn(async () => {}) } as any
+      }
+    );
+
+    return { supervisor, records, removeWorktree, updateBeadStatus, worktreeExists, eventStore };
+  }
+
+  it('crash between event-write and worktree-remove → orphaned worktree reclaimed on restart', async () => {
+    // Simulate: STATE_TRANSITION_APPLIED was written (terminal) but WORKTREE_REMOVED was not.
+    const startupEvents: DomainEvent[] = [
+      domainEventCrash('e1', DomainEventName.STATE_TRANSITION_APPLIED, RESTART_NOW_MS - 5000, {
+        beadId: BEAD_ID,
+        fromState: 'Implementing',
+        nextState: 'completed',
+        transitionEvent: 'SUCCESS'
+      })
+    ];
+
+    const { supervisor, records, removeWorktree } = makeRestartSupervisor(
+      startupEvents,
+      true // worktree dir exists (orphan)
+    );
+
+    // Stop the polling interval immediately after start() resolves
+    const stopSpy = vi.spyOn(supervisor, 'stop').mockImplementation(() => {});
+    try {
+      // We need to stop the interval — use setInterval spy to prevent infinite loop
+      const clearIntervalSpy = vi.spyOn(global, 'clearInterval');
+      const setIntervalSpy = vi.spyOn(global, 'setInterval').mockImplementation((fn: any, _ms: number) => {
+        // Don't actually schedule polling — just return a fake handle
+        return 123 as any;
+      });
+
+      try {
+        await supervisor.start();
+
+        // Orphaned worktree must be reclaimed
+        expect(removeWorktree).toHaveBeenCalledTimes(1);
+        expect(removeWorktree).toHaveBeenCalledWith(BEAD_ID);
+
+        // WORKTREE_ORPHAN_RECONCILED must be recorded
+        const reconciled = records.find(r => r.event === DomainEventName.WORKTREE_ORPHAN_RECONCILED);
+        expect(reconciled).toBeDefined();
+        expect((reconciled!.data as any).beadId).toBe(BEAD_ID);
+      } finally {
+        setIntervalSpy.mockRestore();
+        clearIntervalSpy.mockRestore();
+      }
+    } finally {
+      stopSpy.mockRestore();
+    }
+  });
+
+  it('backpressure reservations restored into projectToolBackpressure on restart', async () => {
+    const TOOL = 'my-tool';
+    const STATE_ID = 'Planning';
+    const ACTION_ID = 'plan_action';
+    const STARTED_MS = RESTART_NOW_MS - 60_000; // 1 min ago — within stale window
+
+    const startupEvents: DomainEvent[] = [
+      domainEventCrash('pt-1', DomainEventName.PROJECT_TOOL_STARTED, STARTED_MS, {
+        beadId: BEAD_ID,
+        stateId: STATE_ID,
+        actionId: ACTION_ID,
+        tool: TOOL,
+        toolInvocationId: 'inv-crash-1'
+      })
+    ];
+
+    const backpressure: ProjectToolBackpressure = new Map();
+    const { supervisor } = makeRestartSupervisor(
+      startupEvents,
+      false, // worktree dir absent — no orphan repair
+      backpressure
+    );
+
+    const setIntervalSpy = vi.spyOn(global, 'setInterval').mockImplementation((_fn: any, _ms: number) => 123 as any);
+    try {
+      await supervisor.start();
+
+      // Backpressure map must have the rebuilt reservation
+      expect(backpressure.size).toBe(1);
+
+      const expectedKey = [
+        PROJECT_ROOT_CRASH,
+        `${PROJECT_ROOT_CRASH}/worktrees/${BEAD_ID}`,
+        BEAD_ID,
+        STATE_ID,
+        ACTION_ID,
+        TOOL
+      ].join('\0');
+      expect(backpressure.has(expectedKey)).toBe(true);
+      const entry = backpressure.get(expectedKey)!;
+      expect(entry.token).toBe('inv-crash-1');
+      expect(entry.collisionCount).toBe(0);
+    } finally {
+      setIntervalSpy.mockRestore();
     }
   });
 });

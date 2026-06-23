@@ -118,6 +118,22 @@ describe('AC1 – registry covers replay-critical and startup-critical events', 
     );
   });
 
+  it('pi-experiment-dsm2.14: cross-store reconciliation events are in REPLAY_CRITICAL_EVENT_TYPES and have schemas', () => {
+    // WORKTREE_ORPHAN_RECONCILED
+    expect(REPLAY_CRITICAL_EVENT_TYPES.has(DomainEventName.WORKTREE_ORPHAN_RECONCILED)).toBe(true);
+    expect(DOMAIN_EVENT_SCHEMAS[DomainEventName.WORKTREE_ORPHAN_RECONCILED]).toEqual(
+      expect.arrayContaining(['beadId', 'worktreePath'])
+    );
+    // BEAD_STATUS_RECONCILED
+    expect(REPLAY_CRITICAL_EVENT_TYPES.has(DomainEventName.BEAD_STATUS_RECONCILED)).toBe(true);
+    expect(DOMAIN_EVENT_SCHEMAS[DomainEventName.BEAD_STATUS_RECONCILED]).toEqual(
+      expect.arrayContaining(['beadId', 'status'])
+    );
+    // PROJECT_TOOL_RESERVATION_REBUILT
+    expect(REPLAY_CRITICAL_EVENT_TYPES.has(DomainEventName.PROJECT_TOOL_RESERVATION_REBUILT)).toBe(true);
+    expect(DOMAIN_EVENT_SCHEMAS[DomainEventName.PROJECT_TOOL_RESERVATION_REBUILT]).toContain('rebuiltCount');
+  });
+
   it('tool invocation events have schemas: TOOL_INVOCATION_* and PROJECT_TOOL_*', () => {
     for (const event of [
       DomainEventName.TOOL_INVOCATION_STARTED,
