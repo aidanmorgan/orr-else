@@ -1,0 +1,244 @@
+# Cerdiwen budget profile — DISABLED (pi-experiment-6q0y.20)
+#
+# Identical statechart/tools as the enabled profile but with:
+#   - NO runtime/prompt/tool-payload budget keys
+#   - providerBudget.enabled:false (explicit disable)
+#
+# This proves AC2: an explicitly-disabled profile adds no prompt text,
+# no transition changes, and all resolve* helpers return undefined/no-op.
+#
+# Used by tests/cerdiwen_budget_profile_fixture.test.ts Group E.
+
+settings:
+  startState: RequirementsAnalysis
+  worktreePolicy:
+    default: always
+
+  # Provider budget explicitly disabled — no ceiling checks apply
+  providerBudget:
+    enabled: false
+    ceilings: {}
+
+  # NO promptBudget key
+  # NO promptBudgetStateOverrides key
+  # NO runtimeBudget key
+  # NO toolPayloadBudget key
+  # NO toolPayloadBudgetByTool key
+
+# Statechart uses cerdiwen's real outcome vocabulary
+statechart:
+  initialState: RequirementsAnalysis
+  terminalStates: [completed]
+  advanceOutcomes: [SUCCESS]
+  failedOutcomes:
+    - FAILURE
+    - REQUIREMENTS_DEFECT
+    - PLAN_DEFECT
+    - PLANNING_CHECKLIST_FAILURE
+    - PRE_REVIEW_DEFECT
+    - PRE_REVIEW_CHECKLIST_FAILURE
+    - IMPLEMENTATION_DEFECT
+    - IMPLEMENTATION_CHECKLIST_FAILURE
+    - QUALITY_GATE_FAILURE
+    - TEST_FAILURE
+    - TEST_CHANGE_FAILURE
+    - SUPPRESSION_FAILURE
+    - SECURITY_FAILURE
+  blockedOutcomes: [BLOCKED, EXTERNAL_BLOCKER]
+  customOutcomes: [REQUIREMENTS_CLARIFICATION_NEEDED]
+
+# Tool declarations mirror cerdiwen's real high-volume project tools
+tools:
+  - name: codemap
+    type: tsProjectTool
+    description: "Codemap tool"
+    cwd: worktree
+    allowCwdOverride: true
+    timeoutMs: 120000
+    wrapperTimeoutMs: 600000
+    serialize: true
+    sideEffectContract:
+      cancellationPolicy: not_supported
+      idempotencyClass: idempotent
+      serializationKey: codemap_backend
+      allowedInReadOnlyContext: true
+      safeForReadinessProbe: false
+
+  - name: reference_docs
+    type: tsProjectTool
+    description: "Reference docs tool"
+    cwd: worktree
+    allowCwdOverride: true
+    timeoutMs: 120000
+    wrapperTimeoutMs: 600000
+
+  - name: run_quality_checks
+    type: tsProjectTool
+    description: "Quality checks tool"
+    cwd: worktree
+    allowCwdOverride: true
+    timeoutMs: 900000
+    wrapperTimeoutMs: 1200000
+
+  - name: pytest
+    type: tsProjectTool
+    description: "Pytest tool"
+    cwd: worktree
+    allowCwdOverride: true
+    timeoutMs: 900000
+    wrapperTimeoutMs: 1200000
+
+states:
+  RequirementsAnalysis:
+    identity:
+      role: Requirements Analysis State Agent
+      expertise: Bead requirements analysis
+      constraints:
+        - Do not modify production code in RequirementsAnalysis.
+    baseInstructions: "Analyze requirements."
+    activeTools:
+      - codemap
+      - reference_docs
+    actions:
+      - id: analyze-requirements
+        type: prompt
+        prompt: .pi/prompts/planner/cerdiwen_requirements_analysis.md
+    on:
+      HARNESS_RESTART: RequirementsAnalysis
+      CONTEXT_RESTART: RequirementsAnalysis
+      REQUIREMENTS_CLARIFICATION_NEEDED: RequirementsClarification
+    transitions:
+      SUCCESS: Planning
+      FAILURE: RequirementsAnalysis
+      BLOCKED: RequirementsAnalysis
+
+  RequirementsClarification:
+    identity:
+      role: Requirements Clarification State Agent
+      expertise: Ambiguity triage
+      constraints:
+        - Do not modify code.
+    baseInstructions: "Clarify requirements."
+    activeTools: []
+    actions:
+      - id: clarify-requirements
+        type: prompt
+        prompt: .pi/prompts/planner/cerdiwen_requirements_clarification.md
+    on:
+      HARNESS_RESTART: RequirementsClarification
+      CONTEXT_RESTART: RequirementsClarification
+    transitions:
+      SUCCESS: RequirementsAnalysis
+      FAILURE: RequirementsAnalysis
+      BLOCKED: RequirementsClarification
+
+  Planning:
+    identity:
+      role: Planning State Agent
+      expertise: Cerdiwen architecture
+      constraints:
+        - Do not modify code in Planning.
+    baseInstructions: "Formulate implementation plan."
+    activeTools:
+      - codemap
+      - reference_docs
+    actions:
+      - id: formulate-plan
+        type: prompt
+        prompt: .pi/prompts/planner/cerdiwen_plan.md
+    on:
+      HARNESS_RESTART: Planning
+      CONTEXT_RESTART: Planning
+      REQUIREMENTS_DEFECT: RequirementsAnalysis
+      REQUIREMENTS_CLARIFICATION_NEEDED: RequirementsClarification
+    transitions:
+      SUCCESS: AdversarialPreReview
+      FAILURE: Planning
+      BLOCKED: Planning
+
+  AdversarialPreReview:
+    identity:
+      role: Pre-Review State Agent
+      expertise: Adversarial plan review
+      constraints:
+        - Do not modify code in Pre-Review.
+    baseInstructions: "Review implementation plan adversarially."
+    activeTools:
+      - codemap
+      - reference_docs
+    actions:
+      - id: adversarial-plan-review
+        type: prompt
+        prompt: .pi/prompts/reviewer/cerdiwen_pre_review.md
+    on:
+      HARNESS_RESTART: AdversarialPreReview
+      CONTEXT_RESTART: AdversarialPreReview
+      REQUIREMENTS_DEFECT: RequirementsAnalysis
+      REQUIREMENTS_CLARIFICATION_NEEDED: RequirementsClarification
+    transitions:
+      SUCCESS: Implementation
+      FAILURE: Planning
+      BLOCKED: AdversarialPreReview
+
+  Implementation:
+    identity:
+      role: Implementation State Agent
+      expertise: Surgical implementation
+      constraints:
+        - Keep writes inside the assigned worktrees directory.
+    baseInstructions: "Implement the approved plan."
+    activeTools:
+      - codemap
+      - reference_docs
+      - run_quality_checks
+      - pytest
+    actions:
+      - id: surgical-execution
+        type: prompt
+        prompt: .pi/prompts/implementer/cerdiwen_exec.md
+    on:
+      HARNESS_RESTART: Implementation
+      CONTEXT_RESTART: Implementation
+      REQUIREMENTS_DEFECT: RequirementsAnalysis
+    transitions:
+      SUCCESS: AdversarialPostReview
+      FAILURE: Planning
+      BLOCKED: Planning
+
+  AdversarialPostReview:
+    identity:
+      role: Post-Review State Agent
+      expertise: Independent implementation audit
+      constraints:
+        - Audit independently and rerun required checks.
+    baseInstructions: "Review implementation adversarially."
+    activeTools:
+      - codemap
+      - reference_docs
+      - run_quality_checks
+      - pytest
+    actions:
+      - id: adversarial-code-review
+        type: prompt
+        prompt: .pi/prompts/reviewer/cerdiwen_post_review.md
+    on:
+      HARNESS_RESTART: AdversarialPostReview
+      CONTEXT_RESTART: AdversarialPostReview
+      REQUIREMENTS_DEFECT: RequirementsAnalysis
+      REQUIREMENTS_CLARIFICATION_NEEDED: RequirementsClarification
+      PLAN_DEFECT: Planning
+      PLANNING_CHECKLIST_FAILURE: Planning
+      PRE_REVIEW_DEFECT: AdversarialPreReview
+      PRE_REVIEW_CHECKLIST_FAILURE: AdversarialPreReview
+      IMPLEMENTATION_DEFECT: Implementation
+      IMPLEMENTATION_CHECKLIST_FAILURE: Implementation
+      QUALITY_GATE_FAILURE: Implementation
+      TEST_FAILURE: Implementation
+      TEST_CHANGE_FAILURE: Implementation
+      SUPPRESSION_FAILURE: Implementation
+      SECURITY_FAILURE: Implementation
+      EXTERNAL_BLOCKER: blocked
+    transitions:
+      SUCCESS: completed
+      FAILURE: Implementation
+      BLOCKED: Implementation
