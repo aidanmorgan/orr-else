@@ -76,8 +76,8 @@
     "title": "Add optional per-state runtime budget policies disabled by default",
     "impactAreas": ["budgets", "statechart"],
     "cerdiwenSurface": "harness.yaml per-state budget policy + cerdiwen.ts budget config",
-    "coverage": "edge",
-    "followThroughBeadId": "6q0y.53"
+    "coverage": "no-impact",
+    "noImpactReason": "Default-disabled: cerdiwen's real harness.yaml configures zero runtimeBudget keys at settings/state/action scope, so the budget machinery is a complete no-op for cerdiwen. Verified in-bead (tests/cerdiwen_runtime_budget_default.test.ts): cerdiwen harness.yaml loads+validates clean through the runtime-budget-aware ConfigLoader, resolveRuntimeBudgetPolicy returns undefined for all states/actions, and no RUNTIME_BUDGET_EXCEEDED events are emitted. Cerdiwen requires no edits."
   },
   {
     "beadId": "6q0y.49",
