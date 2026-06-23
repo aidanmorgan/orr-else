@@ -82,7 +82,9 @@ import { ProgressManager } from './core/ProgressManager.js';
 import { WorklogManager } from './core/WorklogManager.js';
 import type { DomainEvent } from './core/EventStore.js';
 import type { SDLCState} from './core/domain/StateModels.js';
-import { TeammateAction, RequiredTool } from './core/domain/StateModels.js';
+import { TeammateAction, RequiredTool, isV2GateConfig } from './core/domain/StateModels.js';
+import type { V2GateConfig, V2GateCheckResult } from './core/domain/StateModels.js';
+import { evaluateV2Gate, type V2GateEmitOptions } from './core/V2GateAggregator.js';
 import { ActionCompletionKey, ActionContextMode, ActionRunContext, ActionType, App, BeadStatus, BuiltInToolName, ChecklistItemType, CliOption, DomainEventName, EventName, ExtensionCommandAction, LLMProviderName, PluginToolName, ProjectToolType, RestartKind, ReviewArtifactKind, ReviewArtifactStore, TeammateEventDecisionAction, TeammateEventType, ToolEvidenceSource, ToolResultStatus } from './constants/domain.js';
 // ToolValidationCondition moved to ./extension/ToolExecutionWrapper.ts
 // ToolDefaults moved to ./extension/ToolExecutionWrapper.ts
@@ -1230,6 +1232,83 @@ function coordinatorGateRequiredTools(
 }
 
 /**
+ * pi-experiment-9nzs: Find the v2 gate config that applies to a given stateId.
+ *
+ * Scans config.validationGates in array order (normalizer already sorts by id)
+ * for the first V2GateConfig (operator-bearing) entry whose states list includes
+ * stateId.  Returns undefined when no v2 gate is declared for that state.
+ *
+ * VERSION-GATED: only call for v2 configs (config.version === 2).
+ */
+function findV2GateForState(
+  config: import('./core/ConfigLoader.js').HarnessConfig,
+  stateId: string
+): V2GateConfig | undefined {
+  for (const gate of config.validationGates ?? []) {
+    if (isV2GateConfig(gate) && (gate.states ?? []).includes(stateId)) {
+      return gate;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * pi-experiment-9nzs: Build per-check V2GateCheckResult[] from gate config + gate outcome.
+ *
+ * For each check in gate.checks (in configured order, NO short-circuit), derives:
+ *   - verdict: 'pass' when that tool passed/did not run, 'fail' when it failed,
+ *              'blocked' when the per-tool result indicates blocked.
+ *   - eventName: the corresponding check passEvent/failEvent/blockedEvent.
+ *   - evidenceRefs: from the validatedHandles entry's semanticArtifactPath.
+ *
+ * Every check produces exactly one result so checkResults.length === gate.checks.length.
+ */
+function buildV2CheckResults(
+  gate: V2GateConfig,
+  gateOutcome: import('./core/CoordinatorVerifierGate.js').CoordinatorGateOutcome,
+  beadId: string,
+  stateId: string,
+  actionId: string
+): V2GateCheckResult[] {
+  return gate.checks.map(check => {
+    const perTool = gateOutcome.perTool.find(pt => pt.tool === check.checkId);
+    // Determine verdict: if per-tool entry is absent or pass, treat as pass.
+    // The gate overall may fail but individual checks that ran without error are pass.
+    let verdict: 'pass' | 'fail' | 'blocked';
+    if (!perTool || perTool.reasons.length === 0) {
+      verdict = 'pass';
+    } else {
+      // Any failure reasons → check failed (no 'blocked' distinction in VerifierGatePerTool;
+      // we use 'fail' for all non-pass outcomes from the per-tool record).
+      verdict = 'fail';
+    }
+    // Map verdict to event name using check config.
+    let eventName: string;
+    if (verdict === 'pass') {
+      eventName = check.passEvent.toUpperCase();
+    } else if (check.blockedEvent) {
+      // If there's a blockedEvent and the gate itself was blocked, use it.
+      // Since VerifierGatePerTool has no explicit 'blocked' verdict,
+      // we conservatively use failEvent for non-pass outcomes.
+      eventName = check.failEvent.toUpperCase();
+    } else {
+      eventName = check.failEvent.toUpperCase();
+    }
+    // Collect evidence refs from validatedHandles if available.
+    const handle = gateOutcome.validatedHandles.get(check.checkId);
+    const evidenceRefs: import('./core/RouteEventContract.js').RouteEvidenceRef[] = [];
+    if (handle?.semanticArtifactPath) {
+      evidenceRefs.push({
+        semanticPath: handle.semanticArtifactPath,
+        byteCount: 0,   // byte count not stored on handle; 0 is valid (AC4: path presence matters)
+        sha256: '',     // sha256 not exposed on handle; aggregator accepts empty string
+      });
+    }
+    return { checkId: check.checkId, verdict, eventName, evidenceRefs };
+  });
+}
+
+/**
  * pi-experiment-6q0y.46 FAIL-CLOSED: Returns true if the config has at least one
  * non-empty evidence declaration (state.requiredTools, action.requiredTools, or
  * routeEvidence) across ALL states.
@@ -1343,18 +1422,126 @@ async function applyV2EvidenceDrivenTransition(
     gateOutcome = { ran: true, pass: false, failures: [], rejectMessage: String(gateError), perTool: [], evaluatedTools: [], validatedHandles: new Map() };
   }
 
+  // Build v2 vocabulary and common routing fields used by both paths below.
+  const v2Vocab = buildV2EventVocabulary(config);
+  const configFingerprint = computeConfigFingerprint(services.configLoader.getConfigPath() || 'v2-config');
+  const runId = (event as unknown as Record<string, unknown>)['sessionStateId'] as string || uuidv7();
+
+  // ── pi-experiment-9nzs: v2 aggregated gate path ──────────────────────────
+  // When a v2 gate with operator/checks is declared for this state, use the
+  // V2GateAggregator (evaluateV2Gate) to derive the winning event by evaluating
+  // ALL checks (no short-circuit) and applying allOf/anyOf + precedence logic.
+  // This path replaces the single-action emits path for states that declare a gate.
+  // When no v2 gate is found, fall through to the existing emitActionRouteEvent path.
+  const v2Gate = findV2GateForState(config, stateId);
+  if (v2Gate) {
+    // Build per-check results from gate outcome (all checks, no short-circuit).
+    const checkResults = buildV2CheckResults(v2Gate, gateOutcome, beadId, stateId, actionId || '');
+    // Determine the aggregated winning event to compute nextState.
+    // We call evaluateV2Gate with a placeholder v2NextState=null first to get the
+    // winning event, then pass the real nextState. Since evaluateV2Gate is pure
+    // except for the single applyV2RouteEvent call, we compute nextState from the
+    // check results directly (mirroring the aggregator logic for the pre-computation).
+    // For simplicity, derive the winning event via a local pass to pick v2NextState:
+    const passCount = checkResults.filter(r => r.verdict === 'pass').length;
+    const gateWinningEvent = ((): string => {
+      if (v2Gate.operator === 'allOf') {
+        if (passCount === checkResults.length) return v2Gate.passEvent.toUpperCase();
+      } else {
+        if (passCount > 0) return v2Gate.passEvent.toUpperCase();
+      }
+      // For non-pass: aggregator will determine the precise event; use passEvent as placeholder
+      // since v2NextState is only needed for the emit options and the aggregator recomputes it.
+      // We pass null and let the aggregator handle it — the nextState is extracted post-aggregation.
+      return v2Gate.passEvent.toUpperCase(); // placeholder; aggregator determines real event
+    })();
+    const v2NextStatePreview = state ? v2ApplyTransition(state, gateWinningEvent, v2Vocab) : null;
+
+    const emitOptions: V2GateEmitOptions = {
+      beadId,
+      stateId,
+      actionId: actionId || '',
+      runId,
+      configFingerprint,
+      v2Vocab,
+      v2NextState: v2NextStatePreview,
+      store: services.eventStore,
+    };
+
+    const aggregateResult = await evaluateV2Gate(v2Gate, checkResults, emitOptions);
+
+    if (!aggregateResult.routeEventResult.emitted) {
+      Logger.warn(Component.ORR_ELSE, 'v2 gate aggregator: route event not emitted', {
+        beadId, stateId, actionId, verdict: aggregateResult.verdict, eventName: aggregateResult.eventName
+      });
+      ack?.send({ pass: false, failures: [], rejectMessage: `v2 gate route event not emitted` });
+      await Promise.resolve(releaseTool.execute({ id: beadId })).catch(() => {});
+      session.supervisor?.markBeadExited(beadId as import('./types/ids.js').BeadId);
+      return;
+    }
+
+    // Compute real nextState from the aggregated winning event.
+    const aggregatedNextState = state
+      ? (v2ApplyTransition(state, aggregateResult.eventName, v2Vocab) ?? stateId)
+      : stateId;
+
+    // Write STATE_TRANSITION_APPLIED referencing the routeEventId.
+    await services.eventStore.record(DomainEventName.STATE_TRANSITION_APPLIED, {
+      beadId,
+      workerId: event.workerId,
+      sessionStateId: (event as unknown as Record<string, unknown>)['sessionStateId'] as string | undefined,
+      idempotencyKey: event.idempotencyKey,
+      fromState: stateId,
+      nextState: aggregatedNextState,
+      transitionEvent: aggregateResult.eventName,
+      actionId,
+      actionKey: actionId ? actionCompletionKey(config, stateId, actionId) : undefined,
+      routeEventId: aggregateResult.routeEventResult.routeEventId,
+      v2Driven: true
+    });
+
+    Logger.info(Component.ORR_ELSE, 'v2 gate aggregator transition applied', {
+      beadId, stateId, actionId,
+      verdict: aggregateResult.verdict,
+      eventName: aggregateResult.eventName,
+      nextState: aggregatedNextState,
+      routeEventId: aggregateResult.routeEventResult.routeEventId
+    });
+
+    ack?.send({
+      pass: aggregateResult.verdict === 'pass',
+      failures: gateOutcome.failures ?? [],
+      rejectMessage: gateOutcome.rejectMessage ?? ''
+    });
+
+    // Terminal state handling for v2 advance transitions.
+    if (aggregateResult.verdict === 'pass' && aggregatedNextState !== stateId && isTerminalState(aggregatedNextState, config)) {
+      const mergeTool = requireTool(services.plugins.git, PluginToolName.MERGE_AND_COMMIT);
+      const mergeResult = await mergeTool.execute({ beadId, closeAfterMerge: true, closeReason: 'v2 gate aggregator terminal transition' }, ctx) as MergeResult;
+      if (mergeResult.success !== true) {
+        await requireTool(services.plugins.bd, PluginToolName.BD_UPDATE_STATUS).execute({
+          id: beadId,
+          status: BeadStatus.BLOCKED,
+          notes: `Harness-owned terminal merge failed (v2 gate): ${JSON.stringify(mergeResult)}`
+        }, ctx);
+      } else {
+        await requireTool(services.plugins.git, PluginToolName.REMOVE_WORKTREE).execute({ beadId, force: true }, ctx);
+      }
+    }
+
+    await Promise.resolve(releaseTool.execute({ id: beadId })).catch(() => {});
+    session.supervisor?.markBeadExited(beadId as import('./types/ids.js').BeadId);
+    return;
+  }
+  // ── end v2 aggregated gate path ───────────────────────────────────────────
+
+  // Existing single-action emits path (no v2 gate declared for this state).
   // Map gate verdict to action emits verdict.
   const verdict: import('./core/ActionRouteEventEmitter.js').ActionVerdict =
     (!gateOutcome.ran || gateOutcome.pass) ? 'pass' : 'fail';
 
-  // Build v2 vocabulary + compute next state.
-  const v2Vocab = buildV2EventVocabulary(config);
   const emitsEventName = verdict === 'pass' ? action.emits.pass : action.emits.fail;
   const v2NextState = state ? v2ApplyTransition(state, emitsEventName, v2Vocab) : null;
-
-  // Emit ROUTE_EVENT_EMITTED via the hutg contract.
-  const configFingerprint = computeConfigFingerprint(services.configLoader.getConfigPath() || 'v2-config');
-  const runId = (event as unknown as Record<string, unknown>)['sessionStateId'] as string || uuidv7();
 
   // pi-experiment-dsm2.7: build evidence bundle from the first validated handle with a
   // semantic artifact path, so emitActionRouteEvent can gate ROUTE_EVENT_EMITTED on the
