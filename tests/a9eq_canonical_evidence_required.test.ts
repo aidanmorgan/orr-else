@@ -33,6 +33,11 @@ import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 import {
   verifier,
@@ -693,8 +698,8 @@ describe('a9eq SUITE 4: fail-closed negative matrix additions', () => {
 // ---------------------------------------------------------------------------
 
 describe('a9eq SUITE 5: production-code guard — no coordinator-side migration-debt adapter', () => {
-  const VERIFIER_GATE_PATH = path.resolve('/Users/aidan/dev/pi-experiment-wt/pi-experiment-a9eq/src/core/VerifierGate.ts');
-  const COORDINATOR_GATE_PATH = path.resolve('/Users/aidan/dev/pi-experiment-wt/pi-experiment-a9eq/src/core/CoordinatorVerifierGate.ts');
+  const VERIFIER_GATE_PATH = path.join(PROJECT_ROOT, 'src/core/VerifierGate.ts');
+  const COORDINATOR_GATE_PATH = path.join(PROJECT_ROOT, 'src/core/CoordinatorVerifierGate.ts');
 
   it('VerifierGate.ts does NOT reference toolResultBaseToMigrationDebt or MigrationDebtHandle', () => {
     const content = fs.readFileSync(VERIFIER_GATE_PATH, 'utf8');
