@@ -1673,4 +1673,41 @@ describe('pi-experiment-1elr.3 cerdiwen admission: validateRequiredToolContract 
       ).toBe(ToolSchemaId.EVIDENCE_HANDLE);
     }
   });
+
+  // pi-experiment-cim5: pin git_history by name in the end-to-end cerdiwen admission test.
+  // Proves cerdiwen consumes git_history correctly as an admissible callable
+  // EVIDENCE_HANDLE-backed built-in (not a project tool).
+  it('pi-experiment-cim5: git_history is admissibleForRequiredTools + callable + EVIDENCE_HANDLE in cerdiwen catalog', async () => {
+    if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return;
+
+    const loader = new ConfigLoader(undefined, CERDIWEN_ROOT);
+    loader.setConfigPath(CERDIWEN_HARNESS_YAML);
+    const cerdiwenConfig = loader.load();
+    const catalog = buildToolSurfaceCatalog(cerdiwenConfig, [], []);
+
+    const { ToolSchemaId } = await import('../src/core/SchemaRegistry.js');
+
+    const entry = catalog.get('git_history');
+    expect(
+      entry,
+      'git_history must be present in the cerdiwen catalog as a built-in tool',
+    ).toBeDefined();
+    expect(
+      entry!.admissibleForRequiredTools,
+      'git_history must be admissibleForRequiredTools',
+    ).toBe(true);
+    expect(
+      entry!.callable,
+      'git_history must be callable',
+    ).toBe(true);
+    expect(
+      entry!.resultSchemaId,
+      'git_history resultSchemaId must be EVIDENCE_HANDLE',
+    ).toBe(ToolSchemaId.EVIDENCE_HANDLE);
+    // git_history is a BUILTIN_TOOL (not a PROJECT_TOOL declared in cerdiwen harness.yaml).
+    expect(
+      entry!.kind,
+      'git_history must be a BUILTIN_TOOL, not a cerdiwen project tool',
+    ).toBe('BUILTIN_TOOL');
+  });
 });
