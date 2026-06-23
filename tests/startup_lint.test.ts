@@ -543,3 +543,82 @@ describe('runStartupLint — zog2.14 MCP_EXPOSURE_POLICY wiring', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// 1elr.5: warnings-surfacing loop is load-bearing
+// ---------------------------------------------------------------------------
+
+describe('runStartupLint — warnings-surfacing loop (1elr.5)', () => {
+  it('optional asset warning flows into report.warnings with ruleCode, message, sourcePath, remediation', async () => {
+    // Drive an optional/warning-level asset-readiness result through the default
+    // checkProjectAssetReadiness path (NOT injected) by configuring a harness with
+    // settings.artifacts.baseDir pointing to a non-existent path and injecting a
+    // fsPort that makes the coordinator extension exist but the artifact dir not.
+    // The MISSING_ARTIFACT_BASE_DIR warning must appear in report.warnings.
+    // This test is load-bearing: removing the warnings loop in StartupLint.ts
+    // would cause it to fail.
+    const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lint-warnings-')));
+    const fakeCoordPath = '/fake/extension.js';
+    const fakeArtifactDir = '/fake/artifact/base';
+
+    const startupConfig = {
+      settings: {
+        startState: 'Start',
+        eventStore: { enabled: true },
+        artifacts: { baseDir: fakeArtifactDir },
+      },
+      states: {},
+    } as any;
+
+    // fsPort: coordinator extension exists; artifact dir does not.
+    const fsPort = {
+      existsSync: (p: string) => p === fakeCoordPath,
+    };
+
+    try {
+      const store = fakeEventStore();
+      const args = makeArgs({
+        projectRoot,
+        startupConfig,
+        eventStore: store as any,
+        coordinatorExtensionPath: fakeCoordPath,
+        fsPort,
+        // All checks injected as pass-through EXCEPT checkProjectAssetReadiness,
+        // which runs the real default implementation (not overridden here).
+        checks: {
+          checkCatalogValid: () => {},
+          checkSchemaRegistryValid: () => {},
+          checkToolSchemaContractsValid: () => {},
+          checkPromptSurfaceValid: () => {},
+          checkRequiredToolVerifiers: () => {},
+          checkStartupProbeAdmission: async () => {},
+          checkGateSatisfyingNativeToolContracts: () => {},
+          checkBoundaryInventoryConforming: () => {},
+          checkProjectTrustConforming: () => {},
+          checkExecutionBoundaryConforming: () => {},
+          checkBackendReadinessAdmission: async () => {},
+          checkMcpExposurePolicy: () => {},
+          checkRequiredToolContract: () => {},
+          // checkProjectAssetReadiness NOT injected — the default implementation runs
+        },
+      });
+
+      const report = await runStartupLint(args);
+
+      // The artifact dir warning is non-fatal; ok must still be true.
+      expect(report.ok).toBe(true);
+      expect(report.blockers).toHaveLength(0);
+
+      // The warnings-surfacing loop must have placed the MISSING_ARTIFACT_BASE_DIR entry.
+      const artifactWarn = report.warnings.find(w => w.ruleCode === 'MISSING_ARTIFACT_BASE_DIR');
+      expect(artifactWarn).toBeDefined();
+      expect(artifactWarn!.message).toContain(fakeArtifactDir);
+      // sourcePath and remediation must be populated (1elr.5 finding 1: not type-only).
+      expect(artifactWarn!.sourcePath).toBe(fakeArtifactDir);
+      expect(typeof artifactWarn!.remediation).toBe('string');
+      expect(artifactWarn!.remediation!.length).toBeGreaterThan(0);
+    } finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+});

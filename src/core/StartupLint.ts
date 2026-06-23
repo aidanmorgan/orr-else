@@ -36,7 +36,7 @@ import type { BackendManifest, TcpProbe } from './BackendReadiness.js';
 // Types
 // ---------------------------------------------------------------------------
 
-/** A single startup lint failure. */
+/** A single startup lint failure or warning. */
 export interface StartupLintBlocker {
   /** Short rule code identifying which check failed. */
   ruleCode: string;
@@ -46,12 +46,24 @@ export interface StartupLintBlocker {
   message: string;
   /** Module / function that raised the failure. */
   source: string;
+  /** Absolute path to the harness config file (when available). */
+  configPath?: string;
+  /** Absolute path to the source file that raised the failure (when available). */
+  sourcePath?: string;
+  /** Human-readable remediation hint (when available). */
+  remediation?: string;
 }
 
 /** Result of a runStartupLint invocation. */
 export interface StartupLintReport {
   ok: boolean;
   blockers: StartupLintBlocker[];
+  /** Non-fatal warnings (optional assets, informational notices). */
+  warnings: StartupLintBlocker[];
+  /** Absolute path to the harness config file. */
+  configPath: string;
+  /** Absolute path to the project root. */
+  projectRoot: string;
   /** Absolute path to the JSON report written on disk. */
   reportPath: string;
 }
@@ -356,6 +368,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
 
   const reportPath = startupLintReportPath(projectRoot);
   const blockers: StartupLintBlocker[] = [];
+  const warnings: StartupLintBlocker[] = [];
 
   // ── Resolve check functions ────────────────────────────────────────────────
   // Use provided overrides for each check, or fall back to the real imports.
@@ -453,8 +466,8 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
       });
     }),
     checkProjectAssetReadiness: checks?.checkProjectAssetReadiness ?? (async () => {
-      // Skip the check when pi or coordinatorExtensionPath are absent (e.g. tests
-      // that do not inject them). In production extension.ts always provides both.
+      // Skip the check when coordinatorExtensionPath is absent (e.g. tests
+      // that do not inject it). In production extension.ts always provides it.
       if (!coordinatorExtensionPath) return;
       const readinessBlockers = await assertProjectAssetReadinessConforming({
         config: startupConfig,
@@ -466,8 +479,20 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
         fsPort,
         substrateProbes,
       });
-      // Treat hard blockers (warning===false) as a throw so they flow into the
-      // aggregator. Warnings are surfaced via the message but do not block.
+      // Surface warnings (optional assets) into the warnings list.
+      for (const b of readinessBlockers.filter(rb => rb.warning)) {
+        warnings.push({
+          ruleCode: b.ruleCode,
+          subject: b.subject,
+          message: b.message,
+          source: 'assertProjectAssetReadinessConforming',
+          configPath,
+          // b.subject is the asset path (file/dir) that triggered the warning.
+          sourcePath: b.subject,
+          remediation: 'Ensure the configured asset path exists before starting the harness',
+        });
+      }
+      // Treat hard blockers (warning===false or absent) as a throw so they flow into the blockers.
       const hardBlockers = readinessBlockers.filter(b => !b.warning);
       if (hardBlockers.length > 0) {
         const details = hardBlockers.map(b => `[${b.ruleCode}] ${b.subject}: ${b.message}`).join('\n');
@@ -516,7 +541,7 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
       fn();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      blockers.push({ ruleCode, subject: ruleCode, message, source });
+      blockers.push({ ruleCode, subject: ruleCode, message, source, configPath });
     }
   }
 
@@ -524,32 +549,32 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
     await resolvedChecks.checkStartupProbeAdmission();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    blockers.push({ ruleCode: 'STARTUP_PROBE_ADMISSION', subject: 'STARTUP_PROBE_ADMISSION', message, source: 'runStartupProbeAdmission' });
+    blockers.push({ ruleCode: 'STARTUP_PROBE_ADMISSION', subject: 'STARTUP_PROBE_ADMISSION', message, source: 'runStartupProbeAdmission', configPath });
   }
 
   try {
     await resolvedChecks.checkProjectAssetReadiness();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    blockers.push({ ruleCode: 'PROJECT_ASSET_READINESS', subject: 'PROJECT_ASSET_READINESS', message, source: 'assertProjectAssetReadinessConforming' });
+    blockers.push({ ruleCode: 'PROJECT_ASSET_READINESS', subject: 'PROJECT_ASSET_READINESS', message, source: 'assertProjectAssetReadinessConforming', configPath });
   }
 
   try {
     await resolvedChecks.checkBackendReadinessAdmission();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    blockers.push({ ruleCode: 'BACKEND_READINESS_ADMISSION', subject: 'BACKEND_READINESS_ADMISSION', message, source: 'checkBackendReadinessAdmission' });
+    blockers.push({ ruleCode: 'BACKEND_READINESS_ADMISSION', subject: 'BACKEND_READINESS_ADMISSION', message, source: 'checkBackendReadinessAdmission', configPath });
   }
 
   // ── Build and write report ────────────────────────────────────────────────
 
   const ok = blockers.length === 0;
-  const report: StartupLintReport = { ok, blockers, reportPath };
+  const report: StartupLintReport = { ok, blockers, warnings, configPath, projectRoot, reportPath };
 
   try {
     const dir = path.dirname(reportPath);
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(reportPath, JSON.stringify({ ok, blockers, reportPath }, null, 2), 'utf8');
+    fs.writeFileSync(reportPath, JSON.stringify({ ok, blockers, warnings, configPath, projectRoot, reportPath }, null, 2), 'utf8');
   } catch {
     // Writing the report is best-effort; never block startup on a write failure.
   }

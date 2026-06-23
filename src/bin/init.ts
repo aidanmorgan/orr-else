@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { program } from 'commander';
 import { registerConfigExplainCommand } from './config-explain.js';
+import { registerLintCommand } from './lint.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -168,9 +169,12 @@ program
 // pi-experiment-vzp7: register `config explain` subcommand.
 registerConfigExplainCommand(program);
 
+// pi-experiment-1elr.5: register `lint` subcommand.
+registerLintCommand(program);
+
 // Parse known subcommands; show help when no args or unrecognized first arg.
 const args = process.argv.slice(2);
-const knownTopLevel = new Set(['init', 'config']);
+const knownTopLevel = new Set(['init', 'config', 'lint']);
 if (args.length === 0 || (!knownTopLevel.has(args[0] ?? '') && !args[0]?.startsWith('-'))) {
   program.help();
 } else {
