@@ -27,7 +27,11 @@
  *   1. The evidenceHandle fails validateToolEvidenceHandle (structural).
  *   2. A PASSED run is missing semanticArtifactPath (zog2.8).
  *   3. The rtkSummary.owningFile does not end with .ts (non-TypeScript summarizer).
- *   4. The rtkSummary is absent on a PASSED handle (summaryMode must be 'summary').
+ *   4. A PASSED run has a malformed/absent summary declaration: admissible when
+ *      summaryMode==='summary' (with rtkSummary) OR summaryMode==='none' (with a
+ *      non-empty noSummaryReason). PASSED+none is used by control-plane / presence-only
+ *      tools that legitimately declare no semantic summary (e6dc). A PASSED handle
+ *      with summaryMode==='none' but no/empty noSummaryReason is still rejected.
  *   5. The command stdout itself is a child ToolResultBase payload (legacy shape).
  *   6. The semanticArtifactPath is a raw transport archive path (stdoutFile/stderrFile).
  *
@@ -165,16 +169,36 @@ export function extractCanonicalEvidence(rawResult: unknown, projectRoot?: strin
 
   const handle = (validation as ValidToolEvidenceHandle).handle;
 
-  // ---- Check 4: PASSED runs require summaryMode='summary' with rtkSummary ----
-  // The bead requires that PASSED canonical-path tools emit a tool-local RTK summary.
-  // A PASSED tool with summaryMode='none' is rejected on the canonical path.
-  if (handle.runStatus === 'PASSED' && handle.summaryMode !== 'summary') {
-    errors.push(
-      'canonical-path violation: PASSED canonical-path tools must emit summaryMode="summary" with ' +
-      'a tool-local TypeScript RTK summary (rtkSummary). summaryMode="none" is not admissible for ' +
-      'PASSED runs on the canonical evidence path — the tool must provide a deterministic RTK summary.'
-    );
-    return { kind: 'rejected', errors, rejectionReason: errors[0] };
+  // ---- Check 4: PASSED runs require a valid summary declaration ----
+  // Admissible for PASSED handles:
+  //   (a) summaryMode==='summary' with rtkSummary present (tool provides RTK summary).
+  //   (b) summaryMode==='none' with a non-empty noSummaryReason (e6dc: control-plane /
+  //       presence-only tools that legitimately declare no semantic summary).
+  // Rejected: summaryMode==='none' without a non-empty noSummaryReason, or any other
+  // unexpected summaryMode on a PASSED handle.
+  if (handle.runStatus === 'PASSED') {
+    if (handle.summaryMode === 'summary') {
+      // rtkSummary presence is already validated by validateToolEvidenceHandle (Check 3).
+      // Nothing additional to check here.
+    } else if (handle.summaryMode === 'none') {
+      const noSummaryReason = (handle as unknown as Record<string, unknown>)['noSummaryReason'];
+      if (typeof noSummaryReason !== 'string' || noSummaryReason.trim() === '') {
+        errors.push(
+          'canonical-path violation: PASSED canonical-path tool with summaryMode="none" must provide ' +
+          'a non-empty noSummaryReason explaining why no semantic summary is produced. ' +
+          'Either add a descriptive noSummaryReason or switch to summaryMode="summary" with an rtkSummary.'
+        );
+        return { kind: 'rejected', errors, rejectionReason: errors[0] };
+      }
+      // PASSED+none+noSummaryReason is admissible (e6dc: control-plane/presence-only tools).
+    } else {
+      errors.push(
+        'canonical-path violation: PASSED canonical-path tools must emit summaryMode="summary" with ' +
+        'a tool-local TypeScript RTK summary (rtkSummary), or summaryMode="none" with a non-empty ' +
+        'noSummaryReason for control-plane/presence-only tools that legitimately produce no semantic summary.'
+      );
+      return { kind: 'rejected', errors, rejectionReason: errors[0] };
+    }
   }
 
   // All checks passed.

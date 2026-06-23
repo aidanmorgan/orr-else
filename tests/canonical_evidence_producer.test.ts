@@ -426,10 +426,11 @@ process.stdout.write(big);
     expect((result as any).stdoutBytes).toBeGreaterThanOrEqual(50 * 1024);
   });
 
-  // ── 8. Missing RTK summary on PASSED canonical tool ──
-  // summaryMode='none' is not admissible for PASSED runs on the canonical path.
+  // ── 8. PASSED canonical tool with summaryMode='none' + noSummaryReason: ADMITTED (e6dc) ──
+  // Control-plane/presence-only tools legitimately declare summaryDeclaration:'none'.
+  // After e6dc relaxation, PASSED+summaryMode:'none'+noSummaryReason is ADMITTED (kind:'valid').
 
-  it('rejects a PASSED canonical-path tool with summaryMode="none" (RTK summary required)', async () => {
+  it('admits a PASSED canonical-path tool with summaryMode="none" and a non-empty noSummaryReason (e6dc: control-plane tools)', async () => {
     const script = `
 const fs = require('fs');
 const path = require('path');
@@ -440,12 +441,51 @@ fs.writeFileSync(artifactPath, JSON.stringify({ ok: true }));
 const handle = {
   schemaVersion: '${TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION}',
   toolName: 'canonical_fixture',
-  invocationId: 'inv-no-summary',
+  invocationId: 'inv-none-summary-admitted',
   runStatus: 'PASSED',
   semanticArtifactPath: artifactPath,
   toolOutputRoot: outputRoot,
   summaryMode: 'none',
-  noSummaryReason: 'testing that this is rejected on canonical path',
+  noSummaryReason: 'control-plane tool: presence-only, no semantic summary produced',
+  admittedHarnessFingerprint: 'sha256:test-fingerprint',
+  admittedExecutionBoundary: 'bead:bd-1/state:Planning/action:a1',
+};
+process.stdout.write(JSON.stringify({ evidenceHandle: handle }));
+`;
+    const tool = canonicalFixtureTool(script);
+
+    const result = await executeConfiguredProjectTool(
+      eventStore, toolCallPathFactory, tool,
+      { beadId: 'bd-1', stateId: 'Planning', actionId: 'a1' },
+      {} as any, undefined, new Map()
+    );
+
+    // PASSED+summaryMode:'none'+noSummaryReason is ADMITTED on the canonical path (e6dc relaxation).
+    expect(result.status).toBe(ToolResultStatus.PASSED);
+    expect((result as any).canonicalEvidenceErrors).toBeUndefined();
+  });
+
+  // ── 8b. PASSED canonical tool with summaryMode='none' but MISSING noSummaryReason: REJECTED ──
+  // The e6dc relaxation only admits PASSED+none when noSummaryReason is non-empty.
+  // Missing or empty noSummaryReason on a PASSED+none handle is still rejected.
+
+  it('rejects a PASSED canonical-path tool with summaryMode="none" but missing noSummaryReason', async () => {
+    const script = `
+const fs = require('fs');
+const path = require('path');
+const outputDir = process.env['${EnvVars.TOOL_OUTPUT_DIR}'];
+const outputRoot = path.join(process.env['${EnvVars.PROJECT_ROOT}'], '.pi/tool-output');
+const artifactPath = path.join(outputDir, 'result.json');
+fs.writeFileSync(artifactPath, JSON.stringify({ ok: true }));
+const handle = {
+  schemaVersion: '${TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION}',
+  toolName: 'canonical_fixture',
+  invocationId: 'inv-none-no-reason',
+  runStatus: 'PASSED',
+  semanticArtifactPath: artifactPath,
+  toolOutputRoot: outputRoot,
+  summaryMode: 'none',
+  // noSummaryReason intentionally absent
   admittedHarnessFingerprint: 'sha256:test-fingerprint',
   admittedExecutionBoundary: 'bead:bd-1/state:Planning/action:a1',
 };
@@ -462,7 +502,7 @@ process.stdout.write(JSON.stringify({ evidenceHandle: handle }));
     expect(result.status).toBe(ToolResultStatus.REJECTED);
     expect((result as any).canonicalEvidenceErrors).toBeDefined();
     expect((result as any).canonicalEvidenceErrors.some(
-      (e: string) => e.includes('summaryMode') || e.includes('rtkSummary') || e.includes('summary')
+      (e: string) => e.includes('noSummaryReason') || e.includes('summaryMode') || e.includes('summary')
     )).toBe(true);
   });
 
