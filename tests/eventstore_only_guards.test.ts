@@ -128,6 +128,33 @@ const EXPECTED_MUTATING_BEADS_COMMANDS = new Set([
   'BeadsCliCommand.UPDATE'
 ]);
 
+/**
+ * Approved usages of `--metadata` in src/ that are NOT runtime-state writes.
+ *
+ * Rationale: `bd create --metadata <json>` sets initial metadata at bead
+ * creation time. This is categorically different from `bd update --metadata`
+ * (which would overwrite metadata at runtime, leaking statechart state into
+ * Beads native storage). The create path is the only legitimate user of the
+ * `--metadata` flag; every other occurrence is a violation.
+ *
+ * Each entry is a (file, textSubstring) pair. A source match is allowlisted
+ * when both the file matches AND the line text contains the substring. This
+ * guards against someone sneaking a new `update --metadata` call into bd.ts
+ * alongside the approved create-path line.
+ */
+const METADATA_CREATE_ALLOWLIST: Array<{ file: string; textContains: string }> = [
+  // Parameter description in BD_CREATE tool spec — documents the --metadata flag.
+  { file: 'src/plugins/bd.ts', textContains: 'Initial metadata to attach via --metadata JSON' },
+  // Actual create-path invocation: args already start with ['create', ...].
+  { file: 'src/plugins/bd.ts', textContains: "args.push('--metadata'" },
+];
+
+function isAllowlistedMetadataCreateUsage(match: SourceMatch): boolean {
+  return METADATA_CREATE_ALLOWLIST.some(
+    entry => match.file === entry.file && match.text.includes(entry.textContains)
+  );
+}
+
 // ─── tests ───────────────────────────────────────────────────────────────────
 
 describe('EventStore DI guards', () => {
@@ -233,8 +260,12 @@ describe('EventStore-only guard 3: no metadata write commands in src/ or harness
     // This catches constructions like `['update', beadId, '--metadata', ...]`.
     // The pattern requires a word boundary or quote boundary to avoid false-positives
     // on field names like `metadata:` or `metadata =`.
+    //
+    // Exception: `bd create --metadata <json>` sets initial metadata at creation
+    // time and does NOT write runtime statechart state. Those lines are listed in
+    // METADATA_CREATE_ALLOWLIST and are excluded from violations.
     const pattern = /['"`\s]--metadata\b/;
-    const violations = scanSourceFiles(pattern);
+    const violations = scanSourceFiles(pattern).filter(m => !isAllowlistedMetadataCreateUsage(m));
     const formatted = violations.map(v => `  ${v.file}:${v.line}  ${v.text}`);
     expect(
       formatted,
@@ -402,8 +433,11 @@ describe('EventStore-only guard 5: MUTATING_BEADS_COMMANDS membership is exactly
     // Catches patterns like: runBd(client, store, ['update', id, '--metadata', ...])
     // The comment-aware scanner skips comment lines so a commented-out example
     // would not trigger the guard.
+    //
+    // Exception: `bd create --metadata <json>` is the only approved use of
+    // --metadata; those lines are allowlisted in METADATA_CREATE_ALLOWLIST.
     const pattern = /['"`\s]--metadata\b/;
-    const violations = scanSourceFiles(pattern);
+    const violations = scanSourceFiles(pattern).filter(m => !isAllowlistedMetadataCreateUsage(m));
     const formatted = violations.map(v => `  ${v.file}:${v.line}  ${v.text}`);
     expect(
       formatted,
