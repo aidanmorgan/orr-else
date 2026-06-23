@@ -340,6 +340,18 @@ function statusFor(issue: BeadsIssueRecord, metadata: HarnessBeadMetadata): stri
  *  Exported so myv3.3/myv3.4 write-guard beads can reuse this set. */
 export const RESERVED_BEAD_METADATA_KEYS = new Set(['orr_else']);
 
+/** Fail-closed guard: throws if any of the supplied keys is in the reserved set.
+ *  Call BEFORE issuing any bd mutation to ensure no partial write happens. */
+function assertNoReservedMetadataKeys(keys: string[]): void {
+  const reserved = keys.filter(k => RESERVED_BEAD_METADATA_KEYS.has(k));
+  if (reserved.length > 0) {
+    throw new Error(
+      `bd_update_status: writing reserved metadata key(s) is not allowed: ${reserved.join(', ')}. ` +
+      `Reserved keys (${[...RESERVED_BEAD_METADATA_KEYS].join(', ')}) are managed by the runtime projection.`
+    );
+  }
+}
+
 /** Strip reserved keys from raw bead metadata before surfacing to callers.
  *  Exported for reuse by write-guard beads (myv3.3, myv3.4). */
 export function stripReservedMetadataKeys(
@@ -560,13 +572,35 @@ async function getIssue(client: BeadsClient, eventStore: EventStore, id: string,
   return issue as BeadsIssueRecord;
 }
 
-async function updateIssueStatus(client: BeadsClient, eventStore: EventStore, id: string, status: BeadStatus | undefined, notes: string | undefined, env: RuntimeEnvironment | undefined, root: string): Promise<Bead | null> {
+async function updateIssueStatus(client: BeadsClient, eventStore: EventStore, id: string, status: BeadStatus | undefined, notes: string | undefined, env: RuntimeEnvironment | undefined, root: string, setMetadata?: Record<string, string>, unsetMetadata?: string[]): Promise<Bead | null> {
   Logger.info(Component.BEADS_CLI, 'Updating issue status', { id, status, notes });
+
+  // Fail-closed guard: reject reserved keys before any bd call.
+  if (setMetadata) assertNoReservedMetadataKeys(Object.keys(setMetadata));
+  if (unsetMetadata) assertNoReservedMetadataKeys(unsetMetadata);
+
+  // Build the metadata flags once; reused on both paths.
+  const metadataFlags: string[] = [];
+  if (setMetadata) {
+    for (const [k, v] of Object.entries(setMetadata)) {
+      metadataFlags.push('--set-metadata', `${k}=${v}`);
+    }
+  }
+  if (unsetMetadata) {
+    for (const k of unsetMetadata) {
+      metadataFlags.push('--unset-metadata', k);
+    }
+  }
+
   if (status === BeadStatus.COMPLETED) {
     const args = ['close', id];
     if (notes) args.push('--reason', notes);
     await runBd(client, eventStore, args, { env, root });
     await eventStore.record(DomainEventName.BEAD_CLOSED, { beadId: id, status, notes });
+    // bd close does not support metadata flags; apply them via a follow-up bd update.
+    if (metadataFlags.length > 0) {
+      await runBd(client, eventStore, ['update', id, ...metadataFlags], { env, root });
+    }
     return normalizeIssue(eventStore, await getIssue(client, eventStore, id, env ?? nodeRuntimeEnvironment, root));
   }
 
@@ -577,6 +611,7 @@ async function updateIssueStatus(client: BeadsClient, eventStore: EventStore, id
     args.push('--status', BeadsIssueStatus.OPEN);
   }
   if (notes) args.push('--append-notes', notes);
+  args.push(...metadataFlags);
   await runBd(client, eventStore, args, { env, root });
   await eventStore.record(DomainEventName.BEAD_STATUS_UPDATED, { beadId: id, status, notes });
   return normalizeIssue(eventStore, await getIssue(client, eventStore, id, env ?? nodeRuntimeEnvironment, root));
@@ -921,14 +956,16 @@ export function createBdPlugin(eventStore: EventStore, env: RuntimeEnvironment =
       // Coarse Beads mapping: COMPLETED→bd close; BLOCKED/DEFERRED→bd update --status <value>;
       // all others (READY/IN_PROGRESS/FAILED)→bd update --status open.
       // Free-form statechart state names (e.g. "Planning", "Implementation") are REJECTED.
-      description: 'Transition a Bead to a coarse lifecycle status. Accepted values: ready, in_progress, completed, blocked, deferred, failed. BOUNDARY: only coarse BeadStatus values are accepted — never statechart state names (e.g. "Planning"). Runtime statechart state lives exclusively in the event store.',
+      description: 'Transition a Bead to a coarse lifecycle status. Accepted values: ready, in_progress, completed, blocked, deferred, failed. BOUNDARY: only coarse BeadStatus values are accepted — never statechart state names (e.g. "Planning"). Runtime statechart state lives exclusively in the event store. Optional setMetadata/unsetMetadata pass opaque key=value flags to bd (bd performs its own bool/int inference). Writing reserved key "orr_else" via setMetadata or unsetMetadata throws fail-closed.',
       parameters: Type.Object({
         id: Type.String({ description: 'The ID of the Bead' }),
         status: Type.String({ description: 'Coarse BeadStatus: ready, in_progress, completed, blocked, deferred, or failed. Statechart state names are rejected.' }),
-        notes: Type.Optional(Type.String({ description: 'Transition notes' }))
+        notes: Type.Optional(Type.String({ description: 'Transition notes' })),
+        setMetadata: Type.Optional(Type.Record(Type.String(), Type.String(), { description: 'Key-value pairs to set as Bead metadata via --set-metadata k=v. Reserved key "orr_else" is rejected fail-closed. bd performs its own bool/int inference on values.' })),
+        unsetMetadata: Type.Optional(Type.Array(Type.String(), { description: 'Metadata keys to remove via --unset-metadata k. Reserved key "orr_else" is rejected fail-closed.' }))
       }),
       execute: async (params: unknown) => {
-        const { id, status, notes } = (params && typeof params === 'object' ? params : {}) as { id: string; status: string; notes?: string };
+        const { id, status, notes, setMetadata, unsetMetadata } = (params && typeof params === 'object' ? params : {}) as { id: string; status: string; notes?: string; setMetadata?: Record<string, string>; unsetMetadata?: string[] };
         // BEAD D guard: reject free-form statechart state names at the tool boundary.
         // Only coarse BeadStatus values are forwarded to bd to preserve the invariant
         // that Beads never holds runtime statechart state.
@@ -940,7 +977,7 @@ export function createBdPlugin(eventStore: EventStore, env: RuntimeEnvironment =
             `Runtime statechart state (e.g. "Planning") must NOT be written to Beads — it lives only in the event store.`
           );
         }
-        const bead = await updateIssueStatus(client, eventStore, id, status as BeadStatus, notes, env, root);
+        const bead = await updateIssueStatus(client, eventStore, id, status as BeadStatus, notes, env, root, setMetadata, unsetMetadata);
         // Minimal ack — full record available via bd_get_bead / bd_get_state_chart.
         return { id, status: bead?.status ?? status };
       }
