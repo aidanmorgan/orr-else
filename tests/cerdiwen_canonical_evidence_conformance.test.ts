@@ -218,8 +218,15 @@ describe('Block B: classification coverage with real cerdiwen extension', () => 
     if (!installedContract) return;
     const registered = installedContract.conformanceFixtures.toolClassifications();
     const result = checkToolClassificationCoverage(registered, derivedRequiredNames);
-    // auto_fix and codemod are KNOWN extras (declared for summary-capability coverage, not required tools)
-    const KNOWN_EXTRA_TOOLS = new Set(['auto_fix', 'codemod']);
+    // auto_fix and codemod are KNOWN extras (declared for summary-capability coverage, not required tools).
+    // git_history, add_checklist_item, tick_items, submit_review_artifact are harness built-ins:
+    //   v2 harness.yaml removes them from requiredTools (they cannot appear there in v2 because
+    //   they are not in config.tools), but cerdiwen's extension still registers classifications for
+    //   them. They remain "extras" rather than required-tool entries post-v2 migration.
+    const KNOWN_EXTRA_TOOLS = new Set([
+      'auto_fix', 'codemod',
+      'git_history', 'add_checklist_item', 'tick_items', 'submit_review_artifact',
+    ]);
     const unexpectedExtras = result.extra.filter((n) => !KNOWN_EXTRA_TOOLS.has(n));
     expect(result.missing, `Missing classifications: ${result.missing.join(', ')}`).toHaveLength(0);
     expect(unexpectedExtras, `Unexpected extras: ${unexpectedExtras.join(', ')}`).toHaveLength(0);

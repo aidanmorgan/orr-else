@@ -838,11 +838,17 @@ describe('D: CERDIWEN CONSUMING-PROJECT FIXTURE — read-only harness.yaml + cla
     if (!fs.existsSync(CERDIWEN_HARNESS_YAML)) return null;
     const { parse } = await import('yaml');
     const content = fs.readFileSync(CERDIWEN_HARNESS_YAML, 'utf8');
-    return parse(content) as {
-      tools?: Array<{ name: string; type?: string }>;
-      states: Record<string, {
-        requiredTools?: Array<string | { name: string; expectsVerify?: boolean }>;
-      }>;
+    const raw = parse(content) as Record<string, unknown>;
+    // v2 harness.yaml tools is a map; normalize to array form.
+    const rawTools = raw.tools;
+    const tools: Array<{ name: string; type?: string }> = !rawTools
+      ? []
+      : Array.isArray(rawTools)
+        ? rawTools as Array<{ name: string; type?: string }>
+        : Object.entries(rawTools as Record<string, Record<string, unknown>>).map(([name, cfg]) => ({ name, ...(cfg as object) })) as Array<{ name: string; type?: string }>;
+    return {
+      tools,
+      states: (raw.states ?? {}) as Record<string, { requiredTools?: Array<string | { name: string; expectsVerify?: boolean }> }>,
     };
   }
 

@@ -69,6 +69,16 @@ function emptyCatalog(): ToolSurfaceCatalog {
   return buildToolSurfaceCatalog(emptyConfig(), [], []);
 }
 
+/**
+ * Normalize a parsed harness.yaml `tools` field to array form.
+ * v1 has tools as array; v2 uses a map. Tests that call parseYaml() directly see raw YAML shape.
+ */
+function normalizeToolsV2(raw: unknown): Array<{ name: string; type?: string; [key: string]: unknown }> {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw as any[];
+  return Object.entries(raw as Record<string, Record<string, unknown>>).map(([name, cfg]) => ({ name, ...cfg }));
+}
+
 /** Non-marker schema ids that must be reachable in the registry. */
 function isRealSchemaId(id: string): boolean {
   return id !== ToolSchemaId.NOT_CALLABLE && id !== ToolSchemaId.SUMMARY_MODE_NONE;
@@ -408,8 +418,7 @@ describe('tool schema contract — cerdiwen fixture admission (AC6)', () => {
   it.skipIf(!cerdiwenPresent)('cerdiwen harness.yaml parses and contains tsProjectTools', () => {
     const rawYaml = fs.readFileSync(path.join(CERDIWEN_ROOT, 'harness.yaml'), 'utf8');
     const config = parseYaml(rawYaml) as Record<string, unknown>;
-    const tools = config.tools as unknown[];
-    expect(Array.isArray(tools)).toBe(true);
+    const tools = normalizeToolsV2(config.tools);
     const tsProjectTools = tools.filter((t): t is { name: string; type: string } =>
       typeof t === 'object' && t !== null && (t as Record<string, unknown>).type === 'tsProjectTool'
     );
@@ -419,7 +428,7 @@ describe('tool schema contract — cerdiwen fixture admission (AC6)', () => {
   it.skipIf(!cerdiwenPresent)('cerdiwen tsProjectTools are admitted as PROJECT_TOOL entries with canonical schema ids', () => {
     const rawYaml = fs.readFileSync(path.join(CERDIWEN_ROOT, 'harness.yaml'), 'utf8');
     const yamlConfig = parseYaml(rawYaml) as Record<string, unknown>;
-    const toolDefs = (yamlConfig.tools as unknown[] ?? []).filter(
+    const toolDefs = normalizeToolsV2(yamlConfig.tools).filter(
       (t): t is { name: string; type: string } =>
         typeof t === 'object' && t !== null && (t as Record<string, unknown>).type === 'tsProjectTool'
     );
@@ -444,7 +453,7 @@ describe('tool schema contract — cerdiwen fixture admission (AC6)', () => {
   it.skipIf(!cerdiwenPresent)('cerdiwen catalog passes the startup lint with zero violations', () => {
     const rawYaml = fs.readFileSync(path.join(CERDIWEN_ROOT, 'harness.yaml'), 'utf8');
     const yamlConfig = parseYaml(rawYaml) as Record<string, unknown>;
-    const toolDefs = (yamlConfig.tools as unknown[] ?? []).filter(
+    const toolDefs = normalizeToolsV2(yamlConfig.tools).filter(
       (t): t is { name: string; type: string } =>
         typeof t === 'object' && t !== null && (t as Record<string, unknown>).type === 'tsProjectTool'
     );
@@ -463,7 +472,7 @@ describe('tool schema contract — cerdiwen fixture admission (AC6)', () => {
   it.skipIf(!cerdiwenPresent)('validateToolSchemaContracts returns zero violations for cerdiwen catalog', () => {
     const rawYaml = fs.readFileSync(path.join(CERDIWEN_ROOT, 'harness.yaml'), 'utf8');
     const yamlConfig = parseYaml(rawYaml) as Record<string, unknown>;
-    const toolDefs = (yamlConfig.tools as unknown[] ?? []).filter(
+    const toolDefs = normalizeToolsV2(yamlConfig.tools).filter(
       (t): t is { name: string; type: string } =>
         typeof t === 'object' && t !== null && (t as Record<string, unknown>).type === 'tsProjectTool'
     );

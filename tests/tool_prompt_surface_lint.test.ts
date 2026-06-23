@@ -51,6 +51,16 @@ function emptyCatalog(): ToolSurfaceCatalog {
   return buildToolSurfaceCatalog(emptyConfig(), [], []);
 }
 
+/**
+ * Normalize a parsed harness.yaml `tools` field to array form.
+ * v1 has tools as array; v2 uses a map. Tests that call parseYaml() directly see raw YAML shape.
+ */
+function normalizeToolsV2(raw: unknown): Array<{ name: string; type?: string; observeOnly?: boolean; [key: string]: unknown }> {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw as any[];
+  return Object.entries(raw as Record<string, Record<string, unknown>>).map(([name, cfg]) => ({ name, ...cfg }));
+}
+
 /** Build a minimal ToolSurfaceEntry for testing. */
 function makeEntry(overrides: Partial<ToolSurfaceEntry>): ToolSurfaceEntry {
   return {
@@ -539,10 +549,10 @@ describe('Cerdiwen fixture admission — prompt-surface lint (zog2.13)', () => {
     () => {
       const raw = fs.readFileSync(CERDIWEN_HARNESS_YAML, 'utf-8');
       const parsed = parseYaml(raw) as {
-        tools?: Array<{ name: string; type?: string; observeOnly?: boolean }>;
+        tools?: unknown;
         settings?: { pi?: { tools?: string[] } };
       };
-      const tools = parsed.tools || [];
+      const tools = normalizeToolsV2(parsed.tools);
       const piToolNames = parsed.settings?.pi?.tools ?? [];
       const minimalConfig: HarnessConfig = {
         version: 1,
@@ -580,10 +590,10 @@ describe('Cerdiwen fixture admission — prompt-surface lint (zog2.13)', () => {
     () => {
       const raw = fs.readFileSync(CERDIWEN_HARNESS_YAML, 'utf-8');
       const parsed = parseYaml(raw) as {
-        tools?: Array<{ name: string; type?: string; observeOnly?: boolean }>;
+        tools?: unknown;
         settings?: { pi?: { tools?: string[] } };
       };
-      const tools = parsed.tools || [];
+      const tools = normalizeToolsV2(parsed.tools);
       const piToolNames = parsed.settings?.pi?.tools ?? [];
       const minimalConfig: HarnessConfig = {
         version: 1,

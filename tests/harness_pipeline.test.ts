@@ -57,6 +57,16 @@ function minimalConfig(): HarnessConfig {
   } as unknown as HarnessConfig;
 }
 
+/**
+ * Normalize a parsed harness.yaml `tools` field to array form.
+ * v1 has tools as array; v2 uses a map. Tests that call parseYaml() directly see raw YAML shape.
+ */
+function normalizeToolsV2(raw: unknown): Array<{ name: string; type?: string; [key: string]: unknown }> {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw as any[];
+  return Object.entries(raw as Record<string, Record<string, unknown>>).map(([name, cfg]) => ({ name, ...cfg }));
+}
+
 /** A config with verifiers configured on one state. */
 function configWithVerifiers(): HarnessConfig {
   return {
@@ -790,7 +800,7 @@ describe('Cerdiwen — pipeline stage mapping (read-only fixture)', () => {
     () => {
       const raw = fs.readFileSync(CERDIWEN_HARNESS_YAML, 'utf-8');
       const parsed = parseYaml(raw) as Record<string, unknown>;
-      const tools = ((parsed['tools'] ?? []) as Array<{ name: string; type?: string }>);
+      const tools = normalizeToolsV2(parsed['tools']) as Array<{ name: string; type?: string }>;
 
       // All project tools are admitted via TOOL_CALL_ADMISSION (LOOP_DETECTION,
       // TOOL_PAYLOAD_BUDGET, TERMINAL_FAILURE_LIMIT). The descriptor owns them.

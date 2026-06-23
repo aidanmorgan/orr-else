@@ -577,14 +577,31 @@ describe('AC4: Cerdiwen harness.yaml validates against the packaged (Orr Else) s
 
   it.skipIf(!cerdiwenExists)('cerdiwen/harness.yaml validates against the packaged Orr Else schema (AC4 core)', () => {
     const raw = fs.readFileSync(CERDIWEN_HARNESS_YAML, 'utf8');
-    const parsed = parseYaml(raw) as unknown;
+    const parsed = parseYaml(raw) as Record<string, unknown>;
+
+    // v2 harness.yaml uses map-form for tools/validationGates/state actions.
+    // ConfigLoader.normalizeV2MapCollections converts map→array BEFORE AJV schema validation.
+    // Replicate that normalization here so the schema validator sees the normalized (array) form.
+    function mapToArray(map: unknown, nameKey: string): unknown[] {
+      if (!map || Array.isArray(map)) return (map as unknown[]) ?? [];
+      return Object.entries(map as Record<string, Record<string, unknown>>).map(([k, v]) => ({ [nameKey]: k, ...v }));
+    }
+
+    const normalized: Record<string, unknown> = { ...parsed };
+    normalized['tools'] = mapToArray(parsed['tools'], 'name');
+    normalized['validationGates'] = mapToArray(parsed['validationGates'], 'id');
+    const states = (parsed['states'] ?? {}) as Record<string, Record<string, unknown>>;
+    const normalizedStates: Record<string, Record<string, unknown>> = {};
+    for (const [stateId, stateDef] of Object.entries(states)) {
+      normalizedStates[stateId] = { ...stateDef, actions: mapToArray(stateDef['actions'], 'id') };
+    }
+    normalized['states'] = normalizedStates;
 
     const packaged = loadPackagedSchema();
     const validate = makeAjvValidator(packaged);
-    const ok = validate(parsed);
+    const ok = validate(normalized);
 
     if (!ok) {
-      // Surface the specific errors for easy debugging
       const errors = (validate.errors ?? []).map(e =>
         `  ${e.instancePath || '(root)'}: ${e.message} (${JSON.stringify(e.params)})`
       ).join('\n');

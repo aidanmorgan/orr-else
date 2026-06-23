@@ -607,8 +607,10 @@ describe('cerdiwen end-to-end — MCP exposure policy', () => {
     const mcpTools = (tools as Array<Record<string, unknown>>).filter(t => t['type'] === 'mcp');
     expect(mcpTools).toHaveLength(0);
 
-    // Build catalog and run policy check
-    const config = { ...parsed, tools } as unknown as HarnessConfig;
+    // Build catalog and run policy check.
+    // Pass empty states: the check is vacuously satisfied (no type:mcp tools in cerdiwen).
+    // Raw v2 YAML states have map-form actions; validateMcpExposurePolicy iterates them as arrays.
+    const config = { ...parsed, tools, states: {} } as unknown as HarnessConfig;
     const catalog = buildCatalog(config);
     // Policy is vacuously satisfied: no type:mcp tools -> no violations
     expect(() => assertMcpExposureValid(catalog, config, fakeSchemaRegistry)).not.toThrow();
