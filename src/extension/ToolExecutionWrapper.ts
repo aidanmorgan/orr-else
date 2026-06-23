@@ -389,8 +389,8 @@ export function wrapPluginTool(
             cached: true,
             cacheAgeMs: ageMs
           }).catch(() => {});
-          // s3wp.16: record token accounting for cached result — fire-and-forget, never blocks.
-          void services.eventStore.record(DomainEventName.TOKEN_USAGE_RECORDED, buildToolTokenAccounting(
+          // s3wp.16: record payload accounting for cached result — fire-and-forget, never blocks.
+          void services.eventStore.record(DomainEventName.TOOL_PAYLOAD_ACCOUNTED, buildToolTokenAccounting(
             tool.name, beadId,
             process.env[EnvVars.STATE_ID] || session.activeRun?.stateId,
             process.env[EnvVars.ACTION_ID] || session.activeRun?.action?.id,
@@ -714,9 +714,9 @@ export function wrapPluginTool(
           // 0yt5.27: raw persistence + typed ToolResultBase event already happened
           // inside tracedExecute (success branch). No second persist here — the
           // single PROJECT-scoped tool-output archive is written exactly once.
-          // s3wp.16: record per-tool model-facing token estimate as telemetry — fire-and-forget.
+          // s3wp.16: record per-tool payload accounting as telemetry — fire-and-forget.
           // Does NOT mutate `result`; accounting is harness-side only.
-          void services.eventStore.record(DomainEventName.TOKEN_USAGE_RECORDED, buildToolTokenAccounting(
+          void services.eventStore.record(DomainEventName.TOOL_PAYLOAD_ACCOUNTED, buildToolTokenAccounting(
             tool.name, beadId, stateIdForPersist, actionIdForPersist, result, false, currentInvocationId
           )).catch(() => {});
 

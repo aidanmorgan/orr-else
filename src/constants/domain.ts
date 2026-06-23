@@ -218,7 +218,6 @@ export enum DomainEventName {
   TEAMMATE_SPAWN_FAILED = 'TEAMMATE_SPAWN_FAILED',
   TEAMMATE_SPAWN_REJECTED = 'TEAMMATE_SPAWN_REJECTED',
   TEAMMATE_SPAWN_STARTED = 'TEAMMATE_SPAWN_STARTED',
-  TOKEN_USAGE_RECORDED = 'TOKEN_USAGE_RECORDED',
   /**
    * pi-experiment-6q0y.15: model-turn token/cost accounting. Distinct from
    * TOOL_PAYLOAD_ACCOUNTED — this records provider-reported usage for one
@@ -236,7 +235,7 @@ export enum DomainEventName {
   /**
    * pi-experiment-6q0y.9: cache-hit observability keyed by prompt digest.
    *
-   * Emitted alongside TOKEN_USAGE_RECORDED when a turn reports non-zero
+   * Emitted alongside MODEL_TURN_USAGE_RECORDED when a turn reports non-zero
    * cache-read or cache-write token counts. Carries the stable prompt digest
    * (stableBlockDigestId) + cache/input token counts so cache-hit ratios are
    * computable per digest WITHOUT logging prompt bodies.

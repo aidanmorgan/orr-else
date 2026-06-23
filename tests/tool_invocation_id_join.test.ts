@@ -196,7 +196,7 @@ function readEventStoreLinesForJoinTest(dir: string): Array<Record<string, unkno
 const HEADLESS_CTX_FOR_JOIN = { hasUI: false, shutdown: () => {} } as any;
 
 describe('toolInvocationId join — plugin tool (AC1 + AC3)', () => {
-  it('STARTED, SUCCEEDED, and TOKEN_USAGE_RECORDED events share the same non-empty toolInvocationId', async () => {
+  it('STARTED, SUCCEEDED, and TOOL_PAYLOAD_ACCOUNTED events share the same non-empty toolInvocationId', async () => {
     const previousCwd = process.cwd();
     const previousEnv = {
       workerMode: process.env[EnvVars.WORKER_MODE],
@@ -272,7 +272,7 @@ states:
           && e.data?.tool === 'probe_join_tool'
       );
       const tokenUsage = events.filter(
-        (e: any) => e.type === DomainEventName.TOKEN_USAGE_RECORDED && e.data?.tool === 'probe_join_tool'
+        (e: any) => e.type === DomainEventName.TOOL_PAYLOAD_ACCOUNTED && e.data?.tool === 'probe_join_tool'
       );
 
       // Exactly one of each
