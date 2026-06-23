@@ -708,6 +708,7 @@ describe('amq0.3 SELF-VERIFY — global Logger NOT called when per-runtime logge
       filesProcessed: 0, eventsKept: 0, eventsDropped: 0,
       bytesReclaimed: 0, errors: 0,
       compactedFileBasenames: new Set<string>(),
+      droppedAccountingEvents: [],
     };
     const stubRecorder = { record: async () => {} };
 
@@ -730,6 +731,7 @@ describe('amq0.3 SELF-VERIFY — global Logger NOT called when per-runtime logge
       filesProcessed: 1, eventsKept: 10, eventsDropped: 5,
       bytesReclaimed: 200, errors: 0,
       compactedFileBasenames: new Set(['events.jsonl']),
+      droppedAccountingEvents: [],
     }, mockLogger);
 
     expect(mockLogger.calls.some(([level]) => level === 'info')).toBe(true);

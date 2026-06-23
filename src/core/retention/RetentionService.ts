@@ -26,6 +26,7 @@ import {
   type CompactionRunSummary,
   type CompactionReplayVerifier,
 } from './EventLogCompactor.js';
+import { reduceToBudgetLedger } from '../BudgetLedger.js';
 import { reconstructReplayEvidence } from './ReplayEvidenceReconstruction.js';
 import {
   reportRetentionResult,
@@ -160,6 +161,7 @@ export class RetentionService {
       compactedFileBasenames: new Set<string>(),
       handleBearingEventsRetained: 0,
       replayQuarantineCount: 0,
+      droppedAccountingEvents: [],
     };
 
     if (this.config.compactionEnabled) {
@@ -204,6 +206,23 @@ export class RetentionService {
         compactionSummary.compactedFileBasenames,
         (msg, meta) => this.logger.warn(Component.RETENTION, msg, meta)
       );
+
+      // ── Budget ledger rollup emit ─────────────────────────────────────────
+      // Reduce the accounting events that were just compacted away into
+      // BUDGET_LEDGER_ROLLUP records and persist them. This is the live emit
+      // path: totals become durable before the verbose events are gone.
+      //
+      // Idempotency: on re-run the accounting events are already absent (dropped
+      // in the previous pass). BUDGET_LEDGER_ROLLUP is REPLAY_CRITICAL so it is
+      // never dropped. No double-counting is possible across runs.
+      if (compactionSummary.droppedAccountingEvents.length > 0) {
+        const rollups = reduceToBudgetLedger(compactionSummary.droppedAccountingEvents);
+        for (const rollup of rollups.values()) {
+          await this.eventPort.record('BUDGET_LEDGER_ROLLUP', rollup as unknown as Record<string, unknown>).catch((error: unknown) => {
+            this.logger.warn(Component.RETENTION, 'Failed to record BUDGET_LEDGER_ROLLUP event', { error: String(error) });
+          });
+        }
+      }
 
       logCompactionResult(compactionSummary, this.logger);
     }

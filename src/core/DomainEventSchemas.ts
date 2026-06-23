@@ -685,6 +685,21 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
     optionalFields: []
   },
 
+  // pi-experiment-6q0y.19: durable budget ledger rollup.
+  // REPLAY-CRITICAL: must survive retention compaction so operators retain durable
+  //   accounting totals after verbose MODEL_TURN_USAGE_RECORDED / TOOL_PAYLOAD_ACCOUNTED
+  //   events are compacted away. rollupDigest is a deterministic SHA-256 over the
+  //   dimension key + numeric totals — enables replay idempotency (same raw events
+  //   → same digest). NO prompt body or raw tool output is ever included.
+  // Optional fields: model/provider/tool (absent when not applicable to the dimension
+  //   slice — e.g. a tool-only rollup has no model, a model-turn-only rollup has no tool),
+  //   stableDigest (absent when no prompt digest was recorded for the run).
+  [DomainEventName.BUDGET_LEDGER_ROLLUP]: {
+    version: 1,
+    replayImpact: 'CRITICAL',
+    optionalFields: ['model', 'provider', 'tool', 'stableDigest']
+  },
+
   // pi-experiment-6q0y.47: Pipeline stage rejection audit event.
   // DIAGNOSTIC ONLY — emitted alongside existing rejection paths for structured
   //   audit and replay without changing control flow (AC3 no-behavior-change).
@@ -1156,6 +1171,20 @@ export const DOMAIN_EVENT_SCHEMAS: Readonly<Record<string, readonly string[]>> =
   // DIAGNOSTIC ONLY — no state mutation (AC2 — warning only, no restart).
   [DomainEventName.CONTEXT_COMPACTION_WARNING]: [
     'beadId', 'stateId', 'compactionCount', 'warnThreshold'
+  ],
+
+  // pi-experiment-6q0y.19: durable budget ledger rollup.
+  // REPLAY-CRITICAL. Required: sessionId (coordinator session), beadId, stateId,
+  //   actionId, workerId, inputTokens, outputTokens, cacheReadTokens,
+  //   cacheWriteTokens, totalTokens, toolPayloadBytes, toolPayloadTokens,
+  //   costTotal, rollupDigest (deterministic SHA-256 over dimension key + totals).
+  // Optional: model, provider, tool, stableDigest (absent when not applicable to
+  //   the dimension slice — tool-only rollups omit model; model-turn-only omit tool).
+  [DomainEventName.BUDGET_LEDGER_ROLLUP]: [
+    'sessionId', 'beadId', 'stateId', 'actionId', 'workerId',
+    'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens',
+    'totalTokens', 'toolPayloadBytes', 'toolPayloadTokens', 'costTotal',
+    'rollupDigest'
   ],
 
   // pi-experiment-6q0y.47: Pipeline stage rejection audit event.

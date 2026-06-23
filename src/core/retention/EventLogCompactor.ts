@@ -12,6 +12,7 @@ import * as path from 'path';
 import * as readline from 'readline';
 import { DomainEventName, REPLAY_CRITICAL_EVENT_TYPES } from '../../constants/domain.js';
 import { TOOL_EVIDENCE_HANDLE_SCHEMA_VERSION } from '../ToolEvidenceHandle.js';
+import type { AccountingEventInput } from '../BudgetLedger.js';
 import { EventStoreDefaults } from '../../constants/infra.js';
 import { BeadEventIndex } from '../BeadEventIndex.js';
 import { JsonlEventLog } from '../JsonlEventLog.js';
@@ -43,6 +44,12 @@ export interface CompactionRunSummary {
    * (missing, tampered, or hash-mismatched). Zero when no replayVerifier is wired.
    */
   replayQuarantineCount: number;
+  /**
+   * All accounting events (MODEL_TURN_USAGE_RECORDED, TOOL_PAYLOAD_ACCOUNTED) that
+   * were dropped during this compaction run. The caller (RetentionService) reduces
+   * these into BUDGET_LEDGER_ROLLUP events before the verbose records are gone.
+   */
+  droppedAccountingEvents: AccountingEventInput[];
 }
 
 /**
@@ -130,19 +137,19 @@ export async function compactJsonlFile(
   liveBeadIds: Set<string>,
   warn: LogFn = noop,
   replayVerifier?: CompactionReplayVerifier,
-): Promise<{ eventsKept: number; eventsDropped: number; bytesReclaimed: number; handleBearingEventsRetained: number; replayQuarantineCount: number; error?: string }> {
+): Promise<{ eventsKept: number; eventsDropped: number; bytesReclaimed: number; handleBearingEventsRetained: number; replayQuarantineCount: number; droppedAccountingEvents: AccountingEventInput[]; error?: string }> {
   // Symlink safety: never rewrite through a symlink.
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(filePath);
   } catch {
-    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, replayQuarantineCount: 0, error: 'stat failed' };
+    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, replayQuarantineCount: 0, droppedAccountingEvents: [], error: 'stat failed' };
   }
   if (stat.isSymbolicLink()) {
-    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, replayQuarantineCount: 0 };
+    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, replayQuarantineCount: 0, droppedAccountingEvents: [] };
   }
   if (!stat.isFile()) {
-    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, replayQuarantineCount: 0 };
+    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, replayQuarantineCount: 0, droppedAccountingEvents: [] };
   }
 
   const originalBytes = stat.size;
@@ -152,6 +159,7 @@ export async function compactJsonlFile(
   let eventsDropped = 0;
   let handleBearingEventsRetained = 0;
   let replayQuarantineCount = 0;
+  const droppedAccountingEvents: AccountingEventInput[] = [];
 
   try {
     const writeStream = fs.createWriteStream(tmpPath, { encoding: 'utf8' });
@@ -254,6 +262,21 @@ export async function compactJsonlFile(
           const eventMs = Date.parse(ts);
           if (!isNaN(eventMs) && nowMs - eventMs >= compactionWindowMs) {
             // Old non-critical event — compact away.
+            // Collect accounting events so the caller can fold them into a
+            // BUDGET_LEDGER_ROLLUP before the verbose records are gone.
+            if (
+              eventType === DomainEventName.MODEL_TURN_USAGE_RECORDED ||
+              eventType === DomainEventName.TOOL_PAYLOAD_ACCOUNTED
+            ) {
+              // The outer DomainEvent carries sessionId at the top level;
+              // AccountingEventInput mirrors that shape.
+              const rawEvent = event as { type: string; sessionId?: string; data?: Record<string, unknown> };
+              droppedAccountingEvents.push({
+                type: eventType,
+                sessionId: rawEvent.sessionId ?? '',
+                data: (rawEvent.data ?? {}) as Record<string, unknown>
+              });
+            }
             eventsDropped++;
             return;
           }
@@ -282,11 +305,11 @@ export async function compactJsonlFile(
     }
     const bytesReclaimed = Math.max(0, originalBytes - newStat.size);
 
-    return { eventsKept, eventsDropped, bytesReclaimed, handleBearingEventsRetained, replayQuarantineCount };
+    return { eventsKept, eventsDropped, bytesReclaimed, handleBearingEventsRetained, replayQuarantineCount, droppedAccountingEvents };
   } catch (error) {
     // Cleanup temp file if it exists.
     try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
-    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, replayQuarantineCount: 0, error: String(error) };
+    return { eventsKept: 0, eventsDropped: 0, bytesReclaimed: 0, handleBearingEventsRetained: 0, replayQuarantineCount: 0, droppedAccountingEvents: [], error: String(error) };
   }
 }
 
@@ -321,6 +344,7 @@ export async function runEventStoreCompaction(
     compactedFileBasenames: new Set<string>(),
     handleBearingEventsRetained: 0,
     replayQuarantineCount: 0,
+    droppedAccountingEvents: [],
   };
 
   // Fail-safe: skip if live-bead resolution failed.
@@ -367,6 +391,11 @@ export async function runEventStoreCompaction(
       summary.bytesReclaimed += result.bytesReclaimed;
       summary.handleBearingEventsRetained += result.handleBearingEventsRetained;
       summary.replayQuarantineCount += result.replayQuarantineCount;
+      // Accumulate dropped accounting events so RetentionService can fold them
+      // into BUDGET_LEDGER_ROLLUP entries before the verbose records are gone.
+      for (const ae of result.droppedAccountingEvents) {
+        summary.droppedAccountingEvents.push(ae);
+      }
       // Track which primary files were successfully rewritten so the caller can
       // invalidate any stale by-bead index markers that reference them.
       if (result.eventsDropped > 0) {
