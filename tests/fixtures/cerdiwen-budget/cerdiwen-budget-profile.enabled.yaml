@@ -1,0 +1,313 @@
+# Cerdiwen budget profile — ENABLED (pi-experiment-6q0y.20)
+#
+# This is a deliberately-opt-in reference fixture committed in the harness test
+# tree. It overlays all five budget dimensions onto a minimal valid harness that
+# uses cerdiwen's real state/tool/outcome vocabulary.
+#
+# Cerdiwen's live harness.yaml has ZERO budget keys (AC1/AC2/AC7 of 6q0y.20).
+# This fixture is used ONLY by the fixture test suite:
+#   tests/cerdiwen_budget_profile_fixture.test.ts
+#
+# All routes reference outcomes declared in the statechart vocabulary below so
+# startup lint passes (AC3/AC4 of 6q0y.48, AC7 of 6q0y.20).
+#
+# Five budget dimensions covered:
+#   1. providerBudget (enabled:true) — ProviderBudgetPreflight
+#   2. promptBudget — PromptBudgetAdmission (global + Implementation state override)
+#   3. runtimeBudget — RuntimeBudgetTracker (global + state + action scope overrides)
+#   4. toolPayloadBudget — ToolPayloadBudget default
+#   5. toolPayloadBudgetByTool — per-tool for codemap, reference_docs, run_quality_checks, pytest
+
+settings:
+  startState: RequirementsAnalysis
+  worktreePolicy:
+    default: always
+
+  # 1. Provider budget (enabled:true — ProviderBudgetPreflight)
+  providerBudget:
+    enabled: true
+    ceilings:
+      anthropic:
+        maxRequestBytes: 2097152        # 2 MiB
+        maxEstimatedInputTokens: 524288  # 512K tokens
+        maxRequestedOutputTokens: 32000
+        action: block
+      openai-codex:
+        maxRequestBytes: 4194304        # 4 MiB
+        maxEstimatedInputTokens: 1048576 # 1M tokens
+        maxRequestedOutputTokens: 65536
+        action: block
+
+  # 2. Prompt budget (global default — PromptBudgetAdmission)
+  promptBudget:
+    maxBytes: 524288    # 512 KiB
+    maxTokens: 131072   # 128K tokens
+    route: BLOCKED
+
+  # Named state override for Implementation (higher limit for the heavy-work state)
+  promptBudgetStateOverrides:
+    Implementation:
+      maxBytes: 1048576   # 1 MiB
+      maxTokens: 262144   # 256K tokens
+      route: BLOCKED
+
+  # 3. Runtime budget (global default — RuntimeBudgetTracker)
+  runtimeBudget:
+    maxModelCalls: 50
+    maxEstimatedInputTokens: 5000000
+    maxProviderTotalTokens: 10000000
+    maxWallClockMs: 3600000    # 1 hour
+    maxRetries: 10
+    maxToolFailures: 20
+    maxVerifierFailures: 5
+    maxToolPayloadBytes: 52428800  # 50 MiB cumulative
+    route: BLOCKED
+
+  # 4. Tool payload budget default (ToolPayloadBudget)
+  toolPayloadBudget:
+    maxBytes: 2097152   # 2 MiB per-result default
+    route: BLOCKED
+
+  # 5. Tool payload budget per-tool overrides (high-volume project tools)
+  toolPayloadBudgetByTool:
+    codemap:
+      maxBytes: 5242880     # 5 MiB — codemap can return large dependency graphs
+      route: BLOCKED
+    reference_docs:
+      maxBytes: 5242880     # 5 MiB — reference doc results can be large
+      route: BLOCKED
+    run_quality_checks:
+      maxBytes: 10485760    # 10 MiB — quality check output can be very large
+      route: QUALITY_GATE_FAILURE
+    pytest:
+      maxBytes: 10485760    # 10 MiB — pytest output can be very large
+      route: TEST_FAILURE
+
+# Statechart uses cerdiwen's real outcome vocabulary so all budget routes resolve
+statechart:
+  initialState: RequirementsAnalysis
+  terminalStates: [completed]
+  advanceOutcomes: [SUCCESS]
+  failedOutcomes:
+    - FAILURE
+    - REQUIREMENTS_DEFECT
+    - PLAN_DEFECT
+    - PLANNING_CHECKLIST_FAILURE
+    - PRE_REVIEW_DEFECT
+    - PRE_REVIEW_CHECKLIST_FAILURE
+    - IMPLEMENTATION_DEFECT
+    - IMPLEMENTATION_CHECKLIST_FAILURE
+    - QUALITY_GATE_FAILURE
+    - TEST_FAILURE
+    - TEST_CHANGE_FAILURE
+    - SUPPRESSION_FAILURE
+    - SECURITY_FAILURE
+  blockedOutcomes: [BLOCKED, EXTERNAL_BLOCKER]
+  customOutcomes: [REQUIREMENTS_CLARIFICATION_NEEDED]
+
+# Tool declarations mirror cerdiwen's real high-volume project tools.
+# Declared here so toolPayloadBudgetByTool lint can validate the tool names.
+tools:
+  - name: codemap
+    type: tsProjectTool
+    description: "Codemap tool"
+    cwd: worktree
+    allowCwdOverride: true
+    timeoutMs: 120000
+    wrapperTimeoutMs: 600000
+    serialize: true
+    sideEffectContract:
+      cancellationPolicy: not_supported
+      idempotencyClass: idempotent
+      serializationKey: codemap_backend
+      allowedInReadOnlyContext: true
+      safeForReadinessProbe: false
+
+  - name: reference_docs
+    type: tsProjectTool
+    description: "Reference docs tool"
+    cwd: worktree
+    allowCwdOverride: true
+    timeoutMs: 120000
+    wrapperTimeoutMs: 600000
+
+  - name: run_quality_checks
+    type: tsProjectTool
+    description: "Quality checks tool"
+    cwd: worktree
+    allowCwdOverride: true
+    timeoutMs: 900000
+    wrapperTimeoutMs: 1200000
+
+  - name: pytest
+    type: tsProjectTool
+    description: "Pytest tool"
+    cwd: worktree
+    allowCwdOverride: true
+    timeoutMs: 900000
+    wrapperTimeoutMs: 1200000
+
+states:
+  RequirementsAnalysis:
+    identity:
+      role: Requirements Analysis State Agent
+      expertise: Bead requirements analysis
+      constraints:
+        - Do not modify production code in RequirementsAnalysis.
+    baseInstructions: "Analyze requirements."
+    activeTools:
+      - codemap
+      - reference_docs
+    actions:
+      - id: analyze-requirements
+        type: prompt
+        prompt: .pi/prompts/planner/cerdiwen_requirements_analysis.md
+    on:
+      HARNESS_RESTART: RequirementsAnalysis
+      CONTEXT_RESTART: RequirementsAnalysis
+      REQUIREMENTS_CLARIFICATION_NEEDED: RequirementsClarification
+    transitions:
+      SUCCESS: Planning
+      FAILURE: RequirementsAnalysis
+      BLOCKED: RequirementsAnalysis
+
+  RequirementsClarification:
+    identity:
+      role: Requirements Clarification State Agent
+      expertise: Ambiguity triage
+      constraints:
+        - Do not modify code.
+    baseInstructions: "Clarify requirements."
+    activeTools: []
+    actions:
+      - id: clarify-requirements
+        type: prompt
+        prompt: .pi/prompts/planner/cerdiwen_requirements_clarification.md
+    on:
+      HARNESS_RESTART: RequirementsClarification
+      CONTEXT_RESTART: RequirementsClarification
+    transitions:
+      SUCCESS: RequirementsAnalysis
+      FAILURE: RequirementsAnalysis
+      BLOCKED: RequirementsClarification
+
+  Planning:
+    identity:
+      role: Planning State Agent
+      expertise: Cerdiwen architecture
+      constraints:
+        - Do not modify code in Planning.
+    baseInstructions: "Formulate implementation plan."
+    activeTools:
+      - codemap
+      - reference_docs
+    # State-scope runtime budget override for Planning (lower model call limit)
+    runtimeBudget:
+      maxModelCalls: 30
+      maxWallClockMs: 1800000    # 30 minutes
+      route: BLOCKED
+    actions:
+      - id: formulate-plan
+        type: prompt
+        prompt: .pi/prompts/planner/cerdiwen_plan.md
+    on:
+      HARNESS_RESTART: Planning
+      CONTEXT_RESTART: Planning
+      REQUIREMENTS_DEFECT: RequirementsAnalysis
+      REQUIREMENTS_CLARIFICATION_NEEDED: RequirementsClarification
+    transitions:
+      SUCCESS: AdversarialPreReview
+      FAILURE: Planning
+      BLOCKED: Planning
+
+  AdversarialPreReview:
+    identity:
+      role: Pre-Review State Agent
+      expertise: Adversarial plan review
+      constraints:
+        - Do not modify code in Pre-Review.
+    baseInstructions: "Review implementation plan adversarially."
+    activeTools:
+      - codemap
+      - reference_docs
+    actions:
+      - id: adversarial-plan-review
+        type: prompt
+        prompt: .pi/prompts/reviewer/cerdiwen_pre_review.md
+        # Action-scope runtime budget override (more strict for adversarial review)
+        runtimeBudget:
+          maxModelCalls: 10
+          maxWallClockMs: 900000   # 15 minutes
+          route: BLOCKED
+    on:
+      HARNESS_RESTART: AdversarialPreReview
+      CONTEXT_RESTART: AdversarialPreReview
+      REQUIREMENTS_DEFECT: RequirementsAnalysis
+      REQUIREMENTS_CLARIFICATION_NEEDED: RequirementsClarification
+    transitions:
+      SUCCESS: Implementation
+      FAILURE: Planning
+      BLOCKED: AdversarialPreReview
+
+  Implementation:
+    identity:
+      role: Implementation State Agent
+      expertise: Surgical implementation
+      constraints:
+        - Keep writes inside the assigned worktrees directory.
+    baseInstructions: "Implement the approved plan."
+    activeTools:
+      - codemap
+      - reference_docs
+      - run_quality_checks
+      - pytest
+    actions:
+      - id: surgical-execution
+        type: prompt
+        prompt: .pi/prompts/implementer/cerdiwen_exec.md
+    on:
+      HARNESS_RESTART: Implementation
+      CONTEXT_RESTART: Implementation
+      REQUIREMENTS_DEFECT: RequirementsAnalysis
+    transitions:
+      SUCCESS: AdversarialPostReview
+      FAILURE: Planning
+      BLOCKED: Planning
+
+  AdversarialPostReview:
+    identity:
+      role: Post-Review State Agent
+      expertise: Independent implementation audit
+      constraints:
+        - Audit independently and rerun required checks.
+    baseInstructions: "Review implementation adversarially."
+    activeTools:
+      - codemap
+      - reference_docs
+      - run_quality_checks
+      - pytest
+    actions:
+      - id: adversarial-code-review
+        type: prompt
+        prompt: .pi/prompts/reviewer/cerdiwen_post_review.md
+    on:
+      HARNESS_RESTART: AdversarialPostReview
+      CONTEXT_RESTART: AdversarialPostReview
+      REQUIREMENTS_DEFECT: RequirementsAnalysis
+      REQUIREMENTS_CLARIFICATION_NEEDED: RequirementsClarification
+      PLAN_DEFECT: Planning
+      PLANNING_CHECKLIST_FAILURE: Planning
+      PRE_REVIEW_DEFECT: AdversarialPreReview
+      PRE_REVIEW_CHECKLIST_FAILURE: AdversarialPreReview
+      IMPLEMENTATION_DEFECT: Implementation
+      IMPLEMENTATION_CHECKLIST_FAILURE: Implementation
+      QUALITY_GATE_FAILURE: Implementation
+      TEST_FAILURE: Implementation
+      TEST_CHANGE_FAILURE: Implementation
+      SUPPRESSION_FAILURE: Implementation
+      SECURITY_FAILURE: Implementation
+      EXTERNAL_BLOCKER: blocked
+    transitions:
+      SUCCESS: completed
+      FAILURE: Implementation
+      BLOCKED: Implementation
