@@ -22,8 +22,12 @@
  *   6. No states → no-op (does not throw).
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { ConfigValidator } from '../src/core/ConfigValidator.js';
+import { ConfigLoader } from '../src/core/ConfigLoader.js';
 import { McpExposureMode } from '../src/core/vocabulary.js';
 import { ActionType, ProjectToolType } from '../src/constants/domain.js';
 
@@ -154,7 +158,11 @@ describe('ConfigValidator.validateMcpExposureModeDeclared — exposureMode', () 
 describe('ConfigValidator.validateRequiredToolReuseDeclarations — yp1w', () => {
   const validator = new ConfigValidator('/fake/project', () => '/fake/harness.yaml');
 
-  /** Minimal config with one state that has a prelude tool action and a prompt action. */
+  /**
+   * Minimal config with one state that has a prelude tool action and a prompt action.
+   * Matches the real cerdiwen shape: coding_standards is declared in state-level
+   * requiredTools (not on the action), and the reuse rule is on the state.
+   */
   function makeCerdiwen(withReuseRule = false): object {
     const reuseRules = withReuseRule
       ? [{
@@ -166,6 +174,8 @@ describe('ConfigValidator.validateRequiredToolReuseDeclarations — yp1w', () =>
     return {
       states: {
         RequirementsAnalysis: {
+          // State-level requiredTools (cerdiwen pattern — not on the action).
+          requiredTools: ['coding_standards'],
           actions: [
             {
               id: 'requirements-coding-standards',
@@ -175,7 +185,7 @@ describe('ConfigValidator.validateRequiredToolReuseDeclarations — yp1w', () =>
             {
               id: 'analyze-requirements',
               type: ActionType.PROMPT,
-              requiredTools: ['coding_standards'],
+              // No action-level requiredTools — requirement is at state level.
             },
           ],
           ...(reuseRules.length > 0 ? { requiredToolReuse: reuseRules } : {}),
@@ -189,8 +199,34 @@ describe('ConfigValidator.validateRequiredToolReuseDeclarations — yp1w', () =>
     expect(() => validator.validateRequiredToolReuseDeclarations(config as any)).not.toThrow();
   });
 
-  it('rejects ambiguous prelude: tool in requiredTools AND type:tool action without a reuse rule', () => {
-    const config = makeCerdiwen(false); // no reuse rule → ambiguous
+  it('rejects ambiguous prelude: tool in state-level requiredTools AND type:tool action without a reuse rule', () => {
+    const config = makeCerdiwen(false); // no reuse rule → ambiguous (state-level requiredTools)
+    expect(() => validator.validateRequiredToolReuseDeclarations(config as any)).toThrow(/ambiguous|requiredToolReuse/i);
+    expect(() => validator.validateRequiredToolReuseDeclarations(config as any)).toThrow(/coding_standards/);
+    expect(() => validator.validateRequiredToolReuseDeclarations(config as any)).toThrow(/analyze-requirements/);
+  });
+
+  it('rejects ambiguous prelude with action-level requiredTools AND type:tool action without a reuse rule', () => {
+    // Original (action-level) shape still triggers Rule 2.
+    const config = {
+      states: {
+        RequirementsAnalysis: {
+          actions: [
+            {
+              id: 'requirements-coding-standards',
+              type: ActionType.TOOL,
+              tool: 'coding_standards',
+            },
+            {
+              id: 'analyze-requirements',
+              type: ActionType.PROMPT,
+              requiredTools: ['coding_standards'], // action-level
+            },
+          ],
+          // No reuse rule → ambiguous.
+        },
+      },
+    };
     expect(() => validator.validateRequiredToolReuseDeclarations(config as any)).toThrow(/ambiguous|requiredToolReuse/i);
     expect(() => validator.validateRequiredToolReuseDeclarations(config as any)).toThrow(/coding_standards/);
     expect(() => validator.validateRequiredToolReuseDeclarations(config as any)).toThrow(/analyze-requirements/);
@@ -305,5 +341,109 @@ describe('ConfigValidator.validateRequiredToolReuseDeclarations — yp1w', () =>
     expect(caught!.message).toContain('StateB');
     expect(caught!.message).toContain('tool_x');
     expect(caught!.message).toContain('tool_y');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// pi-experiment-yp1w: ConfigLoader.load integration — state-level requiredTools
+// ---------------------------------------------------------------------------
+
+describe('ConfigLoader.load — state-level requiredTools reuse guard', () => {
+  let tempRoot: string;
+
+  beforeEach(() => {
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'yp1w-loader-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  function writeConfig(yaml: string): string {
+    const p = path.join(tempRoot, 'harness.yaml');
+    fs.writeFileSync(p, yaml);
+    return p;
+  }
+
+  /**
+   * Minimal harness.yaml that mirrors the cerdiwen Planning shape:
+   *   - coding_standards in state-level requiredTools
+   *   - requirements-coding-standards prelude action (type:tool)
+   *   - analyze-requirements prompt action (no action-level requiredTools)
+   */
+  const STATE_LEVEL_REUSE_YAML_WITHOUT_RULE = `
+settings:
+  startState: RequirementsAnalysis
+  worktreePolicy:
+    default: always
+statechart:
+  terminalStates: [completed]
+  advanceOutcomes: [SUCCESS]
+  failedOutcomes: [FAILURE]
+  blockedOutcomes: [BLOCKED]
+states:
+  RequirementsAnalysis:
+    identity: { role: "Analyst", expertise: "Requirements", constraints: [] }
+    baseInstructions: "Analyse"
+    requiredTools:
+      - coding_standards
+    actions:
+      - id: requirements-coding-standards
+        type: tool
+        tool: coding_standards
+      - id: analyze-requirements
+        type: prompt
+    transitions: { SUCCESS: completed, FAILURE: RequirementsAnalysis }
+tools:
+  - name: coding_standards
+    type: command
+    command: echo
+`;
+
+  const STATE_LEVEL_REUSE_YAML_WITH_RULE = `
+settings:
+  startState: RequirementsAnalysis
+  worktreePolicy:
+    default: always
+statechart:
+  terminalStates: [completed]
+  advanceOutcomes: [SUCCESS]
+  failedOutcomes: [FAILURE]
+  blockedOutcomes: [BLOCKED]
+states:
+  RequirementsAnalysis:
+    identity: { role: "Analyst", expertise: "Requirements", constraints: [] }
+    baseInstructions: "Analyse"
+    requiredTools:
+      - coding_standards
+    requiredToolReuse:
+      - tool: coding_standards
+        sourceActionId: requirements-coding-standards
+        targetActionId: analyze-requirements
+    actions:
+      - id: requirements-coding-standards
+        type: tool
+        tool: coding_standards
+      - id: analyze-requirements
+        type: prompt
+    transitions: { SUCCESS: completed, FAILURE: RequirementsAnalysis }
+tools:
+  - name: coding_standards
+    type: command
+    command: echo
+`;
+
+  it('rejects load when state-level requiredTools has a prelude tool with no reuse rule', () => {
+    const configPath = writeConfig(STATE_LEVEL_REUSE_YAML_WITHOUT_RULE);
+    const loader = new ConfigLoader(undefined, tempRoot);
+    expect(() => loader.load(configPath)).toThrow(/ambiguous|requiredToolReuse/i);
+    expect(() => loader.load(configPath)).toThrow(/coding_standards/);
+    expect(() => loader.load(configPath)).toThrow(/analyze-requirements/);
+  });
+
+  it('admits load when state-level requiredTools has a prelude tool WITH the reuse rule', () => {
+    const configPath = writeConfig(STATE_LEVEL_REUSE_YAML_WITH_RULE);
+    const loader = new ConfigLoader(undefined, tempRoot);
+    expect(() => loader.load(configPath)).not.toThrow();
   });
 });

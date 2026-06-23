@@ -4296,15 +4296,35 @@ export class ConfigValidator {
         }
       }
 
-      // For each non-tool action that has a requiredTools entry for a prelude tool,
-      // check that a reuse rule covers (tool, this action's id).
+      // Collect state-level requiredTools tool names (tools required at state scope).
+      const stateRequiredToolNames = new Set<string>();
+      const stateRequiredToolsRaw = Array.isArray(state.requiredTools) ? state.requiredTools : [];
+      for (const rt of stateRequiredToolsRaw) {
+        const toolName = typeof rt === 'string' ? rt : (rt && typeof rt.name === 'string' ? rt.name : undefined);
+        if (toolName) stateRequiredToolNames.add(toolName);
+      }
+
+      // For each non-tool action, check:
+      //   a) action-level requiredTools entries for a prelude tool (original Rule 2), AND
+      //   b) state-level requiredTools entries for a prelude tool (extended Rule 2).
+      // Either source requires a reuse rule covering (tool, this action's id).
       for (const action of actions) {
         if (action.type === ActionType.TOOL) continue; // Skip prelude actions themselves.
         if (!action.id) continue;
+
+        // Collect tools required for this action from both action-level and state-level.
         const actionRequiredTools = Array.isArray(action.requiredTools) ? action.requiredTools : [];
+        const requiredToolNames = new Set<string>();
         for (const rt of actionRequiredTools) {
           const toolName = typeof rt === 'string' ? rt : (rt && typeof rt.name === 'string' ? rt.name : undefined);
-          if (!toolName) continue;
+          if (toolName) requiredToolNames.add(toolName);
+        }
+        // Also include state-level requiredTools (cerdiwen pattern).
+        for (const toolName of stateRequiredToolNames) {
+          requiredToolNames.add(toolName);
+        }
+
+        for (const toolName of requiredToolNames) {
           if (!preludeToolActions.has(toolName)) continue;
           const sourceActionId = preludeToolActions.get(toolName)!;
           const key = `${toolName}\0${action.id}`;
