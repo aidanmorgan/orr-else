@@ -422,7 +422,7 @@ export interface ProjectMcpToolConfig extends BaseProjectToolConfig {
    * set — the consuming project declares which of its tools need serialization.
    */
   serialize?: boolean;
-  operations?: Record<string, string> | string[];
+  operations?: string[];
   configPath?: string;
   argumentDefaults?: Record<string, Record<string, unknown>>;
   argumentAllowlist?: Record<string, string[]>;
