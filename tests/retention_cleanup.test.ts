@@ -688,7 +688,8 @@ describe('REPLAY_CRITICAL_EVENT_TYPES completeness', () => {
     const compactable = [
       DomainEventName.HEARTBEAT_RECORDED,
       DomainEventName.TEAMMATE_SLOT_HEALTH_CHECKED,
-      DomainEventName.TOKEN_USAGE_RECORDED,
+      DomainEventName.MODEL_TURN_USAGE_RECORDED,
+      DomainEventName.TOOL_PAYLOAD_ACCOUNTED,
       DomainEventName.BEADS_COMMAND_STARTED,
       DomainEventName.BEADS_COMMAND_SUCCEEDED,
       DomainEventName.RETENTION_CLEANUP_COMPLETED,
@@ -745,7 +746,7 @@ describe('RetentionCleanup — MANDATORY replay-equality oracle', () => {
       // REPLAY-CRITICAL
       makeEvent(DomainEventName.CHECKPOINT_SUBMITTED, beadId, oldMs + 3000, { stateId: 'Planning', actionId: 'formulate-plan', summary: 'Plan complete', evidence: 'IMPLEMENTATION_PLAN.md' }),
       // Telemetry
-      makeEvent(DomainEventName.TOKEN_USAGE_RECORDED, beadId, oldTelemetryMs + 4000, { inputTokens: 100, outputTokens: 200 }),
+      makeEvent(DomainEventName.MODEL_TURN_USAGE_RECORDED, beadId, oldTelemetryMs + 4000, { inputTokens: 100, outputTokens: 200 }),
       // REPLAY-CRITICAL
       makeEvent(DomainEventName.STATE_TRANSITION_APPLIED, beadId, oldMs + 4000, {
         fromState: 'Planning',
@@ -881,7 +882,7 @@ describe('RetentionCleanup — MANDATORY replay-equality oracle', () => {
       makeEvent(DomainEventName.BEAD_CLAIMED, beadId, oldMs, { stateId: 'Planning' }),
       // Old telemetry: must be dropped
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, beadId, oldMs + 1000, {}),
-      makeEvent(DomainEventName.TOKEN_USAGE_RECORDED, beadId, oldMs + 2000, {}),
+      makeEvent(DomainEventName.MODEL_TURN_USAGE_RECORDED, beadId, oldMs + 2000, {}),
       // Recent telemetry: must be kept (not old enough to compact)
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, beadId, recentMs, {}),
     ];
@@ -913,7 +914,7 @@ describe('RetentionCleanup — MANDATORY replay-equality oracle', () => {
     expect(remainingTypes).toContain(DomainEventName.BEAD_CLAIMED);
     // Old telemetry dropped.
     expect(remaining.filter(e => e.type === DomainEventName.HEARTBEAT_RECORDED && e.timestamp === new Date(oldMs + 1000).toISOString())).toHaveLength(0);
-    expect(remaining.filter(e => e.type === DomainEventName.TOKEN_USAGE_RECORDED)).toHaveLength(0);
+    expect(remaining.filter(e => e.type === DomainEventName.MODEL_TURN_USAGE_RECORDED)).toHaveLength(0);
     // Recent heartbeat kept.
     expect(remaining.filter(e => e.type === DomainEventName.HEARTBEAT_RECORDED && e.timestamp === new Date(recentMs).toISOString())).toHaveLength(1);
   });
@@ -925,7 +926,7 @@ describe('RetentionCleanup — MANDATORY replay-equality oracle', () => {
     const events: DomainEvent[] = [
       // Non-critical but belongs to a live bead — must be kept.
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, liveBeadId, oldMs, {}),
-      makeEvent(DomainEventName.TOKEN_USAGE_RECORDED, liveBeadId, oldMs + 1000, {}),
+      makeEvent(DomainEventName.MODEL_TURN_USAGE_RECORDED, liveBeadId, oldMs + 1000, {}),
       // Critical + live.
       makeEvent(DomainEventName.BEAD_CLAIMED, liveBeadId, oldMs + 2000, { stateId: 'Planning' }),
     ];
@@ -1290,7 +1291,7 @@ describe('RetentionCleanup — MUST-FIX 1: signal events are replay-critical', (
         idempotencyKey: 'key-2',
         eventType: 'CHECKPOINT_ACCEPTED'
       }),
-      makeEvent(DomainEventName.TOKEN_USAGE_RECORDED, beadId, oldMs + 1000, { inputTokens: 50 }),
+      makeEvent(DomainEventName.MODEL_TURN_USAGE_RECORDED, beadId, oldMs + 1000, { inputTokens: 50 }),
     ];
 
     const eventsFile = path.join(tmpRoot, '.pi', 'events', 'project.jsonl');
@@ -1311,7 +1312,7 @@ describe('RetentionCleanup — MUST-FIX 1: signal events are replay-critical', (
     );
     const result = await cleanup.run();
 
-    expect(result.eventsCompacted).toBe(1); // Only TOKEN_USAGE_RECORDED
+    expect(result.eventsCompacted).toBe(1); // Only MODEL_TURN_USAGE_RECORDED
     const remaining = readEventsJsonl(eventsFile);
     expect(remaining.some(e => e.type === DomainEventName.SIGNAL_INTENT_RECORDED)).toBe(true);
   });
@@ -2034,7 +2035,7 @@ describe('RetentionCleanup — c5bv: evidence-bearing tool-result events survive
           outputFileBytes: 64
         }
       }),
-      makeEvent(DomainEventName.TOKEN_USAGE_RECORDED, beadId, oldMs + 500, {}),
+      makeEvent(DomainEventName.MODEL_TURN_USAGE_RECORDED, beadId, oldMs + 500, {}),
     ];
 
     const eventsFile = path.join(tmpRoot, '.pi', 'events', 'project.jsonl');
@@ -2058,7 +2059,7 @@ describe('RetentionCleanup — c5bv: evidence-bearing tool-result events survive
     expect(result.eventsCompacted).toBe(1);
     const remaining = readEventsJsonl(eventsFile);
     expect(remaining.some(e => e.type === DomainEventName.TOOL_INVOCATION_FAILED)).toBe(true);
-    expect(remaining.some(e => e.type === DomainEventName.TOKEN_USAGE_RECORDED)).toBe(false);
+    expect(remaining.some(e => e.type === DomainEventName.MODEL_TURN_USAGE_RECORDED)).toBe(false);
   });
 
   // AC3 (zog2.21): TOOL_INVOCATION events WITHOUT canonical evidenceHandle remain compactable
@@ -2156,7 +2157,7 @@ states:
       }),
       // Old non-evidence telemetry — must be compacted away.
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, beadId, oldMs + 3000, {}),
-      makeEvent(DomainEventName.TOKEN_USAGE_RECORDED, beadId, oldMs + 4000, {}),
+      makeEvent(DomainEventName.MODEL_TURN_USAGE_RECORDED, beadId, oldMs + 4000, {}),
     ];
 
     writeEventsJsonl(primaryPath, rawEvents);
@@ -2176,7 +2177,7 @@ states:
     );
     const result = await cleanup.run();
 
-    // Heartbeat + token_usage were compacted; handle-bearing evidence event + lifecycle events survived.
+    // Heartbeat + model_turn_usage were compacted; handle-bearing evidence event + lifecycle events survived.
     expect(result.eventsCompacted).toBe(2);
 
     // Instantiate a fresh EventStore and verify latestToolResultEvent resolves.
@@ -2356,7 +2357,7 @@ states:
       }),
       // Old non-evidence telemetry — must be compacted away.
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, beadId, oldMs + 3000, {}),
-      makeEvent(DomainEventName.TOKEN_USAGE_RECORDED, beadId, oldMs + 4000, {}),
+      makeEvent(DomainEventName.MODEL_TURN_USAGE_RECORDED, beadId, oldMs + 4000, {}),
     ];
 
     writeEventsJsonl(primaryPath, rawEvents);
@@ -2376,7 +2377,7 @@ states:
     );
     const result = await cleanup.run();
 
-    // Heartbeat + token_usage were compacted; handle-bearing PROJECT_TOOL_SUCCEEDED + lifecycle events survived.
+    // Heartbeat + model_turn_usage were compacted; handle-bearing PROJECT_TOOL_SUCCEEDED + lifecycle events survived.
     expect(result.eventsCompacted).toBe(2);
 
     // Re-instantiate a fresh EventStore — true replay from the shrunk primary log.

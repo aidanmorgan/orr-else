@@ -337,7 +337,7 @@ describe('EventLogCompactor — JSONL compaction', () => {
     const oldMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
     const events = [
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, beadId, oldMs, {}),
-      makeEvent(DomainEventName.TOKEN_USAGE_RECORDED, beadId, oldMs + 1000, {})
+      makeEvent(DomainEventName.MODEL_TURN_USAGE_RECORDED, beadId, oldMs + 1000, {})
     ];
     const filePath = path.join(tmpDir, 'events.jsonl');
     writeEventsJsonl(filePath, events);
@@ -392,7 +392,7 @@ describe('EventLogCompactor — JSONL compaction', () => {
     const beadId = 'bd-compactor-oracle';
     const oldMs = NOW_MS - SEVEN_DAYS_MS - ONE_HOUR_MS;
     const events1 = [makeEvent(DomainEventName.HEARTBEAT_RECORDED, beadId, oldMs, {})];
-    const events2 = [makeEvent(DomainEventName.TOKEN_USAGE_RECORDED, beadId, oldMs, {})];
+    const events2 = [makeEvent(DomainEventName.MODEL_TURN_USAGE_RECORDED, beadId, oldMs, {})];
 
     fs.writeFileSync(path.join(tmpDir, 'file1.jsonl'), events1.map(e => JSON.stringify(e)).join('\n') + '\n');
     fs.writeFileSync(path.join(tmpDir, 'file2.jsonl'), events2.map(e => JSON.stringify(e)).join('\n') + '\n');
@@ -452,13 +452,13 @@ describe('EventLogCompactor — JSONL compaction', () => {
         stateId: 'Planning', actionId: 'plan', tool: 'bash', status: 'PASSED',
         evidenceHandle: handle,  // canonical handle — survival authority (zog2.21)
       }),
-      makeEvent(DomainEventName.TOKEN_USAGE_RECORDED, beadId, oldMs + 500, {})
+      makeEvent(DomainEventName.MODEL_TURN_USAGE_RECORDED, beadId, oldMs + 500, {})
     ];
     const filePath = path.join(tmpDir, 'flat-shape.jsonl');
     writeEventsJsonl(filePath, events);
 
     const result = await compactJsonlFile(filePath, NOW_MS, ONE_HOUR_MS, new Set());
-    expect(result.eventsDropped).toBe(1); // only token usage
+    expect(result.eventsDropped).toBe(1); // only model turn usage
     expect(result.handleBearingEventsRetained).toBe(1);
     const remaining = readEventsJsonl(filePath);
     expect(remaining.some(e => e.type === DomainEventName.PROJECT_TOOL_SUCCEEDED)).toBe(true);

@@ -181,7 +181,7 @@ describe('log-only: non-progress events without domain events -> not eligible, m
   it('heartbeat + token usage + tool invocation events alone do not satisfy progress', () => {
     const events = [
       makeEvent(DomainEventName.HEARTBEAT_RECORDED, { beadId: BEAD_ID }),
-      makeEvent(DomainEventName.TOKEN_USAGE_RECORDED, { inputTokens: 100 }),
+      makeEvent(DomainEventName.MODEL_TURN_USAGE_RECORDED, { inputTokens: 100 }),
       makeEvent(DomainEventName.TOOL_INVOCATION_STARTED, { tool: 'bash', stateId: STATE_ID }),
       makeEvent(DomainEventName.TOOL_INVOCATION_SUCCEEDED, { tool: 'bash', stateId: STATE_ID }),
     ];

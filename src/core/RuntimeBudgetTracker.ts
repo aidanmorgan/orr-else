@@ -222,7 +222,7 @@ export class RuntimeBudgetTracker {
     this.counters.estimatedInputTokens += tokens;
   }
 
-  /** Accumulate provider-reported total tokens (from TOKEN_USAGE_RECORDED / TURN_END). */
+  /** Accumulate provider-reported total tokens (from MODEL_TURN_USAGE_RECORDED / TURN_END). */
   recordProviderTotalTokens(tokens: number): void {
     this.counters.providerTotalTokens += tokens;
   }

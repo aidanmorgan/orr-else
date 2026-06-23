@@ -404,7 +404,7 @@ export const DOMAIN_EVENT_SCHEMA_METADATA: Readonly<Record<string, DomainEventSc
 
   // ── Cache-hit observability (pi-experiment-6q0y.9) ────────────────────────
   //
-  // PROMPT_CACHE_OBSERVABILITY: emitted alongside TOKEN_USAGE_RECORDED when a
+  // PROMPT_CACHE_OBSERVABILITY: emitted alongside MODEL_TURN_USAGE_RECORDED when a
   //   turn reports non-zero cache-read or cache-write token counts. Carries the
   //   stable prompt digest + cache/input token counts. stableBlockDigestId is
   //   optional — absent when no digest has been recorded for the current run.

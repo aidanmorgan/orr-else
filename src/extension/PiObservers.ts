@@ -787,7 +787,7 @@ export async function recordTurnUsage(event: TurnEndEvent, services: RuntimeServ
   if (!record) return;
 
   services.telemetryStore.recordTurn(record.telemetry);
-  await services.eventStore.record(DomainEventName.TOKEN_USAGE_RECORDED, record.event).catch(error => {
+  await services.eventStore.record(DomainEventName.MODEL_TURN_USAGE_RECORDED, record.event).catch(error => {
     Logger.warn(Component.OBSERVABILITY, 'Failed to record token usage event', { error: String(error) });
   });
 

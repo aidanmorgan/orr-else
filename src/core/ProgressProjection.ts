@@ -274,7 +274,8 @@ function isProgressRelevantEvent(event: DomainEvent): boolean {
   // Filter out heartbeats, token usage, tool invocation lifecycle (non-progress telemetry)
   if (
     t === DomainEventName.HEARTBEAT_RECORDED ||
-    t === DomainEventName.TOKEN_USAGE_RECORDED ||
+    t === DomainEventName.MODEL_TURN_USAGE_RECORDED ||
+    t === DomainEventName.TOOL_PAYLOAD_ACCOUNTED ||
     t === DomainEventName.TOOL_INVOCATION_STARTED ||
     t === DomainEventName.TOOL_INVOCATION_SUCCEEDED ||
     t === DomainEventName.TOOL_INVOCATION_FAILED ||
