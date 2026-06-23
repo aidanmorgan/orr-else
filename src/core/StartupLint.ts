@@ -481,7 +481,16 @@ export async function runStartupLint(args: StartupLintArgs): Promise<StartupLint
       });
       // Surface warnings (optional assets) into the warnings list.
       for (const b of readinessBlockers.filter(rb => rb.warning)) {
-        warnings.push({ ruleCode: b.ruleCode, subject: b.subject, message: b.message, source: 'assertProjectAssetReadinessConforming', configPath });
+        warnings.push({
+          ruleCode: b.ruleCode,
+          subject: b.subject,
+          message: b.message,
+          source: 'assertProjectAssetReadinessConforming',
+          configPath,
+          // b.subject is the asset path (file/dir) that triggered the warning.
+          sourcePath: b.subject,
+          remediation: 'Ensure the configured asset path exists before starting the harness',
+        });
       }
       // Treat hard blockers (warning===false or absent) as a throw so they flow into the blockers.
       const hardBlockers = readinessBlockers.filter(b => !b.warning);

@@ -19,8 +19,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
-import { runLint } from '../src/bin/lint.js';
+import { runLint, registerLintCommand } from '../src/bin/lint.js';
 import {
   runStartupLint,
   startupLintReportPath,
@@ -30,8 +29,6 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
-
-const CLI_SCRIPT = path.join(PROJECT_ROOT, 'dist', 'bin', 'init.js');
 
 // ---------------------------------------------------------------------------
 // No-op EventStore (same as in lint.ts, for unit tests calling runStartupLint)
@@ -71,24 +68,6 @@ states:
     transitions: { SUCCESS: done, FAILURE: Start, BLOCKED: Start }
 `);
   return harnessPath;
-}
-
-function runCLI(args: string[], cwd: string): { stdout: string; stderr: string; exitCode: number } {
-  try {
-    const stdout = execFileSync(process.execPath, [CLI_SCRIPT, ...args], {
-      cwd,
-      stdio: 'pipe',
-      env: { ...process.env, ORR_ELSE_CONFIG_PATH: undefined }
-    }).toString('utf8');
-    return { stdout, stderr: '', exitCode: 0 };
-  } catch (err: unknown) {
-    const e = err as { stdout?: Buffer; stderr?: Buffer; status?: number };
-    return {
-      stdout: e.stdout?.toString('utf8') ?? '',
-      stderr: e.stderr?.toString('utf8') ?? '',
-      exitCode: e.status ?? 1,
-    };
-  }
 }
 
 function makeArgs(overrides: Partial<StartupLintArgs> & { projectRoot: string }): StartupLintArgs {
@@ -330,6 +309,34 @@ describe('orr-else lint: no Supervisor import (1elr.5 design constraint)', () =>
     expect(source).not.toMatch(/from.*Supervisor/);
     expect(source).not.toMatch(/from.*V2SubstratePreflight/);
     expect(source).not.toMatch(/Supervisor\s*\.\s*start/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5b. Commander registration — registerLintCommand wires the lint subcommand
+// ---------------------------------------------------------------------------
+
+describe('orr-else lint: commander registration (registerLintCommand)', () => {
+  it('registerLintCommand registers a "lint" subcommand on the given program', async () => {
+    const { Command } = await import('commander');
+    const program = new Command();
+    program.exitOverride(); // prevent process.exit in tests
+    registerLintCommand(program);
+    const lintCmd = program.commands.find(c => c.name() === 'lint');
+    expect(lintCmd).toBeDefined();
+    expect(lintCmd!.description()).toMatch(/lint/i);
+  });
+
+  it('registerLintCommand "lint" subcommand has --json and --config options', async () => {
+    const { Command } = await import('commander');
+    const program = new Command();
+    program.exitOverride();
+    registerLintCommand(program);
+    const lintCmd = program.commands.find(c => c.name() === 'lint');
+    expect(lintCmd).toBeDefined();
+    const optionNames = lintCmd!.options.map(o => o.long);
+    expect(optionNames).toContain('--json');
+    expect(optionNames).toContain('--config');
   });
 });
 
