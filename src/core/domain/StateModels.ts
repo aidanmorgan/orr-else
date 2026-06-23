@@ -761,6 +761,23 @@ export interface V2GateConfig extends ValidationGateConfig {
 }
 
 /**
+ * pi-experiment-9nzs: Narrowing predicate for V2GateConfig.
+ *
+ * Returns true when `gate` carries the operator/checks/passEvent fields that
+ * the v2 gate aggregator requires.  The ConfigNormalizer spreads these through
+ * from raw YAML but the parent ValidationGateConfig[] type does not declare them,
+ * so a runtime cast is needed to recover them.
+ */
+export function isV2GateConfig(gate: ValidationGateConfig): gate is V2GateConfig {
+  const raw = gate as unknown as Record<string, unknown>;
+  return (
+    (raw['operator'] === 'allOf' || raw['operator'] === 'anyOf') &&
+    Array.isArray(raw['checks']) &&
+    typeof raw['passEvent'] === 'string'
+  );
+}
+
+/**
  * pi-experiment-hutg: v2 action route-event emits mapping.
  *
  * Config-owned mapping from deterministic TypeScript verdicts to declared v2 event names.
