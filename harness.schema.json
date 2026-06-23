@@ -2098,6 +2098,37 @@
               }
             }
           },
+          "requiredToolReuse": {
+            "type": "array",
+            "description": "pi-experiment-yp1w: Optional per-state prelude-tool reuse declarations. Each entry authorizes a tool that ran in a prelude action (sourceActionId) to satisfy the requiredTools gate for a later action (targetActionId) in the same state. Without a matching reuse rule the gate rejects handles from a different action's execution boundary.",
+            "items": {
+              "type": "object",
+              "required": ["tool", "sourceActionId", "targetActionId"],
+              "additionalProperties": false,
+              "properties": {
+                "tool": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The tool name whose evidence is reused from sourceActionId."
+                },
+                "sourceActionId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The action ID where the tool originally ran (the prelude action)."
+                },
+                "targetActionId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The action ID that requires this tool's result (the target prompt/tool action)."
+                },
+                "artifactSchemaId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Optional artifact content schema id that the reused evidence must satisfy."
+                }
+              }
+            }
+          },
           "contextPolicy": {
             "description": "pi-experiment-6q0y.44: State-level context policy. Declares how this state's worker context is handled at spawn time. Default when absent: freshSubagent (new isolated sub-agent context). String shorthand: freshSubagent or namedContinuation (namedContinuation requires structured form with contextKey). Structured form: { mode, contextKey }.",
             "oneOf": [

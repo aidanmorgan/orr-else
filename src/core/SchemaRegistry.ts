@@ -631,6 +631,67 @@ const requiredToolSchema: SchemaRegistryEntry = {
   ]
 };
 
+/**
+ * pi-experiment-yp1w: RequiredToolReuse schema entry.
+ * Validates a single requiredToolReuse declaration (one entry in state.requiredToolReuse[]).
+ */
+const requiredToolReuseSchema: SchemaRegistryEntry = {
+  id: 'harness.config.requiredToolReuse',
+  version: '1.0.0',
+  owner: 'src/core/domain/StateModels.ts',
+  replayPolicy: 'NONE',
+  compatibilityPolicy: 'ADDITIVE_ONLY',
+  jsonSchema: {
+    $schema: 'http://json-schema.org/draft-07/schema#',
+    type: 'object',
+    required: ['tool', 'sourceActionId', 'targetActionId'],
+    additionalProperties: false,
+    properties: {
+      tool:             { type: 'string', minLength: 1 },
+      sourceActionId:   { type: 'string', minLength: 1 },
+      targetActionId:   { type: 'string', minLength: 1 },
+      artifactSchemaId: { type: 'string', minLength: 1 },
+    }
+  },
+  positiveFixtures: [
+    {
+      label: 'minimal required fields only',
+      value: { tool: 'coding_standards', sourceActionId: 'prelude-action', targetActionId: 'prompt-action' }
+    },
+    {
+      label: 'all fields declared',
+      value: {
+        tool: 'coding_standards',
+        sourceActionId: 'requirements-coding-standards',
+        targetActionId: 'analyze-requirements',
+        artifactSchemaId: 'cerdiwen.artifact.codingStandards',
+      }
+    }
+  ],
+  negativeFixtures: [
+    {
+      label: 'missing required tool field',
+      value: { sourceActionId: 'prelude', targetActionId: 'prompt' }
+    },
+    {
+      label: 'missing required sourceActionId field',
+      value: { tool: 'coding_standards', targetActionId: 'prompt' }
+    },
+    {
+      label: 'missing required targetActionId field',
+      value: { tool: 'coding_standards', sourceActionId: 'prelude' }
+    },
+    {
+      label: 'additional properties not allowed (fingerprintPolicy removed)',
+      value: { tool: 'coding_standards', sourceActionId: 'prelude', targetActionId: 'prompt', fingerprintPolicy: 'strict' }
+    },
+    {
+      label: 'additional properties not allowed',
+      value: { tool: 'coding_standards', sourceActionId: 'prelude', targetActionId: 'prompt', unknownField: true }
+    }
+  ]
+};
+
 // ---------------------------------------------------------------------------
 // Module-level singleton registry (seeded at import time)
 // ---------------------------------------------------------------------------
@@ -649,6 +710,7 @@ export const schemaRegistry: SchemaRegistry = new SchemaRegistry();
 schemaRegistry.register(schedulerWeightsSchema);
 schemaRegistry.register(commandToolSchema);
 schemaRegistry.register(requiredToolSchema);
+schemaRegistry.register(requiredToolReuseSchema);
 
 // ---------------------------------------------------------------------------
 // harness.config.harnessYaml — authoritative full harness YAML schema (iery)
@@ -1392,6 +1454,8 @@ export const SchemaId = {
   SCHEDULER_WEIGHTS: 'harness.config.schedulerWeights',
   COMMAND_TOOL:      'harness.tool.commandTool',
   REQUIRED_TOOL:     'harness.tool.requiredTool',
+  /** pi-experiment-yp1w: prelude tool reuse declaration schema. */
+  REQUIRED_TOOL_REUSE: 'harness.config.requiredToolReuse',
   /** Authoritative full harness YAML schema (published from harness.schema.json). */
   HARNESS_YAML:      'harness.config.harnessYaml',
   /** pi-experiment-6q0y.33: Cerdiwen backend readiness manifest schema. */
@@ -1493,6 +1557,7 @@ export const REQUIRED_BOUNDARY_IDS: ReadonlySet<string> = new Set<string>([
   SchemaId.SCHEDULER_WEIGHTS,
   SchemaId.COMMAND_TOOL,
   SchemaId.REQUIRED_TOOL,
+  SchemaId.REQUIRED_TOOL_REUSE,
   SchemaId.HARNESS_YAML,
   SchemaId.BACKEND_READINESS_MANIFEST,
   SchemaId.MODEL_TURN_USAGE,

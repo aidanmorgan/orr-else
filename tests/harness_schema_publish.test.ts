@@ -650,14 +650,17 @@ describe('AC4: Cerdiwen harness.yaml validates against the packaged (Orr Else) s
     }
   });
 
-  it.skipIf(!cerdiwenExists)('drift regression: tsProjectTool is accepted by packaged but rejected by cerdiwen local schema', () => {
+  it.skipIf(!cerdiwenExists)('drift resolved: cerdiwen local schema now also accepts tsProjectTool + mcp + object requiredTools', () => {
+    // Prior to local.17 the cerdiwen local schema was stale and rejected tsProjectTool,
+    // settings.pi.mcp, and object-form requiredTools. At local.17 the local schema was
+    // brought up to date. Both schemas must now accept this canonical fixture.
     const localRaw = fs.readFileSync(CERDIWEN_LOCAL_SCHEMA, 'utf8');
     const localSchema = JSON.parse(localRaw) as Record<string, unknown>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const localAjv = new (Ajv as any)({ allErrors: true, strict: false });
     const validateLocal = localAjv.compile(localSchema);
 
-    // A minimal tsProjectTool entry that the packaged schema must accept
+    // A minimal tsProjectTool entry that both schemas must accept
     const tsToolEntry = { name: 'coding_standards', type: 'tsProjectTool', serialize: true };
     const minDoc = {
       settings: { maxConcurrentSlots: 1, handoverTemplate: 'x', defaultModel: 'm', startState: 's', pi: { mcp: { allowToolCalls: false } } },
@@ -680,9 +683,9 @@ describe('AC4: Cerdiwen harness.yaml validates against the packaged (Orr Else) s
     const packagedOk = validatePackaged(minDoc);
     expect(packagedOk, `packaged schema must accept tsProjectTool + mcp + object requiredTools\n${JSON.stringify(validatePackaged.errors)}`).toBe(true);
 
-    // Local cerdiwen schema must reject it (it lacks tsProjectTool, mcp, object requiredTools)
+    // Local cerdiwen schema must also accept it (drift resolved at local.17)
     const localOk = validateLocal(minDoc);
-    expect(localOk).toBe(false);
+    expect(localOk, `cerdiwen local schema must also accept tsProjectTool + mcp + object requiredTools\n${JSON.stringify(validateLocal.errors)}`).toBe(true);
   });
 });
 

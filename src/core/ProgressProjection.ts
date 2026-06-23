@@ -178,6 +178,12 @@ export interface EvidenceContext {
    * Should be true in production.
    */
   enforceExecutionBoundary?: boolean;
+  /**
+   * Optional requiredToolReuse rules from the state config (SDLCState.requiredToolReuse).
+   * When present, runVerifierGate uses these to allow prelude-action evidence to satisfy
+   * the gate for a later prompt action (cross-action evidence reuse).
+   */
+  reuseRules?: import('./domain/StateModels.js').RequiredToolReuse[];
   /** True when a checkpoint has been accepted for this run. */
   checkpointAccepted: boolean;
   /** True when all mandatory checklist items are met. */
@@ -198,20 +204,24 @@ export interface ProjectionConfig {
 
 /**
  * In-memory VerifierGateEventStore built from caller-supplied toolEvidenceEvents.
- * Indexes by (beadId, stateId, actionId, tool) — takes only the LATEST event per key.
+ * Indexes by (beadId, stateId, actionId, tool) using the event's own data fields.
+ * Supports cross-action reuse: events stored under their recorded actionId, so
+ * runVerifierGate can look up source-action events for requiredToolReuse rules.
  */
 class InMemoryVerifierGateStore implements VerifierGateEventStore {
   private readonly map = new Map<string, DomainEvent>();
 
-  constructor(events: DomainEvent[], beadId: string, stateId: string, actionId: string) {
+  constructor(events: DomainEvent[], beadId: string, stateId: string, _defaultActionId: string) {
     for (const event of events) {
       const data = event.data;
       // Accept both PROJECT_TOOL_SUCCEEDED and TOOL_INVOCATION_SUCCEEDED events
       // that carry evidenceHandle. Index by the tool name from data.tool.
       const tool = typeof data.tool === 'string' ? data.tool : undefined;
       if (!tool) continue;
-      // Use the caller-supplied bead/state/action as the lookup key
-      const key = [beadId, stateId, actionId, tool].join('\0');
+      // Use the event's own actionId when present; fall back to the caller-supplied default.
+      // This allows source-action events (for requiredToolReuse) to be found by their real actionId.
+      const eventActionId = typeof data.actionId === 'string' ? data.actionId : _defaultActionId;
+      const key = [beadId, stateId, eventActionId, tool].join('\0');
       // Last event wins (latest = last in array)
       this.map.set(key, event);
     }
@@ -626,6 +636,9 @@ export class ProgressProjection {
           ? { currentHarnessFingerprint: evidenceContext.currentHarnessFingerprint }
           : {}),
         enforceExecutionBoundary: evidenceContext.enforceExecutionBoundary ?? false,
+        ...(evidenceContext.reuseRules !== undefined && evidenceContext.reuseRules.length > 0
+          ? { reuseRules: evidenceContext.reuseRules }
+          : {}),
       };
 
       const gateResult = await runVerifierGate(gateCtx, requiredTools, store);

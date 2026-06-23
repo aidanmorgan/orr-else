@@ -26,7 +26,7 @@ import { resolveProjectFrom } from './Paths.js';
 import { Logger, type LoggerPort } from './Logger.js'
 import { getPackagedSchemaPath } from './SchemaRegistry.js';
 import { isRecord } from './RecordUtils.js';
-import { ActionContextMode, ActionRunContext, BeadStatus, EventName, ProjectToolRootKind, RECOGNIZED_COARSE_SINK_STATUSES, StateContextPolicy, ThinkingLevel, ProjectToolType } from '../constants/domain.js';
+import { ActionContextMode, ActionRunContext, ActionType, BeadStatus, EventName, ProjectToolRootKind, RECOGNIZED_COARSE_SINK_STATUSES, StateContextPolicy, ThinkingLevel, ProjectToolType } from '../constants/domain.js';
 import { Component } from '../constants/infra.js';
 import { lintActiveToolSets } from './ActiveToolSetResolver.js';
 import { normalizeMcpExposureMode, McpExposureMode } from './vocabulary.js';
@@ -3541,6 +3541,8 @@ export class ConfigValidator {
     this.validateEnumAdmission(config);
     // zog2.14: hard-reject type:mcp tools with missing or unknown exposureMode at admission.
     this.validateMcpExposureModeDeclared(config);
+    // pi-experiment-yp1w: validate requiredToolReuse declarations at startup.
+    this.validateRequiredToolReuseDeclarations(config);
     // pi-experiment-ixtf: hard-reject object alias-table operations at admission.
     this.validateProjectToolOperationsAreCanonical(config);
     this.validateNoCompatibilityFields(config);
@@ -4223,6 +4225,128 @@ export class ConfigValidator {
         details + '\n' +
         `Object alias-table operations are hard-rejected (pi-experiment-ixtf). ` +
         `Declare operations as a string[] of canonical backend operation names.`
+      );
+    }
+  }
+
+  /**
+   * pi-experiment-yp1w: Validate requiredToolReuse declarations at startup.
+   *
+   * Enforces two rules across all states that declare requiredToolReuse:
+   *   1. Dangling ref rejection: every reuse rule's sourceActionId and
+   *      targetActionId must correspond to real action IDs in that state.
+   *   2. Ambiguous-prelude rejection: when an action of type 'tool' in a state
+   *      runs a tool X, and a later action in that same state has X in its
+   *      requiredTools without a matching requiredToolReuse rule (same tool,
+   *      targetActionId matching the later action), startup fails naming the
+   *      state, tool, source action ID, and target action ID.
+   *
+   * This is intentionally a startup-fatal error: the harness cannot know at
+   * runtime whether the consumer intended prelude reuse or same-action evidence,
+   * so the config must be unambiguous.
+   */
+  public validateRequiredToolReuseDeclarations(config: HarnessConfig): void {
+    const states = config.states;
+    if (!states || typeof states !== 'object') return;
+
+    const violations: string[] = [];
+
+    for (const [stateId, state] of Object.entries(states)) {
+      const actions = Array.isArray(state.actions) ? state.actions : [];
+      const reuseRules = Array.isArray(state.requiredToolReuse) ? state.requiredToolReuse : [];
+
+      // Collect declared action IDs for this state.
+      const actionIds = new Set<string>(actions.map(a => a.id).filter(Boolean));
+
+      // Rule 1: Dangling ref rejection — sourceActionId and targetActionId must exist.
+      for (const rule of reuseRules) {
+        if (!rule.sourceActionId || !rule.targetActionId || !rule.tool) continue;
+        if (!actionIds.has(rule.sourceActionId)) {
+          violations.push(
+            `state "${stateId}" requiredToolReuse[tool="${rule.tool}"]: sourceActionId "${rule.sourceActionId}" ` +
+            `does not match any declared action in this state. ` +
+            `Declared action IDs: ${[...actionIds].sort().join(', ') || '(none)'}. ` +
+            `Remove the stale reuse rule or add an action with id "${rule.sourceActionId}".`
+          );
+        }
+        if (!actionIds.has(rule.targetActionId)) {
+          violations.push(
+            `state "${stateId}" requiredToolReuse[tool="${rule.tool}"]: targetActionId "${rule.targetActionId}" ` +
+            `does not match any declared action in this state. ` +
+            `Declared action IDs: ${[...actionIds].sort().join(', ') || '(none)'}. ` +
+            `Remove the stale reuse rule or add an action with id "${rule.targetActionId}".`
+          );
+        }
+      }
+
+      // Rule 2: Ambiguous-prelude rejection.
+      // Find all tool-type actions (type: ActionType.TOOL) that run a named tool.
+      const preludeToolActions = new Map<string, string>(); // toolName → actionId
+      for (const action of actions) {
+        if (action.type === ActionType.TOOL && action.tool && action.id) {
+          preludeToolActions.set(action.tool, action.id);
+        }
+      }
+
+      // Build a set of (tool, targetActionId) pairs covered by reuse rules.
+      const reuseKeys = new Set<string>(); // "tool\0targetActionId"
+      for (const rule of reuseRules) {
+        if (rule.tool && rule.targetActionId) {
+          reuseKeys.add(`${rule.tool}\0${rule.targetActionId}`);
+        }
+      }
+
+      // Collect state-level requiredTools tool names (tools required at state scope).
+      const stateRequiredToolNames = new Set<string>();
+      const stateRequiredToolsRaw = Array.isArray(state.requiredTools) ? state.requiredTools : [];
+      for (const rt of stateRequiredToolsRaw) {
+        const toolName = typeof rt === 'string' ? rt : (rt && typeof rt.name === 'string' ? rt.name : undefined);
+        if (toolName) stateRequiredToolNames.add(toolName);
+      }
+
+      // For each non-tool action, check:
+      //   a) action-level requiredTools entries for a prelude tool (original Rule 2), AND
+      //   b) state-level requiredTools entries for a prelude tool (extended Rule 2).
+      // Either source requires a reuse rule covering (tool, this action's id).
+      for (const action of actions) {
+        if (action.type === ActionType.TOOL) continue; // Skip prelude actions themselves.
+        if (!action.id) continue;
+
+        // Collect tools required for this action from both action-level and state-level.
+        const actionRequiredTools = Array.isArray(action.requiredTools) ? action.requiredTools : [];
+        const requiredToolNames = new Set<string>();
+        for (const rt of actionRequiredTools) {
+          const toolName = typeof rt === 'string' ? rt : (rt && typeof rt.name === 'string' ? rt.name : undefined);
+          if (toolName) requiredToolNames.add(toolName);
+        }
+        // Also include state-level requiredTools (cerdiwen pattern).
+        for (const toolName of stateRequiredToolNames) {
+          requiredToolNames.add(toolName);
+        }
+
+        for (const toolName of requiredToolNames) {
+          if (!preludeToolActions.has(toolName)) continue;
+          const sourceActionId = preludeToolActions.get(toolName)!;
+          const key = `${toolName}\0${action.id}`;
+          if (!reuseKeys.has(key)) {
+            violations.push(
+              `state "${stateId}" action "${action.id}" requiredTools includes tool "${toolName}", ` +
+              `which also runs as a prelude in action "${sourceActionId}" of the same state. ` +
+              `This is ambiguous: declare a requiredToolReuse rule (tool: "${toolName}", ` +
+              `sourceActionId: "${sourceActionId}", targetActionId: "${action.id}") on the state, ` +
+              `or remove the tool from the prelude action or from the requiredTools of "${action.id}".`
+            );
+          }
+        }
+      }
+    }
+
+    if (violations.length > 0) {
+      const details = violations.map(v => `  ${v}`).join('\n');
+      throw new Error(
+        `Harness config requiredToolReuse validation rejected ${violations.length} violation(s):\n` +
+        details + '\n' +
+        `(pi-experiment-yp1w) Declare explicit requiredToolReuse rules for all prelude-tool cross-action evidence reuse.`
       );
     }
   }

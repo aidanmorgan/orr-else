@@ -575,3 +575,34 @@ states:
     expect((hit!.data as Record<string, unknown>).cacheAgeMs).toBe(200);
   });
 });
+
+// ── pi-experiment-yp1w: suppliedByActionId absent for normal same-action evidence ──
+
+describe('pi-experiment-yp1w: suppliedByActionId absent for normal same-action evidence', () => {
+  it('suppliedByActionId is absent when no reuseRules provided (normal gate usage)', async () => {
+    const store = new FakeToolResultStore();
+    const outputFile = '/proj/.pi/tool-output/bd-1/Implementing/code/t1/inv/output/o.json';
+    store.setFlat('bd-1', 'Implementing', 'code', 't1', ToolResultStatus.PASSED, outputFile);
+    registerVerify('t1', () => ({ verdict: VerifyVerdict.PASS, reasons: [] }));
+
+    const result = await runVerifierGate(baseCtx, ['t1'], store);
+
+    expect(result.pass).toBe(true);
+    expect(result.perTool).toHaveLength(1);
+    // Normal same-action evidence must never set suppliedByActionId.
+    expect(result.perTool[0].canonicalEvidence.suppliedByActionId).toBeUndefined();
+  });
+
+  it('suppliedByActionId is absent for a REJECTED tool (non-reuse failure path)', async () => {
+    const store = new FakeToolResultStore();
+    const outputFile = '/proj/.pi/tool-output/bd-1/Implementing/code/t1/inv/output/o.json';
+    store.setFlat('bd-1', 'Implementing', 'code', 't1', ToolResultStatus.REJECTED, outputFile);
+
+    const result = await runVerifierGate(baseCtx, ['t1'], store);
+
+    expect(result.pass).toBe(false);
+    expect(result.failures[0].kind).toBe(VerifierGateBlockKind.TOOL_REJECTED);
+    // suppliedByActionId must be absent on the rejection branch too.
+    expect(result.perTool[0].canonicalEvidence.suppliedByActionId).toBeUndefined();
+  });
+});
