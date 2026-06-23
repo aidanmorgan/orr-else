@@ -80,14 +80,6 @@
     "noImpactReason": "Default-disabled: cerdiwen's real harness.yaml configures zero runtimeBudget keys at settings/state/action scope, so the budget machinery is a complete no-op for cerdiwen. Verified in-bead (tests/cerdiwen_runtime_budget_default.test.ts): cerdiwen harness.yaml loads+validates clean through the runtime-budget-aware ConfigLoader, resolveRuntimeBudgetPolicy returns undefined for all states/actions, and no RUNTIME_BUDGET_EXCEEDED events are emitted. Cerdiwen requires no edits."
   },
   {
-    "beadId": "6q0y.49",
-    "title": "Add always-on structural loop detection with route-event routing",
-    "impactAreas": ["loop-detection", "statechart"],
-    "cerdiwenSurface": "harness.yaml maxLoops config + cerdiwen loop-route event handling",
-    "coverage": "edge",
-    "followThroughBeadId": "6q0y.54"
-  },
-  {
     "beadId": "6q0y.50",
     "title": "Require graph-enforced Cerdiwen usage follow-through for Orr Else harness changes",
     "impactAreas": ["statechart"],

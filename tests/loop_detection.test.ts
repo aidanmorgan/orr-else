@@ -1267,6 +1267,17 @@ statechart:
   advanceOutcomes: [SUCCESS]
   failedOutcomes: [FAILURE]
   blockedOutcomes: [BLOCKED]
+tools:
+  - name: ${verifyTool}
+    type: command
+    command: echo
+    defaultArgs: ["verify"]
+    sideEffectContract:
+      cancellationPolicy: not_supported
+      idempotencyClass: idempotent
+      serializationKey: null
+      allowedInReadOnlyContext: true
+      safeForReadinessProbe: false
 states:
   Implementing:
     identity: { role: "Eng", expertise: "x", constraints: [] }
