@@ -618,3 +618,56 @@ describe('Block 5 — derivation guard (fixture faithfully represents real cerdi
     ).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Block 6 — AC5 (pi-experiment-6q0y.38): compaction projection keys are
+// EXACTLY the two advertised contextCompactionSummary projections.
+// Derives from the real CERDIWEN:.pi/extensions/cerdiwen.ts to keep honest.
+// ---------------------------------------------------------------------------
+
+describe('Block 6 — AC5 (6q0y.38): cerdiwen registers ONLY the advertised compaction projections', () => {
+  it('cerdiwen.ts extension exists (fail-loud guard)', () => {
+    expect(
+      fs.existsSync(CERDIWEN_EXTENSION_TS),
+      `cerdiwen.ts not found at ${CERDIWEN_EXTENSION_TS}`
+    ).toBe(true);
+  });
+
+  it('real cerdiwen.ts registers EXACTLY contextCompactionSummary:nextAction and contextCompactionSummary:evidenceRefs as compaction projections', () => {
+    const src = fs.readFileSync(CERDIWEN_EXTENSION_TS, 'utf8');
+
+    // Extract all projections.register("<key>") calls.
+    const registerPattern = /projections\.register\(\s*["']([^"']+)["']/g;
+    const allProjectionKeys = new Set<string>();
+    let m: RegExpExecArray | null;
+    while ((m = registerPattern.exec(src)) !== null) {
+      allProjectionKeys.add(m[1]);
+    }
+
+    // Filter to compaction projections only (keys starting with contextCompactionSummary:).
+    const compactionKeys = [...allProjectionKeys]
+      .filter((k) => k.startsWith('contextCompactionSummary:'))
+      .sort();
+
+    const EXPECTED_COMPACTION_KEYS = [
+      'contextCompactionSummary:evidenceRefs',
+      'contextCompactionSummary:nextAction',
+    ].sort();
+
+    expect(
+      compactionKeys,
+      `cerdiwen.ts must register EXACTLY these compaction projection keys: ${EXPECTED_COMPACTION_KEYS.join(', ')}. ` +
+      `Got: ${compactionKeys.join(', ')}.`
+    ).toEqual(EXPECTED_COMPACTION_KEYS);
+  });
+
+  it('CERDIWEN_PROJECTION_KEYS fixture includes both compaction projection keys', () => {
+    const compactionKeysInFixture = CERDIWEN_PROJECTION_KEYS
+      .filter((k) => k.startsWith('contextCompactionSummary:'))
+      .sort();
+
+    expect(compactionKeysInFixture).toContain('contextCompactionSummary:nextAction');
+    expect(compactionKeysInFixture).toContain('contextCompactionSummary:evidenceRefs');
+    expect(compactionKeysInFixture).toHaveLength(2);
+  });
+});
