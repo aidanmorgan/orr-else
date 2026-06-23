@@ -1042,6 +1042,11 @@ describe('runtime budget integration — verifierFailureCount via real handleTea
     try {
       // Harness: state-level runtimeBudget with maxVerifierFailures=1; action declares
       // verifier_tool with expectsVerify:true so the coordinator gate runs on SUCCESS.
+      // verifier_tool is declared as a tsProjectTool so it is admissible for requiredTools
+      // (satisfies 1elr.3 CALLABILITY rule (a) and EVIDENCE-CONTRACT rule (d)).
+      const verifierScriptPath = path.join(projectRoot, '.pi', 'project-tools', 'verifier_tool.ts');
+      fs.mkdirSync(path.dirname(verifierScriptPath), { recursive: true });
+      fs.writeFileSync(verifierScriptPath, '// dummy script for RequiredToolContractLint asset-readiness (rule f)\n');
       fs.writeFileSync(path.join(projectRoot, 'harness.yaml'), `
 settings:
   startState: Implementing
@@ -1052,6 +1057,9 @@ statechart:
   advanceOutcomes: [SUCCESS]
   failedOutcomes: [FAILURE]
   blockedOutcomes: [BLOCKED]
+tools:
+  - name: verifier_tool
+    type: tsProjectTool
 states:
   Implementing:
     identity: { role: "Eng", expertise: "x", constraints: [] }
