@@ -579,8 +579,10 @@ describe('Block D: adversarial negatives', () => {
     }
   });
 
-  it('(5) missing summary: PASSED handle with summaryMode:none fed to extractCanonicalEvidence => rejected (PASSED requires summaryMode:summary)', () => {
-    // extractCanonicalEvidence rejects PASSED canonical-path tools with summaryMode:'none'
+  it('(5) PASSED handle with summaryMode:none + noSummaryReason fed to extractCanonicalEvidence => admitted (e6dc: control-plane tools admitted)', () => {
+    // After e6dc relaxation, extractCanonicalEvidence ADMITS PASSED canonical-path
+    // handles with summaryMode:'none' + a non-empty noSummaryReason. Control-plane /
+    // presence-only tools (the 12 migrated cerdiwen tools) legitimately declare no summary.
     const artifactPath = path.join(tmpDir, 'rqc', 'report.json');
     fs.mkdirSync(path.dirname(artifactPath), { recursive: true });
     fs.writeFileSync(artifactPath, '{}', 'utf8');
@@ -588,13 +590,41 @@ describe('Block D: adversarial negatives', () => {
     const handle = {
       schemaVersion: '1.0.0',
       toolName: 'run_quality_checks',
-      invocationId: 'inv-no-summary',
+      invocationId: 'inv-none-with-reason',
       runStatus: 'PASSED',
       semanticArtifactPath: artifactPath,
       semanticArtifactBytes: 2,
       toolOutputRoot: tmpDir,
       summaryMode: 'none',
-      noSummaryReason: 'missing summary test',
+      noSummaryReason: 'control-plane tool: presence-only, no semantic summary produced',
+      admittedHarnessFingerprint: 'sha256:adversarial-fingerprint',
+      admittedExecutionBoundary: 'bead:bd-adv/state:S/action:A',
+    };
+
+    const rawResult = {
+      stdout: JSON.stringify({ evidenceHandle: handle }),
+    };
+    const result = extractCanonicalEvidence(rawResult);
+    // PASSED+none+noSummaryReason is now admissible (e6dc relaxation).
+    expect(result.kind).toBe('valid');
+  });
+
+  it('(5b) PASSED handle with summaryMode:none but MISSING noSummaryReason => rejected (noSummaryReason required)', () => {
+    // The e6dc relaxation only admits PASSED+none when noSummaryReason is present and non-empty.
+    const artifactPath = path.join(tmpDir, 'rqc', 'report2.json');
+    fs.mkdirSync(path.dirname(artifactPath), { recursive: true });
+    fs.writeFileSync(artifactPath, '{}', 'utf8');
+
+    const handle = {
+      schemaVersion: '1.0.0',
+      toolName: 'run_quality_checks',
+      invocationId: 'inv-none-no-reason',
+      runStatus: 'PASSED',
+      semanticArtifactPath: artifactPath,
+      semanticArtifactBytes: 2,
+      toolOutputRoot: tmpDir,
+      summaryMode: 'none',
+      // noSummaryReason intentionally absent
       admittedHarnessFingerprint: 'sha256:adversarial-fingerprint',
       admittedExecutionBoundary: 'bead:bd-adv/state:S/action:A',
     };
@@ -605,7 +635,7 @@ describe('Block D: adversarial negatives', () => {
     const result = extractCanonicalEvidence(rawResult);
     expect(result.kind).toBe('rejected');
     if (result.kind === 'rejected') {
-      expect(result.errors.join(' ')).toMatch(/summaryMode/);
+      expect(result.errors.join(' ')).toMatch(/noSummaryReason|summaryMode|summary/);
     }
   });
 
